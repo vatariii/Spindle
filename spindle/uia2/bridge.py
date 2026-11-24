@@ -83,16 +83,16 @@ class Uia2Bridge:
         except Exception as exc:
             startup_error = f'Background delivery could not start: {type(exc).__name__}: {str(exc)[:200]}'
         while True:
-            kind, track, gate, stop, future = self.tasks.get()
+            kind, track, gate, stop, future, position = self.tasks.get()
             with self._state:
                 self._busy = True
             try:
                 if backend is None:
                     result = Delivery(False, startup_error)
-                elif kind == 'verify':
-                    result = backend.verify_present(track)
+                elif kind == 'inspect':
+                    result = backend.inspect_queue(track, stop)
                 else:
-                    result = backend.deliver(track, gate, stop)
+                    result = backend.deliver(track, gate, stop, position)
             except Exception as exc:
                 result = Delivery(False, f'{type(exc).__name__}: {str(exc)[:200]}')
             finally:
@@ -123,31 +123,37 @@ class Uia2Bridge:
             if self._busy:
                 self._stuck = True
 
-    def deliver(self, track: Track, gate) -> Delivery:
+    def deliver(self, track: Track, gate, position: str = 'end') -> Delivery:
         if not self._ensure_worker():
             return Delivery(False, 'Background delivery is only available on Windows.')
         if self.stuck:
             return Delivery(False, 'A previous Apple Music call has not finished yet; this request will wait.')
         stop = threading.Event()
         future = Future()
-        self.tasks.put(('deliver', track, gate, stop, future))
+        self.tasks.put(('deliver', track, gate, stop, future, position))
         try:
             return future.result(timeout=self.deliver_timeout)
         except FutureTimeout:
             stop.set()  # checked before every write, even if the task has not started
             self._mark_stuck_if_running()
-            return Delivery(False, 'Apple Music did not respond in time. If Add to Queue was sent, Spindle '
+            return Delivery(False, 'Apple Music did not respond in time. If the song was sent, Spindle '
                             'will only check for it and never add it again.', uncertain=True)
 
     def check_present(self, track: Track) -> Delivery:
+        """Guarded look at Playing Next (may open and close the panel).
+
+        verified=True: the song is there. uncertain=True: could not tell.
+        """
         if not self._ensure_worker():
-            return Delivery(False, 'Background delivery is only available on Windows.')
+            return Delivery(False, 'Background delivery is only available on Windows.', uncertain=True)
         if self.stuck:
-            return Delivery(False, 'A previous Apple Music call has not finished yet.')
+            return Delivery(False, 'A previous Apple Music call has not finished yet.', uncertain=True)
+        stop = threading.Event()
         future = Future()
-        self.tasks.put(('verify', track, None, None, future))
+        self.tasks.put(('inspect', track, None, stop, future, None))
         try:
             return future.result(timeout=self.verify_timeout)
         except FutureTimeout:
+            stop.set()
             self._mark_stuck_if_running()
-            return Delivery(False, 'Apple Music did not respond while checking Playing Next.')
+            return Delivery(False, 'Apple Music did not respond while checking Playing Next.', uncertain=True)

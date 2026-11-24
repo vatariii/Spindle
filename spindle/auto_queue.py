@@ -9,16 +9,23 @@ from __future__ import annotations
 
 import threading
 import time
+from .catalog import norm
 from .models import Track
+
+_UNSET = object()
 
 
 QUARANTINE_AFTER_CHECKS = 6
 
 
 class AutoQueueService:
+    # Without song information from Windows there is no song change to wait
+    # for, so a placed request is looked for in Playing Next this often.
+    NO_MEDIA_CHECK_SECONDS = 60
+
     def __init__(self, store, native_queue, is_enabled, on_status=None,
                  on_change=None, retry_seconds=8.0, max_retry_seconds=60.0,
-                 alpha_enabled=None, on_interference=None):
+                 alpha_enabled=None, on_interference=None, now_playing=None):
         self.store = store
         self.native_queue = native_queue
         self.is_enabled = is_enabled
@@ -27,6 +34,12 @@ class AutoQueueService:
         self.alpha_enabled = alpha_enabled or (lambda: False)
         self.on_interference = on_interference or (lambda reason: None)
         self.alpha_tripped = False
+        # One request at a time (background delivery): a request is placed with
+        # Play Next only once the previous one has started playing.
+        self.now_playing = now_playing or (lambda: None)
+        self._placed_while = {}  # request id -> song playing when it was placed
+        self._next_check = {}
+        self._no_song_since = {}
         self.on_status = on_status or (lambda message: None)
         self.on_change = on_change or (lambda: None)
         self.retry_seconds = retry_seconds
@@ -90,8 +103,9 @@ class AutoQueueService:
             self.alpha_tripped = True
             self.on_status(
                 'Background delivery paused: ' + str(reason)[:200]
-                + ' Requests are still saved. Review the attempt record in the '
-                'diagnostics folder before turning it back on in Settings.'
+                + ' Requests are still saved. To turn it back on, tick Background delivery in '
+                'Settings again; Spindle does not need to restart. The attempt record is in the '
+                'diagnostics folder.'
             )
             self.on_interference(str(reason))
 
@@ -121,6 +135,16 @@ class AutoQueueService:
     def _reconcile(self, request):
         """No further Add actions until a possibly successful request is resolved."""
         request_id = request.id
+        state = self.store.delivery_state(request_id) or {}
+        if state.get('delivery_phase') == 'claimed' and state.get('delivery_backend') == 'uia2':
+            # A background attempt stopped (for example Spindle closed) before
+            # it committed add_in_flight, which it always does right before
+            # Play Next. Nothing was sent, so the request goes back in line.
+            # A stale attempt still running elsewhere cannot add it: its gate
+            # needs the token that this release clears.
+            if self.store.release_unsubmitted(request_id):
+                self.on_change()
+            return
         deadline = self.next_retry.get(request_id, 0)
         if time.monotonic() < deadline:
             self._wait(min(deadline - time.monotonic(), 3))
@@ -196,6 +220,8 @@ class AutoQueueService:
             return
 
         if self._alpha_active():
+            if self._waiting_for_previous_request():
+                return
             self._deliver_background(request)
             return
 
@@ -216,8 +242,119 @@ class AutoQueueService:
             delivery = Delivery(False, type(exc).__name__, uncertain=True)
         self._finish(request_id, track, delivery, released=None)
 
+    @staticmethod
+    def _playing_key(track):
+        if track is None or not getattr(track, 'title', ''):
+            return None
+        return (norm(track.title), norm(track.artist))
+
+    def _waiting_for_previous_request(self) -> bool:
+        """True while an earlier request is placed in Apple Music but not yet playing.
+
+        Requests are placed with Play Next, which puts a song right after the
+        current one. Placing a second request before the first has started
+        would put it in front of the first, so the line waits. The engine marks
+        a request played when its song starts; this method also notices when a
+        waiting request was skipped or removed in Apple Music so the line does
+        not stall.
+        """
+        from .native_queue import played_track_match
+        waiting = self.store.queued()
+        if not waiting:
+            return False
+        request = waiting[0]
+        current = self.now_playing()
+        key = self._playing_key(current)
+        placed = self._placed_while.get(request.id, _UNSET)
+        if current is not None and played_track_match(request.title, request.artist, current):
+            if placed is not _UNSET and placed == key:
+                # The same song was already playing when the request was
+                # placed; the requested copy is still waiting its turn.
+                self._wait(2)
+                return True
+            if self.store.change(request.id, 'played'):
+                self.on_change()
+            self._forget(request.id)
+            return False
+        if placed is not _UNSET and placed == key and key is not None:
+            self._wait(2)  # still the song that was playing when it was placed
+            return True
+        if key is None and placed is not _UNSET and placed is not None:
+            # Windows reports no song: usually the moment between two songs.
+            # Looking at Playing Next now could find the request gone because
+            # it just started, so wait; only after a minute fall back to looking.
+            since = self._no_song_since.setdefault(request.id, time.monotonic())
+            if time.monotonic() - since < self.NO_MEDIA_CHECK_SECONDS:
+                self._wait(2)
+                return True
+        else:
+            self._no_song_since.pop(request.id, None)
+        # Something else is playing (or Spindle restarted): look at Playing Next.
+        due = self._next_check.get(request.id, 0)
+        if time.monotonic() < due:
+            self._wait(min(due - time.monotonic(), 3))
+            return True
+        check = getattr(self.native_queue, 'check_present', None)
+        if not callable(check):
+            self._wait(3)
+            return True
+        try:
+            result = check(self._track(request))
+        except Exception as exc:
+            from .native_queue import Delivery
+            result = Delivery(False, type(exc).__name__, uncertain=True)
+        if getattr(result, 'interference', False):
+            # Apple Music came to the front during the check: same rule as an
+            # attempt. Pause background delivery and leave the request alone.
+            self._trip(result.reason)
+            return True
+        if result.verified:
+            self._placed_while[request.id] = key  # look again only when the song changes
+            if key is None:
+                self._next_check[request.id] = time.monotonic() + self.NO_MEDIA_CHECK_SECONDS
+            else:
+                self._next_check.pop(request.id, None)
+            self._wait(2)
+            return True
+        if result.uncertain:
+            self._next_check[request.id] = time.monotonic() + 20
+            self._quiet_status(
+                request.id, result.reason,
+                f'Request #{request.id} is waiting to play; Playing Next could not be checked yet.',
+            )
+            self._wait(3)
+            return True
+        # Playing Next was read and the song is not there. If it has started
+        # playing meanwhile (the check takes a few seconds), it was played.
+        now = self.now_playing()
+        if now is not None and played_track_match(request.title, request.artist, now):
+            if self.store.change(request.id, 'played'):
+                self.on_change()
+            self._forget(request.id)
+            return False
+        # Otherwise skipped or removed (or, without song information from
+        # Windows, possibly played).
+        if self.store.change(request.id, 'removed'):
+            self.store.note_reason(
+                request.id,
+                'No longer in Apple Music Playing Next ('
+                + ('played, skipped or removed' if key is None else 'skipped or removed') + ').',
+            )
+            self.on_status(
+                f'Request #{request.id} ({request.title} — {request.artist}) is no longer in Apple Music '
+                'Playing Next, so the next request will be placed.'
+            )
+            self.on_change()
+        self._forget(request.id)
+        return False
+
+    def _forget(self, request_id):
+        self._placed_while.pop(request_id, None)
+        self._next_check.pop(request_id, None)
+        self._no_song_since.pop(request_id, None)
+
     def _deliver_background(self, request):
-        """Alpha path. Add to Queue only; Play Next is never used.
+        """Alpha path: one Play Next for the oldest pending request.
 
         The claim token ties the durable add_in_flight commit to this attempt.
         Whether a write may have happened is decided by the database, not by
@@ -238,9 +375,14 @@ class AutoQueueService:
             return self.store.mark_add_in_flight(request_id, token, before_snapshot)
 
         try:
-            delivery = self.native_queue.enqueue_background(track, gate)
+            delivery = self.native_queue.enqueue_background(track, gate, position='next')
         except Exception as exc:
             delivery = Delivery(False, type(exc).__name__, uncertain=True)
+        if delivery.verified:
+            placed_while = self._playing_key(self.now_playing())
+            self._placed_while[request_id] = placed_while
+            if placed_while is None:
+                self._next_check[request_id] = time.monotonic() + self.NO_MEDIA_CHECK_SECONDS
         if delivery.interference:
             self._trip(delivery.reason)
         released = None

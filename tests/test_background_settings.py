@@ -67,19 +67,30 @@ def test_alpha_package_has_no_injection_activation_or_msaa_calls(path):
 
 
 def test_alpha_write_calls_are_the_validated_patterns_only():
-    """Every mutating UIA call in the backend is one of the piloted patterns."""
+    """Every mutating UIA call in the backend is a validated pattern.
+
+    Toggle is used only to open and close Playing Next (controlled run on
+    Nov 23, 2026); it appears exactly twice, in those two places.
+    """
     code = (ALPHA_DIR / 'backend.py').read_text(encoding='utf-8')
-    writes = set(re.findall(r'\.(Invoke|SetValue|ScrollIntoView|Toggle)\(', code))
-    assert writes == {'Invoke', 'SetValue', 'ScrollIntoView'}  # Toggle is never called
+    writes = set(re.findall(r'\.(Invoke|SetValue|ScrollIntoView|Toggle|Select|Expand|SetScrollPercent)\(', code))
+    assert writes == {'Invoke', 'SetValue', 'ScrollIntoView', 'Toggle', 'SetScrollPercent'}
+    assert code.count('toggle.Toggle()') == 2 and code.count('.Toggle(') == 2
+    # Scrolling Playing Next: once to the bottom, once to put it back (validated live).
+    assert code.count('.SetScrollPercent(') == 2
 
 
-def test_alpha_never_selects_play_next():
+def test_only_play_next_and_add_to_queue_can_ever_be_invoked():
+    """Decided Nov 23, 2026: requests use Play Next, one at a time.
+
+    The menu items Spindle may invoke are exactly 'play next' and 'add to
+    queue', matched by equality; never the plain 'Play "<title>"' item, which
+    would start the song immediately.
+    """
+    from spindle.uia2.backend import menu_label
+    assert {menu_label('next'), menu_label('end'), menu_label('anything else')} == {'play next', 'add to queue'}
     code = (ALPHA_DIR / 'backend.py').read_text(encoding='utf-8')
-    # The only menu label the backend ever compares against is Add to Queue.
-    labels = set(re.findall(r"!= '([a-z ]+)'|== '([a-z ]+)'", code))
-    flat = {x for pair in labels for x in pair if x}
-    assert 'play next' not in flat
-    assert 'add to queue' in flat
+    assert 'if label != label_wanted:' in code  # exact match only, no prefix matching
 
 
 def test_settings_dialog_wires_alpha_checkbox(tmp_path, monkeypatch):

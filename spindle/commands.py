@@ -6,7 +6,7 @@ from .catalog import Catalog, CatalogError, norm, split_clean_request, is_song_u
 from .models import Track
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
-from .native_queue import NativeQueueBridge, strict_track_match
+from .native_queue import NativeQueueBridge, played_track_match
 
 
 class CommandEngine:
@@ -38,7 +38,7 @@ class CommandEngine:
             # row. Count the playback transition as completion even when
             # Add to Queue previously had an uncertain verification outcome.
             for requested in self.store.queued() + self.store.verifying():
-                if strict_track_match(requested.title, requested.artist, current):
+                if played_track_match(requested.title, requested.artist, current):
                     if self.store.change(requested.id, 'played'):
                         self.on_change()
                     break

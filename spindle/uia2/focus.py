@@ -11,6 +11,10 @@ Policy (decided for v0.6.0-alpha.1):
   off until the streamer re-enables it.
 * A sampled change to any other window is treated as the streamer switching
   apps. The attempt stops before any queue write, without disabling the alpha.
+* Apple Music reached by way of another window (taskbar, Alt+Tab, Start), or
+  with Spindle itself in front at the start, is the streamer opening it: the
+  attempt stops the same way, without disabling the alpha (decided after the
+  live test on Nov 24, 2026).
 * WinEvents raised by Apple Music (foreground, focus, capture, show) are
   recorded as warnings. They are not proof of focus theft and are never
   suppressed or relabelled as safe. Sampling cannot exclude very short
@@ -71,11 +75,63 @@ def classify_sample(baseline: dict, sample: dict, music_pid: int) -> tuple[str, 
     return None
 
 
-def evaluate(baseline: dict, samples: list[dict], events: list[dict], music_pid: int) -> dict:
-    """Summarize an attempt: interference, app switches and WinEvent warnings."""
-    interference, switches = [], []
+BEFORE_WRITE_SWITCH = 'Apple Music came to the front before Spindle changed anything.'
+USER_SWITCH_TO_APPLE = 'You switched to Apple Music during the request.'
+
+
+def streamer_brought_apple_forward(baseline: dict, samples: list[dict], music_pid: int,
+                                   own_pid: int | None = None) -> bool:
+    """Evidence that the streamer, not Spindle, brought Apple Music forward.
+
+    Spindle writes only into Apple Music, so it cannot put the taskbar,
+    Alt+Tab, Start or another app in front. True when Spindle itself was the
+    foreground app at the start (the streamer is using Spindle, not a game),
+    or when the foreground went to a third app before Apple Music came to the
+    front. Apple Music jumping straight in front of the starting app is not
+    covered and stays interference.
+    """
+    own_pid = os.getpid() if own_pid is None else own_pid
+    start = baseline.get('foreground_pid')
+    if start and start == own_pid:
+        return True
     for sample in samples:
+        pid = sample.get('foreground_pid')
+        if pid == music_pid:
+            return False
+        if pid and pid != start:
+            return True
+    return False
+
+
+def evaluate(baseline: dict, samples: list[dict], events: list[dict], music_pid: int,
+             first_write_ns: int | None = 0, own_pid: int | None = None) -> dict:
+    """Summarize an attempt: interference, app switches and WinEvent warnings.
+
+    first_write_ns is the perf_counter_ns of Spindle's first write in the
+    attempt, or None when nothing was written. Reading the accessibility tree
+    cannot move focus, so an Apple-ward change sampled before the first write
+    was not caused by Spindle (typically the streamer clicking Apple Music):
+    it is reported as an app switch. The default (0) counts every sample.
+    """
+    interference, switches = [], []
+    own_pid = os.getpid() if own_pid is None else own_pid
+    start = baseline.get('foreground_pid')
+    streamer = bool(start and start == own_pid)
+    apple_seen = streamer_switch = False
+    for sample in samples:
+        pid = sample.get('foreground_pid')
+        if not apple_seen:
+            if pid == music_pid:
+                apple_seen = True
+            elif pid and pid != start:
+                streamer = True  # see streamer_brought_apple_forward
         found = classify_sample(baseline, sample, music_pid)
+        if found and found[0] == 'interference' and (
+                first_write_ns is None or sample.get('t_ns', 0) < first_write_ns):
+            found = ('switch', BEFORE_WRITE_SWITCH)
+        if found and found[0] == 'interference' and streamer:
+            found = ('switch', USER_SWITCH_TO_APPLE)
+            streamer_switch = True
         if found and found[0] == 'interference' and found[1] not in interference:
             interference.append(found[1])
         elif found and found[0] == 'switch' and found[1] not in switches:
@@ -94,6 +150,7 @@ def evaluate(baseline: dict, samples: list[dict], events: list[dict], music_pid:
     return {
         'interference': interference,
         'app_switches': switches,
+        'streamer_switch': streamer_switch,
         'warnings': warnings,
         'apple_event_counts': dict(apple_events),
         'event_total': len(events),
@@ -269,8 +326,8 @@ class FocusWitness:
             except queue.Empty:
                 break
 
-    def summary(self, baseline: dict, music_pid: int) -> dict:
-        result = evaluate(baseline, list(self.samples), list(self.events), music_pid)
+    def summary(self, baseline: dict, music_pid: int, first_write_ns: int | None = 0) -> dict:
+        result = evaluate(baseline, list(self.samples), list(self.events), music_pid, first_write_ns)
         if self.errors:
             result['observer_errors'] = list(self.errors)
         if not self.samples:
@@ -282,24 +339,46 @@ class FocusGuard:
     """Checked before every Apple Music write during an attempt."""
 
     def __init__(self, baseline: dict, music_pid: int, witness: FocusWitness | None = None,
-                 sampler=snapshot):
+                 sampler=snapshot, own_pid: int | None = None):
         if not baseline.get('gui_info_ok') or not baseline.get('foreground'):
             raise ForegroundChangedError('The active window could not be read; nothing was changed.')
         self.baseline = baseline
         self.music_pid = music_pid
         self.witness = witness
         self.sampler = sampler
+        self.own_pid = os.getpid() if own_pid is None else own_pid
         self._seen = 0
+        self._history: list[dict] = []
 
-    def check(self):
+    def streamer_switched(self) -> bool:
+        """Whether the samples so far show the streamer bringing Apple Music forward."""
+        samples = list(self._history)
+        if self.witness is not None:
+            samples += self.witness.samples_since(self._seen)
+        samples.append(self.sampler())
+        return streamer_brought_apple_forward(self.baseline, samples, self.music_pid, self.own_pid)
+
+    def check(self, after_write: bool = True):
+        """Raise if foreground, focus or capture moved since the attempt began.
+
+        Before Spindle's first write, an Apple-ward change cannot have been
+        caused by Spindle, so it stops the attempt as an app switch instead of
+        tripping the safety switch.
+        """
         samples = []
         if self.witness is not None:
             samples = self.witness.samples_since(self._seen)
             self._seen += len(samples)
         samples.append(self.sampler())
         for sample in samples:
+            self._history.append(sample)
             found = classify_sample(self.baseline, sample, self.music_pid)
-            if found and found[0] == 'interference':
+            if found and found[0] == 'interference' and streamer_brought_apple_forward(
+                    self.baseline, self._history[:-1], self.music_pid, self.own_pid):
+                raise ForegroundChangedError(USER_SWITCH_TO_APPLE)
+            if found and found[0] == 'interference' and after_write:
                 raise InterferenceError(found[1])
+            if found and found[0] == 'interference':
+                raise ForegroundChangedError(BEFORE_WRITE_SWITCH)
             if found:
                 raise ForegroundChangedError(found[1])

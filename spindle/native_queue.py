@@ -11,6 +11,7 @@ UIA approach: https://github.com/ahmetberber/windows-apple-music-remote.
 from __future__ import annotations
 
 import queue
+import re
 import sys
 import threading
 import time
@@ -47,6 +48,29 @@ def strict_track_match(title: str, artist: str, track: Track) -> bool:
     expected_title = norm(track.title)
     expected_artist = norm(track.artist)
     return bool(title and artist and title == expected_title and artist == expected_artist)
+
+
+def _credited_artists(artist: str) -> list[str]:
+    return [name for name in (norm(part) for part in re.split(r'\s*[&,]\s*', artist or '')) if name]
+
+
+def played_track_match(title: str, artist: str, track: Track) -> bool:
+    """strict_track_match, except that guest artists may be left off one side.
+
+    The title must still match and the lead artist must be the same. Apple
+    Music can credit "yes, and? (Remix)" to "Ariana Grande" alone while the
+    request credits "Ariana Grande & Mariah Carey" (Nov 24, 2026). Used only
+    to notice that a requested song has started playing.
+    """
+    if strict_track_match(title, artist, track):
+        return True
+    if not norm(title) or norm(title) != norm(track.title):
+        return False
+    wanted, playing = _credited_artists(artist), _credited_artists(track.artist)
+    if not wanted or not playing:
+        return False
+    shorter, longer = (wanted, playing) if len(wanted) <= len(playing) else (playing, wanted)
+    return longer[:len(shorter)] == shorter
 
 
 def queue_track_match(title: str, artist_label: str, track: Track) -> bool:
@@ -1347,9 +1371,13 @@ class NativeQueueBridge:
                     )
             return self._background
 
-    def enqueue_background(self, track: Track, gate) -> Delivery:
-        """Alpha path: Add to Queue only, gated by a durable add_in_flight commit."""
-        return self.background_bridge().deliver(track, gate)
+    def enqueue_background(self, track: Track, gate, position: str = 'next') -> Delivery:
+        """Alpha path, gated by a durable add_in_flight commit.
+
+        'next' (Play Next) is used one request at a time by AutoQueueService,
+        so requests play right after the current song and stay in order.
+        """
+        return self.background_bridge().deliver(track, gate, position)
 
     def _run(self):
         try:

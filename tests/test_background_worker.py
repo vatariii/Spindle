@@ -19,10 +19,14 @@ class Native:
         self.checks = 0
         self.present = False
         self.seen_tracks = []
+        self.positions = []
+        self.check_results = []
+        self.check_calls = 0
 
-    def enqueue_background(self, track, gate):
+    def enqueue_background(self, track, gate, position='next'):
         self.background_calls += 1
         self.seen_tracks.append(track)
+        self.positions.append(position)
         step = self.plan.pop(0)
         return step(gate)
 
@@ -32,6 +36,8 @@ class Native:
 
     def check_present(self, track):
         self.checks += 1
+        if self.check_results:
+            return self.check_results.pop(0)
         return Delivery(self.present, 'checked')
 
 
@@ -216,3 +222,287 @@ def test_clean_request_reaches_adapter(tmp_path):
         assert native.seen_tracks[0].clean_requested is True
     finally:
         store.close()
+
+
+# ------------------------------------------------ one request at a time
+
+from spindle.auto_queue import AutoQueueService as _AQS  # noqa: E402
+
+THIRD = Track('Snooze', 'SZA', 'SOS', 201000, '3', explicitness='explicit')
+
+
+def playing(title, artist):
+    return Track(title, artist, '', 0, '', playing=True)
+
+
+class NowPlaying:
+    def __init__(self, track):
+        self.track = track
+
+    def __call__(self):
+        return self.track
+
+
+def feeder(tmp_path, native, now):
+    return worker_for(tmp_path, native, now_playing=now)
+
+
+def test_requests_are_placed_one_at_a_time_with_play_next(tmp_path):
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    try:
+        first = add(store)
+        add(store, SECOND)
+        worker._deliver_one()
+        assert native.positions == ['next'] and [r.id for r in store.queued()] == [first]
+        worker._deliver_one()
+        worker._deliver_one()
+        assert native.background_calls == 1  # second waits for the first to start
+        assert native.checks == 0            # same song still playing: no need to look
+    finally:
+        store.close()
+
+
+def test_next_request_is_placed_when_the_previous_one_starts_playing(tmp_path):
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    try:
+        add(store)
+        second = add(store, SECOND)
+        worker._deliver_one()
+        now.track = playing(SONG.title, SONG.artist)  # the first request starts
+        worker._deliver_one()
+        assert native.background_calls == 2 and native.positions == ['next', 'next']
+        assert [r.id for r in store.queued()] == [second]
+    finally:
+        store.close()
+
+
+def test_waiting_request_still_in_playing_next_keeps_the_line_waiting(tmp_path):
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    try:
+        add(store)
+        add(store, SECOND)
+        worker._deliver_one()
+        now.track = playing('Haunted', 'Laufey')  # the streamer played something else first
+        native.check_results = [Delivery(True, 'still there')]
+        worker._deliver_one()
+        worker._deliver_one()
+        assert native.background_calls == 1 and native.checks == 1
+    finally:
+        store.close()
+
+
+def test_skipped_or_removed_request_lets_the_line_move_on(tmp_path):
+    messages = []
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    worker.on_status = messages.append
+    try:
+        first = add(store)
+        second = add(store, SECOND)
+        worker._deliver_one()
+        now.track = playing('Haunted', 'Laufey')
+        native.check_results = [Delivery(False, 'not there')]
+        worker._deliver_one()
+        worker._deliver_one()
+        assert native.background_calls == 2
+        assert [r.id for r in store.queued()] == [second]
+        assert first not in [r.id for r in store.active()]
+        assert any('no longer in Apple Music Playing Next' in m for m in messages)
+    finally:
+        store.close()
+
+
+def test_unreadable_queue_keeps_the_line_waiting(tmp_path):
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    try:
+        first = add(store)
+        add(store, SECOND)
+        worker._deliver_one()
+        now.track = playing('Haunted', 'Laufey')
+        native.check_results = [Delivery(False, 'could not read', uncertain=True)]
+        worker._deliver_one()
+        assert native.background_calls == 1 and [r.id for r in store.queued()] == [first]
+    finally:
+        store.close()
+
+
+def test_after_a_restart_the_waiting_request_is_checked_first(tmp_path):
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    add(store)
+    add(store, SECOND)
+    worker._deliver_one()
+    store.close()
+    reopened, restarted = feeder(tmp_path, native, now)
+    try:
+        native.check_results = [Delivery(True, 'still there')]
+        restarted._deliver_one()
+        assert native.checks == 1 and native.background_calls == 1
+    finally:
+        reopened.close()
+
+
+def test_request_for_the_song_already_playing_waits_for_its_own_turn(tmp_path):
+    native = Native([adds, adds])
+    now = NowPlaying(playing(SONG.title, SONG.artist))  # requested song is playing now
+    store, worker = feeder(tmp_path, native, now)
+    try:
+        first = add(store)
+        add(store, SECOND)
+        worker._deliver_one()
+        worker._deliver_one()
+        assert native.background_calls == 1 and [r.id for r in store.queued()] == [first]
+    finally:
+        store.close()
+
+
+def test_old_path_is_unchanged_when_background_delivery_is_off(tmp_path):
+    native = Native([])
+    store, worker = worker_for(tmp_path, native, alpha=False, now_playing=NowPlaying(None))
+    try:
+        add(store)
+        add(store, SECOND)
+        worker._deliver_one()
+        assert native.legacy_calls == 1 and native.background_calls == 0
+    finally:
+        store.close()
+
+
+def test_line_does_not_stall_when_windows_reports_no_song(tmp_path, monkeypatch):
+    import spindle.auto_queue as aq
+    clock = [1000.0]
+    monkeypatch.setattr(aq.time, 'monotonic', lambda: clock[0])
+    native = Native([adds, adds])
+    now = NowPlaying(None)  # Windows exposes no media information
+    store, worker = feeder(tmp_path, native, now)
+    try:
+        add(store)
+        second = add(store, SECOND)
+        worker._deliver_one()
+        worker._deliver_one()
+        assert native.background_calls == 1 and native.checks == 0  # no instant re-check
+        clock[0] += 61
+        native.check_results = [Delivery(True, 'still there')]
+        worker._deliver_one()
+        worker._deliver_one()
+        assert native.checks == 1 and native.background_calls == 1  # next look in a minute
+        clock[0] += 61
+        native.check_results = [Delivery(False, 'not there')]
+        worker._deliver_one()
+        worker._deliver_one()
+        assert native.background_calls == 2 and [r.id for r in store.queued()] == [second]
+    finally:
+        store.close()
+
+
+def test_moment_without_song_information_does_not_trigger_a_check(tmp_path):
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    try:
+        first = add(store)
+        add(store, SECOND)
+        worker._deliver_one()
+        now.track = None  # Windows reports nothing for a moment between songs
+        worker._deliver_one()
+        assert native.checks == 0 and [r.id for r in store.queued()] == [first]
+        now.track = playing(SONG.title, SONG.artist)  # then the request starts
+        worker._deliver_one()
+        assert native.background_calls == 2
+        assert store.delivery_state(first)['status'] == 'played'
+    finally:
+        store.close()
+
+
+def test_request_that_started_during_the_check_is_played_not_removed(tmp_path):
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    try:
+        first = add(store)
+        add(store, SECOND)
+        worker._deliver_one()
+        now.track = playing('Haunted', 'Laufey')
+
+        def check(track):
+            native.checks += 1
+            now.track = playing(SONG.title, SONG.artist)  # it starts while Spindle looks
+            return Delivery(False, 'not there')
+
+        native.check_present = check
+        worker._deliver_one()
+        assert store.delivery_state(first)['status'] == 'played'
+    finally:
+        store.close()
+
+
+def test_focus_change_during_a_check_pauses_without_changing_the_request(tmp_path):
+    paused = []
+    native = Native([adds, adds])
+    now = NowPlaying(playing('Lovesick', 'Laufey'))
+    store, worker = feeder(tmp_path, native, now)
+    worker.on_interference = paused.append
+    try:
+        first = add(store)
+        add(store, SECOND)
+        worker._deliver_one()
+        now.track = playing('Haunted', 'Laufey')
+        native.check_results = [Delivery(False, 'not there. Apple Music took focus during the check.',
+                                         interference=True)]
+        worker._deliver_one()
+        assert worker.alpha_tripped and paused
+        assert [r.id for r in store.queued()] == [first]  # not marked removed
+        assert native.background_calls == 1
+    finally:
+        store.close()
+
+
+def test_background_claim_left_by_a_closed_spindle_goes_back_in_line(tmp_path):
+    # Seen live: Spindle closed right after an attempt stopped, before the
+    # request was released. "claimed" proves Play Next was never sent.
+    native = Native([adds])
+    store, worker = worker_for(tmp_path, native)
+    try:
+        request_id = add(store)
+        assert store.claim(request_id, 'uia2')
+        worker._deliver_one()
+        assert native.checks == 0
+        assert store.delivery_state(request_id)['status'] == 'pending'
+        worker._deliver_one()
+        assert native.background_calls == 1
+    finally:
+        store.close()
+
+
+def test_legacy_claim_is_still_only_checked(tmp_path):
+    # The game-safe path does not record add_in_flight before its write, so
+    # "claimed" proves nothing there.
+    native = Native([adds])
+    native.present = False
+    store, worker = worker_for(tmp_path, native)
+    try:
+        request_id = add(store)
+        assert store.claim(request_id, 'legacy')
+        worker._deliver_one()
+        assert native.checks == 1 and native.background_calls == 0
+        assert store.delivery_state(request_id)['status'] == 'verifying'
+    finally:
+        store.close()
+
+
+def test_playing_remix_credited_to_the_lead_artist_counts_as_played():
+    from spindle.native_queue import played_track_match
+    now = Track('yes, and? (Remix)', 'Ariana Grande', 'eternal sunshine', 0, '', playing=True)
+    assert played_track_match('yes, and? (Remix)', 'Ariana Grande & Mariah Carey', now)
+    assert not played_track_match('yes, and?', 'Ariana Grande & Mariah Carey', now)
+    assert not played_track_match('yes, and? (Remix)', 'Mariah Carey', now)

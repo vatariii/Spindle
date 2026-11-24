@@ -191,12 +191,21 @@ default, and game-safe mode remains the default and the rollback.
 It uses Apple Music's accessibility controls through a separate Windows UI
 Automation client with UI Automation's own focus changes turned off
 (`IUIAutomation2.AutoSetFocus = FALSE`). It never sends keyboard or mouse
-input, never activates, restores or moves a window, and never uses Play Next:
-requests are appended with Add to Queue, in order.
+input and never activates, restores or moves a window.
 
-Requirements while it runs: Apple Music open and visible (not minimized, for
-example on a second monitor), the queue panel open on its **Playing Next**
-tab (not History), no Apple Music menu open, and at most two upcoming songs.
+Requests go in one at a time with **Play Next**, so each one plays right after
+the current song, even while a long album or playlist is playing. Spindle
+keeps its own line: the next request is placed only once the previous one has
+started playing, so requests play in the order they arrived. If a waiting
+request is skipped or removed in Apple Music, Spindle notices when the song
+changes, checks Playing Next and moves on to the next request.
+
+Requirements while it runs: Apple Music open (it can be minimized), the queue
+panel on its **Playing Next** tab
+(not History), and no Apple Music menu open. Queues of any length work,
+including a long playlist. If
+Playing Next is closed or a narrow window has collapsed the search box,
+Spindle opens them for the request and closes them again afterwards.
 Requests that fall outside these conditions wait with an explanation instead
 of being forced through.
 
@@ -208,18 +217,25 @@ title-and-artist match in Apple Music search for the requested version; it
 does not substitute remixes, live recordings or other versions, and it cannot
 confirm which album edition was chosen. When catalog results tie, the
 standard album is preferred over a cappella, instrumental, live, acoustic and
-remix albums.
+remix albums, and live, remix, a cappella, instrumental and similar titles rank
+below the song itself. A request gets one of those versions by naming it
+(`!sr Break Free Ariana Grande a cappella`) or by naming a guest artist who is
+only on that version (`!sr yes and Ariana Grande Mariah Carey` is the remix
+with Mariah Carey).
 
 Safety behaviour:
 
 * If Apple Music is observed taking the foreground, keyboard focus or mouse
   capture during a request, the attempt stops and background delivery turns
-  itself off until you re-enable it in Settings.
+  itself off until you re-enable it in Settings. If you open Apple Music
+  yourself during a request (from Spindle, the taskbar or Alt+Tab), the
+  attempt stops safely and tries again later, and background delivery stays
+  on.
 * Apple Music still raises its own focus-related Windows notifications while
   it works. These are recorded as warnings in each attempt record under
   `%LOCALAPPDATA%\Spindle\diagnostics`; they are not hidden, and Spindle does
   not claim that focus can never change.
-* Immediately before Add to Queue, Spindle commits the attempt to its
+* Immediately before choosing Play Next, Spindle commits the attempt to its
   database. After that point a request is never added again automatically,
   even after a timeout, crash or restart; it is only checked. If it still
   cannot be confirmed, Spindle asks you to check Playing Next and press ✓ or ×.

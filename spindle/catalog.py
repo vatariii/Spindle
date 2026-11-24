@@ -43,8 +43,35 @@ def split_clean_request(text: str) -> tuple[str, bool]:
 # Album names that mark an alternate recording of the same title. Apple's
 # search can rank these identically to the standard album.
 _ALTERNATE_EDITION = re.compile(
-    r'\b(a ?cappella|instrumental|karaoke|live|acoustic|remix(?:es)?|sped up|slowed|demo|'
+    r'\b(a ?capp?ella|instrumental|karaoke|live|acoustic|remix(?:es)?|sped up|slowed|demo|'
     r'commentary|8d|reverb)\b')
+
+
+def _markers(text: str) -> set[str]:
+    """Alternate-version words in text, with spellings unified.
+
+    Apple writes both "A Cappella" and "A Capella" (seen on Nov 24, 2026).
+    """
+    found = set()
+    for marker in _ALTERNATE_EDITION.findall(norm(text or '')):
+        if marker.replace(' ', '').startswith('acap'):
+            marker = 'a cappella'
+        elif marker.startswith('remix'):
+            marker = 'remix'
+        found.add(marker)
+    return found
+
+
+def _guest_artists(artist: str) -> list[str]:
+    """Artists credited after the first one, e.g. "Ariana Grande & Mariah Carey"."""
+    parts = [norm(part) for part in re.split(r'\s*[&,]\s*', artist or '')]
+    return [part for part in parts[1:] if part]
+
+
+def names_a_guest(query: str, track: Track) -> bool:
+    """The request names an artist credited on this recording besides the main one."""
+    words = set(norm(query).split())
+    return any(set(guest.split()) <= words for guest in _guest_artists(track.artist))
 
 
 def prefer_standard_edition(chosen: Track, candidates: list[Track], query: str) -> Track:
@@ -54,10 +81,10 @@ def prefer_standard_edition(chosen: Track, candidates: list[Track], query: str) 
     in catalog order. An alternate album is kept when the requester's own
     words name it (for example "a cappella").
     """
-    asked = set(_ALTERNATE_EDITION.findall(norm(query)))
+    asked = _markers(query)
 
     def alternate(track):
-        return bool(set(_ALTERNATE_EDITION.findall(norm(track.album))) - asked)
+        return bool(_markers(track.album) - asked)
 
     if not alternate(chosen):
         return chosen
@@ -106,9 +133,14 @@ def apple_song_id(url: str) -> str | None:
     return None  # Don't accidentally queue an album ID.
 
 
+def _unify_spellings(text: str) -> str:
+    """One word for "a cappella", "a capella", "acappella" and "acapella"."""
+    return re.sub(r'\ba ?capp?ella\b', 'acapella', text)
+
+
 def relevance(query: str, track: Track) -> float:
-    q = norm(query)
-    title, artist = norm(track.title), norm(track.artist)
+    q = _unify_spellings(norm(query))
+    title, artist = _unify_spellings(norm(track.title)), norm(track.artist)
     qt = set(q.split())
     all_tokens = set((title + ' ' + artist).split())
     coverage = len(qt & all_tokens) / max(len(qt), 1)
@@ -118,12 +150,21 @@ def relevance(query: str, track: Track) -> float:
     score = .67 * coverage + .33 * title_fit
     if qt and set(title.split()).issubset(qt):
         score += .12
-    if '(live)' in track.title.lower() and 'live' not in qt:
-        score -= .22
-    if 'remix' in track.title.lower() and 'remix' not in qt:
-        score -= .22
-    if 'karaoke' in track.title.lower() and 'karaoke' not in qt:
-        score -= .25
+    # Alternate versions rank lower unless the request asks for them: by name
+    # ("live", "a cappella"), or by naming a guest artist credited on that
+    # recording ("yes and ariana grande mariah carey" is the remix with Mariah
+    # Carey). Only bracketed title parts count, so a song called "Live Your
+    # Life" is not treated as a live recording; "remix" and "karaoke" count
+    # anywhere in the title.
+    lowered = track.title.lower()
+    markers = _markers(' '.join(re.findall(r'[\(\[]([^\)\]]*)[\)\]]', track.title)))
+    if 'remix' in lowered:
+        markers.add('remix')
+    if 'karaoke' in lowered:
+        markers.add('karaoke')
+    unasked = markers - _markers(query)
+    if unasked and not names_a_guest(query, track):
+        score -= sum(.25 if marker == 'karaoke' else .22 for marker in unasked)
     return score
 
 

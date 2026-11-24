@@ -125,3 +125,68 @@ def test_direct_link_to_clean_recording_counts_as_clean_request(tmp_path):
         assert store.pending()[0].clean_requested is True
     finally:
         store.close()
+
+
+# ---------------------------------------------- versions named by the request
+# Live catalog results on Nov 24, 2026, in Apple's order.
+
+BREAK_FREE = [
+    item(1, 'Break Free (feat. Zedd)', 'Ariana Grande', 'notExplicit', 'My Everything (Bonus Tracks Edition)'),
+    item(2, 'Break Free (A Capella)', 'Ariana Grande', 'notExplicit', 'Break Free (feat. Zedd) - Single'),
+    item(3, 'Break Free (feat. Zedd)', 'Ariana Grande', 'notExplicit', 'My Everything (Tenth Anniversary Edition)'),
+    item(4, 'Break Free (feat. Zedd)', 'Ariana Grande', 'notExplicit', 'Break Free (feat. Zedd) - Single'),
+    item(5, 'Break Free (feat. Zedd)', 'Ariana Grande', 'notExplicit', 'My Everything'),
+    item(6, 'Break Free (feat. Zedd) [Instrumental]', 'Ariana Grande', 'notExplicit',
+         'Break Free (feat. Zedd) - Single'),
+    item(7, 'break free (live)', 'Ariana Grande', 'notExplicit', 'k bye for now (swt live)'),
+    item(8, 'Break Free', 'Dave Matthews Band', 'notExplicit', 'Walk Around The Moon'),
+]
+
+YES_AND = [
+    item(11, 'yes, and?', 'Ariana Grande', 'cleaned', 'yes, and? - Single'),
+    item(12, 'yes, and?', 'Ariana Grande', 'cleaned', 'eternal sunshine (slightly deluxe and also live)'),
+    item(13, 'yes, and? (Remix)', 'Ariana Grande & Mariah Carey', 'cleaned', 'yes, and? (Remix) - Single'),
+    item(14, 'yes, and? (Remix)', 'Ariana Grande & Mariah Carey', 'cleaned',
+         'eternal sunshine (slightly deluxe and also live)'),
+    item(15, 'yes, and? (Remix)', 'Ariana Grande & Mariah Carey', 'cleaned', 'eternal sunshine (slightly deluxe)'),
+    item(16, 'Oh Santa! (feat. Ariana Grande & Jennifer Hudson)', 'Mariah Carey', 'notExplicit', 'Magical Christmas'),
+    item(17, 'yes, and? (a cappella)', 'Ariana Grande', 'cleaned', 'yes, and? - Single'),
+    item(18, 'yes, and? (instrumental)', 'Ariana Grande', 'notExplicit', 'yes, and?'),
+]
+
+
+def best(results, query):
+    return Catalog(fetch=lambda url: {'results': results}).best(query)
+
+
+def test_a_cappella_and_instrumental_titles_do_not_tie_with_the_song():
+    # Was refused as "Several songs matched" because the A Capella title tied.
+    chosen = best(BREAK_FREE, 'break free ariana grande')
+    assert chosen.title == 'Break Free (feat. Zedd)'
+
+
+def test_a_cappella_is_used_when_asked_for_in_either_spelling():
+    assert best(BREAK_FREE, 'break free ariana grande a cappella').title == 'Break Free (A Capella)'
+    assert best(BREAK_FREE, 'break free ariana grande acapella').title == 'Break Free (A Capella)'
+
+
+def test_naming_the_featured_artist_does_not_pick_the_instrumental():
+    assert best(BREAK_FREE, 'break free ariana grande zedd').title == 'Break Free (feat. Zedd)'
+
+
+def test_naming_a_guest_artist_picks_the_version_they_are_on():
+    chosen = best(YES_AND, 'yes and ariana grande mariah carey')
+    assert (chosen.title, chosen.artist) == ('yes, and? (Remix)', 'Ariana Grande & Mariah Carey')
+    chosen = best(YES_AND, 'yes and mariah carey')
+    assert chosen.title == 'yes, and? (Remix)'
+
+
+def test_without_the_guest_artist_the_original_is_kept():
+    chosen = best(YES_AND, 'yes and ariana grande')
+    assert (chosen.title, chosen.artist) == ('yes, and?', 'Ariana Grande')
+
+
+def test_alternate_album_spelled_a_capella_is_avoided_on_a_tie():
+    chosen = track_from_api(item(21, 'needy', 'Ariana Grande', 'explicit', 'thank u, next (A Capella)'))
+    standard = track_from_api(item(22, 'needy', 'Ariana Grande', 'explicit', 'thank u, next'))
+    assert prefer_standard_edition(chosen, [chosen, standard], 'needy ariana grande') is standard

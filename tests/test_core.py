@@ -64,3 +64,24 @@ def test_nonmod_cannot_disable(tmp_path):
     engine.handle('1','viewer','!sr off')
     assert s.requests_enabled is True
     q.close()
+
+
+# Read live on Nov 23, 2026: Apple Music for Windows reports the artist to
+# Windows as "Artist — Album" and leaves the album empty, so a playing request
+# was never recognized as played.
+def test_apple_media_splits_artist_and_album():
+    from spindle.apple_media import split_artist_album
+    from spindle.models import Track
+    from spindle.native_queue import strict_track_match
+    artist, album = split_artist_album('Laufey — Bewitched: The Goddess Edition', '')
+    assert (artist, album) == ('Laufey', 'Bewitched: The Goddess Edition')
+    now = Track('needy', *split_artist_album('Ariana Grande — thank u, next', ''), 0, '', playing=True)
+    assert strict_track_match('needy', 'Ariana Grande', now)
+
+
+def test_apple_media_keeps_plain_artist_and_real_album():
+    from spindle.apple_media import split_artist_album
+    assert split_artist_album('Laufey', 'Bewitched') == ('Laufey', 'Bewitched')
+    assert split_artist_album('Laufey — Bewitched', 'Bewitched') == ('Laufey — Bewitched', 'Bewitched')
+    assert split_artist_album('Jay-Z', '') == ('Jay-Z', '')
+    assert split_artist_album('', '') == ('', '')

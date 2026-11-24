@@ -226,8 +226,13 @@ class SettingsDialog(QDialog):
         )
         alpha_note = label(
             "Background delivery uses Apple Music's accessibility controls with focus changes "
-            'turned off. Keep Apple Music open and visible (not minimized) with Playing Next showing. '
-            'For now it only adds to queues with up to two upcoming songs. If Apple Music is seen '
+            'turned off. Keep Apple Music open; it can be minimized. If Playing Next is '
+            'closed or the search box is collapsed, Spindle opens them for the request and closes '
+            'them again. '
+            'Requests go in one at a time with Play Next, so each plays right after the current '
+            'song, even with a long playlist playing; the next one goes in when the previous '
+            'one starts. '
+            'If Apple Music is seen '
             'taking focus, Spindle pauses background delivery until you turn it back on. '
             'This is not a guarantee for every game or anti-cheat system.',
             'muted', True,
@@ -296,6 +301,7 @@ class SpindleWindow(QMainWindow):
             on_change=self.bus.queue_changed.emit,
             alpha_enabled=lambda: self.settings.effective_background_alpha,
             on_interference=self.bus.background_paused.emit,
+            now_playing=self.engine.get_current,
         )
         self.engine.deferred_native_delivery = True
         self.engine.on_request_accepted = self.auto_queue.wake
@@ -449,6 +455,8 @@ class SpindleWindow(QMainWindow):
     def on_media(self, track):
         self.engine.set_current(track)
         self.bus.track.emit(track)
+        # A request may have just started playing: let the next one go in.
+        self.auto_queue.wake()
 
     def update_track(self, track):
         if track:
@@ -503,6 +511,9 @@ class SpindleWindow(QMainWindow):
             sub.setStyleSheet(f'color: {MUTED};'); col.addWidget(sub)
             self.queue_list.addWidget(empty, 1)
         else:
+            alpha_line = (self.settings.effective_background_alpha
+                          and not self.auto_queue.alpha_tripped)
+            one_waiting = any(r.status == 'queued' for r in pending)
             for index, request in enumerate(pending, 1):
                 card = QFrame(); card.setObjectName('rowCard')
                 row = QHBoxLayout(card); row.setContentsMargins(12, 10, 10, 10); row.setSpacing(11)
@@ -512,14 +523,16 @@ class SpindleWindow(QMainWindow):
                 details=QVBoxLayout(); details.setSpacing(3)
                 details.addWidget(label(request.title, 'itemTitle'))
                 details.addWidget(label(f'{request.artist}  ·  @{request.viewer_name}  ·  ' +
-                                        ('Added to Up Next' if request.status == 'queued' else
+                                        ('Plays next in Apple Music' if request.status == 'queued' and alpha_line
+                                         else 'Added to Up Next' if request.status == 'queued' else
                                          'Please check Playing Next, then press ✓ or ×'
                                          if request.delivery_phase == 'quarantined' else
                                          'Verifying Apple Music — no duplicate will be added'
                                          if request.status == 'verifying' else
-                                         ('Waiting for background delivery'
-                                          if self.settings.effective_background_alpha
-                                          and not self.auto_queue.alpha_tripped
+                                         ('In line: goes in when the request ahead starts playing'
+                                          if alpha_line and one_waiting
+                                          else 'Waiting for background delivery'
+                                          if alpha_line
                                           else 'Waiting for Apple Music focus'
                                           if self.settings.protect_foreground
                                           else 'Waiting for automatic delivery')
@@ -661,14 +674,14 @@ class SpindleWindow(QMainWindow):
             self.refresh_queue()
 
     def background_paused(self, reason: str):
-        """Apple Music was observed taking focus: switch the alpha off and say why."""
+        """Apple Music was observed taking focus or un-minimizing: switch the alpha off and say why."""
         self.settings.background_delivery_alpha = False
         self.settings.save()
         self.native_queue.background_alpha = False
         self.log(
-            'Background delivery was turned off because Apple Music took focus during a request. '
-            'Requests are saved and will continue in game-safe mode. Attempt records are in the '
-            'Spindle diagnostics folder.'
+            'Background delivery was turned off: ' + str(reason)[:200] + ' '
+            'Requests are saved and continue in game-safe mode. To turn it back on, tick it again '
+            'in Settings; Spindle does not need to restart.'
         )
         self.refresh_queue()
 

@@ -170,6 +170,25 @@ class Uia2Scope:
                     f'({type(exc).__name__}).') from exc
         return chain
 
+    def parent(self, element):
+        return self.api.RawViewWalker.GetParentElement(element)
+
+    def ancestor_types(self, element, limit=6):
+        """Control types of the element and its ancestors, nearest first."""
+        walker = self.api.RawViewWalker
+        types, current = [], element
+        for depth in range(limit):
+            if current is None or not bool(current):
+                break
+            try:
+                types.append(int(current.CurrentControlType))
+                current = walker.GetParentElement(current)
+            except Exception as exc:
+                raise UnsupportedState(
+                    f'Could not read Apple Music control types at depth {depth} '
+                    f'({type(exc).__name__}).') from exc
+        return types
+
     @staticmethod
     def rect(element):
         """Visible bounds or None for offscreen or zero-size elements."""
@@ -187,10 +206,26 @@ class Uia2Scope:
 
 # ------------------------------------------------------- window identification
 
-def find_apple_window() -> dict:
-    """Locate exactly one visible, unminimized Apple Music window.
+def choose_window(found: list[dict], allow_minimized: bool = True) -> dict:
+    """Pick the single Apple Music window from the enumerated candidates."""
+    if not found:
+        raise UnsupportedState('Open the Apple Music app to deliver requests in the background.')
+    if len(found) > 1:
+        raise UnsupportedState('More than one Apple Music window is open; background delivery is paused.')
+    window = found[0]
+    if window.get('minimized') and not allow_minimized:
+        raise UnsupportedState(
+            'Apple Music is minimized. Background delivery needs it visible, for example on a second monitor.')
+    return window
 
-    Returns dict(hwnd, pid). Never restores, shows or activates a window.
+
+def find_apple_window(allow_minimized: bool = True) -> dict:
+    """Locate exactly one Apple Music window.
+
+    Returns dict(hwnd, pid, minimized). Minimized windows are allowed by
+    default: in a controlled run on Nov 23, 2026 Apple Music kept its
+    accessibility tree and acted on Toggle/Invoke while minimized, and stayed
+    minimized. Never restores, shows, moves or activates a window.
     """
     if os.name != 'nt':
         raise UnsupportedState('Windows is required for background delivery.')
@@ -220,20 +255,52 @@ def find_apple_window() -> dict:
     callback = proc(visit)
     if not user32.EnumWindows(callback, 0):
         raise UnsupportedState('Windows could not list open windows.')
-    if not found:
-        raise UnsupportedState('Open the Apple Music app and keep it visible to deliver requests in the background.')
-    if len(found) > 1:
-        raise UnsupportedState('More than one Apple Music window is open; background delivery is paused.')
-    window = found[0]
-    if window['minimized']:
-        raise UnsupportedState(
-            'Apple Music is minimized. Background delivery needs it visible, for example on a second monitor.')
-    return window
+    return choose_window(found, allow_minimized)
+
+
+POPUP_HOST_CLASS = 'Microsoft.UI.Content.PopupWindowSiteBridge'
+
+
+def apple_popup_hosts(pid: int) -> list[int]:
+    """Handles of Apple Music's WinUI popup host windows, visible or hidden.
+
+    With Apple Music minimized, its More menu is built in one of these hidden
+    "PopupHost" windows instead of the main window (read live, Nov 23, 2026).
+    Read-only enumeration; nothing is shown or changed.
+    """
+    if os.name != 'nt':
+        return []
+    import ctypes as ct
+    from ctypes import wintypes as w
+    from .focus import pid_of
+
+    user32 = ct.WinDLL('user32', use_last_error=True)
+    user32.GetClassNameW.argtypes = (w.HWND, w.LPWSTR, ct.c_int)
+    proc = ct.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    user32.EnumWindows.argtypes = (proc, w.LPARAM)
+    found = []
+
+    def visit(hwnd, _):
+        klass = ct.create_unicode_buffer(128)
+        user32.GetClassNameW(hwnd, klass, 128)
+        if klass.value == POPUP_HOST_CLASS and pid_of(hwnd) == pid:
+            found.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(proc(visit), 0)
+    return found
+
+
+def current_window_state(window: dict) -> dict | None:
+    """The same Apple Music window's current state, or None if it changed."""
+    try:
+        current = find_apple_window(allow_minimized=True)
+    except UnsupportedState:
+        return None
+    if current['hwnd'] != window['hwnd'] or current['pid'] != window['pid']:
+        return None
+    return current
 
 
 def window_still_valid(window: dict) -> bool:
-    try:
-        current = find_apple_window()
-    except UnsupportedState:
-        return False
-    return current['hwnd'] == window['hwnd'] and current['pid'] == window['pid']
+    return current_window_state(window) is not None
