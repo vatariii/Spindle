@@ -34,6 +34,10 @@ class Delivery:
     verified: bool
     reason: str
     uncertain: bool = False  # A queue action may already have reached Apple Music.
+    # Background delivery alpha only:
+    interference: bool = False  # Apple Music took foreground, focus or capture.
+    add_attempted: bool = False  # Add to Queue was invoked during this attempt.
+    warnings: tuple = ()  # Recorded WinEvent warnings; never suppressed.
 
 
 def strict_track_match(title: str, artist: str, track: Track) -> bool:
@@ -1317,7 +1321,7 @@ class WindowsQueueUIA:
 
 class NativeQueueBridge:
     """Serializes all native UIA calls to one COM-initialized, daemon thread."""
-    def __init__(self, backend_factory=None, timeout=65.0):
+    def __init__(self, backend_factory=None, timeout=65.0, background_factory=None):
         self.backend_factory = backend_factory
         self.allow_focus_handoff = False
         self.protect_foreground = False
@@ -1325,6 +1329,27 @@ class NativeQueueBridge:
         self.tasks = queue.Queue()
         self.worker = None
         self.lock = threading.Lock()
+        # Background delivery alpha (opt-in). Uses its own MTA COM worker.
+        self.background_alpha = False
+        self.background_factory = background_factory
+        self._background = None
+
+    def background_bridge(self):
+        with self.lock:
+            if self._background is None:
+                if self.background_factory is not None:
+                    self._background = self.background_factory()
+                else:
+                    from .settings import data_dir
+                    from .uia2.bridge import Uia2Bridge, attempt_record_sink
+                    self._background = Uia2Bridge(
+                        record_sink=attempt_record_sink(data_dir() / 'diagnostics'),
+                    )
+            return self._background
+
+    def enqueue_background(self, track: Track, gate) -> Delivery:
+        """Alpha path: Add to Queue only, gated by a durable add_in_flight commit."""
+        return self.background_bridge().deliver(track, gate)
 
     def _run(self):
         try:
@@ -1405,6 +1430,8 @@ class NativeQueueBridge:
 
     def check_present(self, track: Track) -> Delivery:
         """Safe read-only check before retrying an uncertain insertion."""
+        if self.background_alpha:
+            return self.background_bridge().check_present(track)
         if self.backend_factory is None and sys.platform != 'win32':
             return Delivery(False, 'Windows is required.')
         with self.lock:

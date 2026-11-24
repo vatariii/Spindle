@@ -5,3 +5,5 @@ websockets>=13,<17
 requests>=2.32,<3
 keyring>=25,<27
 uiautomation>=2.0.20,<3; sys_platform == 'win32'
+# Background delivery alpha: raw IUIAutomation2 client (validated with 1.5.0).
+comtypes>=1.4.8,<1.6; sys_platform == 'win32'

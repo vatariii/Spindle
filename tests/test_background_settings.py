@@ -1,0 +1,104 @@
+"""Settings migration, UI wiring and prohibited-call checks for the alpha."""
+import json
+import os
+import re
+from pathlib import Path
+
+import pytest
+
+from spindle.settings import Settings
+
+ALPHA_DIR = Path(__file__).resolve().parents[1] / 'spindle' / 'uia2'
+
+
+def test_background_alpha_is_off_by_default():
+    settings = Settings()
+    assert settings.background_delivery_alpha is False
+    assert settings.protect_foreground is True
+    assert settings.effective_background_alpha is False
+
+
+def test_existing_v054_settings_load_with_alpha_off(tmp_path):
+    (tmp_path / 'settings.json').write_text(json.dumps({
+        'native_queue_enabled': True, 'protect_foreground': True,
+        'strict_focus_guard_v054_initialized': True, 'auto_queue_v2_initialized': True,
+    }), encoding='utf-8')
+    settings = Settings.load(tmp_path)
+    assert settings.background_delivery_alpha is False
+    assert settings.protect_foreground is True
+
+
+def test_alpha_choice_persists(tmp_path):
+    Settings(background_delivery_alpha=True).save(tmp_path)
+    assert Settings.load(tmp_path).background_delivery_alpha is True
+
+
+def test_alpha_never_enables_focus_handoff():
+    settings = Settings(allow_focus_handoff=True, protect_foreground=False,
+                        background_delivery_alpha=True)
+    assert settings.effective_focus_handoff is False
+
+
+def test_alpha_requires_automatic_requests_enabled():
+    assert not Settings(background_delivery_alpha=True, native_queue_enabled=False).effective_background_alpha
+
+
+PROHIBITED = {
+    'SendInput', 'keybd_event', 'mouse_event', 'SetForegroundWindow', 'BringWindowToTop',
+    'SwitchToThisWindow', 'AllowSetForegroundWindow', 'ShowWindow', 'ShowWindowAsync',
+    'SetActiveWindow', 'SetFocus', 'DoDefaultAction', 'GetLegacyIAccessiblePattern',
+    'PostMessageW', 'SendMessageW', 'PostMessage', 'SendMessage', 'AttachThreadInput',
+    'SetWindowPos', 'Select', 'AddToSelection', 'Expand',
+}
+
+
+def _code_identifiers(path):
+    """Identifiers used in code; docstrings, strings and comments are ignored."""
+    import io
+    import tokenize
+    with path.open('rb') as handle:
+        return {tok.string for tok in tokenize.tokenize(handle.readline) if tok.type == tokenize.NAME}
+
+
+@pytest.mark.parametrize('path', sorted(ALPHA_DIR.glob('*.py')), ids=lambda p: p.name)
+def test_alpha_package_has_no_injection_activation_or_msaa_calls(path):
+    used = _code_identifiers(path) & PROHIBITED
+    assert not used, f'{path.name} uses {sorted(used)}'
+
+
+def test_alpha_write_calls_are_the_validated_patterns_only():
+    """Every mutating UIA call in the backend is one of the piloted patterns."""
+    code = (ALPHA_DIR / 'backend.py').read_text(encoding='utf-8')
+    writes = set(re.findall(r'\.(Invoke|SetValue|ScrollIntoView|Toggle)\(', code))
+    assert writes == {'Invoke', 'SetValue', 'ScrollIntoView'}  # Toggle is never called
+
+
+def test_alpha_never_selects_play_next():
+    code = (ALPHA_DIR / 'backend.py').read_text(encoding='utf-8')
+    # The only menu label the backend ever compares against is Add to Queue.
+    labels = set(re.findall(r"!= '([a-z ]+)'|== '([a-z ]+)'", code))
+    flat = {x for pair in labels for x in pair if x}
+    assert 'play next' not in flat
+    assert 'add to queue' in flat
+
+
+def test_settings_dialog_wires_alpha_checkbox(tmp_path, monkeypatch):
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    from PySide6.QtWidgets import QApplication
+    from spindle.ui import SettingsDialog
+    app = QApplication.instance() or QApplication([])
+    settings = Settings()
+    dialog = SettingsDialog(settings)
+    assert not dialog.background_alpha.isChecked()
+    dialog.protect_foreground.setChecked(False)
+    dialog.allow_focus_handoff.setChecked(True)
+    dialog.background_alpha.setChecked(True)
+    assert not dialog.allow_focus_handoff.isChecked()  # mutually exclusive
+    dialog.accept()
+    assert settings.background_delivery_alpha is True
+    assert settings.effective_focus_handoff is False
+    saved = json.loads((tmp_path / 'Spindle' / 'settings.json').read_text(encoding='utf-8'))
+    assert saved['background_delivery_alpha'] is True
+    dialog.deleteLater()
+    app.processEvents()

@@ -23,7 +23,40 @@ def norm(text: str) -> str:
 def track_from_api(item: dict) -> Track:
     return Track(title=item.get('trackName', '').strip(), artist=item.get('artistName', '').strip(),
                  album=item.get('collectionName', '').strip(), duration_ms=int(item.get('trackTimeMillis') or 0),
-                 track_id=str(item.get('trackId') or ''), url=item.get('trackViewUrl') or '')
+                 track_id=str(item.get('trackId') or ''), url=item.get('trackViewUrl') or '',
+                 explicitness=str(item.get('trackExplicitness') or ''))
+
+
+# Only an explicit marker requests the clean version. A bare trailing "clean"
+# is ambiguous with real titles (for example "Clean" by Taylor Swift).
+_CLEAN_MARKER = re.compile(r'\s*(?:\((?:clean)\)|\[(?:clean)\]|\bclean version)\s*$', re.IGNORECASE)
+
+
+def split_clean_request(text: str) -> tuple[str, bool]:
+    """Return (query without marker, clean_requested)."""
+    match = _CLEAN_MARKER.search(text or '')
+    if not match:
+        return text, False
+    return text[:match.start()].strip(), True
+
+
+def prefer_variant(chosen: Track, candidates: list[Track], prefer_clean: bool) -> Track:
+    """Swap to the same title and artist in the preferred explicitness.
+
+    Explicit is preferred unless the requester asked for clean. Only an
+    identical normalized title and artist qualifies; remixes, live recordings
+    and other alternate versions have different titles and are never used.
+    If the preferred variant is not in the catalog results, the chosen track
+    is kept as is.
+    """
+    want = 'cleaned' if prefer_clean else 'explicit'
+    if chosen.explicitness in (want, 'notExplicit'):
+        return chosen
+    for track in candidates:
+        if (track.explicitness == want and norm(track.title) == norm(chosen.title)
+                and norm(track.artist) == norm(chosen.artist)):
+            return track
+    return chosen
 
 
 def is_song_url(text: str) -> bool:
@@ -100,12 +133,16 @@ class Catalog:
             found.sort(key=lambda t: relevance(query, t), reverse=True)
         return found
 
-    def best(self, query: str) -> Track:
+    def best(self, query: str, prefer_clean: bool = False) -> Track:
         tracks = self.search(query)
         if not tracks:
             raise CatalogError('I could not find that song. Try including the artist or pasting a song link.')
         if is_song_url(query):
+            # A direct link names one exact recording; honour it as requested.
             return tracks[0]
+        return prefer_variant(self._best_scored(query, tracks), tracks, prefer_clean)
+
+    def _best_scored(self, query: str, tracks: list[Track]) -> Track:
         top = tracks[0]
         best_score = relevance(query, top)
         if best_score < .73:

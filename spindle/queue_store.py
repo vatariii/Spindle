@@ -1,5 +1,20 @@
-"""Durable local request queue. A pending request is NOT an Apple Music Up Next item."""
+"""Durable local request queue. A pending request is NOT an Apple Music Up Next item.
+
+Delivery phases (stored alongside ``status``) make the background alpha path
+safe to recover after crashes and timeouts:
+
+* ``claimed``       -- the delivery worker owns the request; no queue write yet.
+* ``add_in_flight`` -- committed immediately BEFORE Add to Queue is invoked.
+                       From here on the request is never released for another
+                       automatic Add; it can only be verified or resolved by
+                       the streamer.
+* ``verified``      -- the song was observed in Apple Music Playing Next.
+* ``quarantined``   -- repeated read-only checks could not resolve an
+                       uncertain Add; the streamer is asked to check.
+"""
+import json
 import sqlite3
+import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from threading import RLock
@@ -14,6 +29,20 @@ class QueueError(ValueError):
     pass
 
 
+# Columns added after the original schema. Each is additive with a default so
+# existing databases migrate in place and older builds can still read them.
+_ADDED_COLUMNS = (
+    ('explicitness', "TEXT NOT NULL DEFAULT ''"),
+    ('clean_requested', 'INTEGER NOT NULL DEFAULT 0'),
+    ('delivery_phase', "TEXT NOT NULL DEFAULT ''"),
+    ('attempt_token', "TEXT NOT NULL DEFAULT ''"),
+    ('before_snapshot', "TEXT NOT NULL DEFAULT ''"),
+    ('delivery_backend', "TEXT NOT NULL DEFAULT ''"),
+    ('last_reason', "TEXT NOT NULL DEFAULT ''"),
+    ('updated_at', "TEXT NOT NULL DEFAULT ''"),
+)
+
+
 class QueueStore:
     def __init__(self, path: Path | str):
         self.path = str(path)
@@ -22,6 +51,9 @@ class QueueStore:
         self.conn.row_factory = sqlite3.Row
         with self.lock:
             self.conn.execute('PRAGMA journal_mode=WAL')
+            # FULL sync: the add_in_flight commit must survive a crash or
+            # power loss that happens during the Apple Music Add call.
+            self.conn.execute('PRAGMA synchronous=FULL')
             self.conn.execute('''CREATE TABLE IF NOT EXISTS song_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
@@ -29,12 +61,25 @@ class QueueStore:
                 viewer_id TEXT NOT NULL, viewer_name TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL
             )''')
+            existing = {row[1] for row in self.conn.execute('PRAGMA table_info(song_requests)')}
+            for name, declaration in _ADDED_COLUMNS:
+                if name not in existing:
+                    self.conn.execute(
+                        f'ALTER TABLE song_requests ADD COLUMN {name} {declaration}'
+                    )
             self.conn.commit()
+
+    @staticmethod
+    def _request(row) -> Request:
+        data = dict(row)
+        data['clean_requested'] = bool(data.get('clean_requested', 0))
+        fields = Request.__dataclass_fields__
+        return Request(**{k: v for k, v in data.items() if k in fields})
 
     def pending(self) -> list[Request]:
         with self.lock:
             rows = self.conn.execute("SELECT * FROM song_requests WHERE status='pending' ORDER BY id ASC").fetchall()
-            return [Request(**dict(row)) for row in rows]
+            return [self._request(row) for row in rows]
 
     def verifying(self) -> list[Request]:
         """Requests whose insert outcome may already have affected Apple Music.
@@ -46,32 +91,108 @@ class QueueStore:
             rows = self.conn.execute(
                 "SELECT * FROM song_requests WHERE status='verifying' ORDER BY id ASC"
             ).fetchall()
-            return [Request(**dict(row)) for row in rows]
+            return [self._request(row) for row in rows]
 
-    def begin_delivery(self, request_id: int) -> bool:
+    def begin_delivery(self, request_id: int, backend: str = 'legacy') -> bool:
         """Persist the in-flight state BEFORE invoking an external queue action."""
+        return self.claim(request_id, backend) is not None
+
+    def claim(self, request_id: int, backend: str = 'legacy') -> str | None:
+        """Claim a pending request for one delivery attempt.
+
+        Returns a fresh attempt token, or None if the request was not pending.
+        The token ties a later add_in_flight commit to this exact attempt, so a
+        timed-out attempt that is still running cannot commit after the request
+        has been released and claimed again.
+        """
+        token = uuid.uuid4().hex
         with self.lock:
             cur = self.conn.execute(
-                "UPDATE song_requests SET status='verifying' "
-                "WHERE id=? AND status='pending'", (request_id,),
+                "UPDATE song_requests SET status='verifying', delivery_phase='claimed', "
+                "attempt_token=?, delivery_backend=?, before_snapshot='', updated_at=? "
+                "WHERE id=? AND status='pending'",
+                (token, backend, utcnow().isoformat(), request_id),
+            )
+            self.conn.commit()
+            return token if cur.rowcount > 0 else None
+
+    def mark_add_in_flight(self, request_id: int, token: str, before_snapshot) -> bool:
+        """Durably record that Add to Queue is about to be invoked.
+
+        Call this immediately before the Add call, and only invoke Add when it
+        returns True. It succeeds only for the attempt that owns the claim.
+        """
+        snapshot = json.dumps(before_snapshot, ensure_ascii=False, sort_keys=True)
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET delivery_phase='add_in_flight', "
+                "before_snapshot=?, updated_at=? "
+                "WHERE id=? AND status='verifying' AND delivery_phase='claimed' "
+                "AND attempt_token=?",
+                (snapshot, utcnow().isoformat(), request_id, token),
             )
             self.conn.commit()
             return cur.rowcount > 0
 
-    def release_unsubmitted(self, request_id: int) -> bool:
-        """Only for explicit no-action failures (e.g. focus protection)."""
+    def release_unsubmitted(self, request_id: int, token: str | None = None) -> bool:
+        """Return a request to pending after a proven no-write failure.
+
+        Refuses once add_in_flight has been committed, because an Add may have
+        reached Apple Music. With a token, only that attempt's claim is released.
+        """
+        query = ("UPDATE song_requests SET status='pending', delivery_phase='', "
+                 "attempt_token='', updated_at=? "
+                 "WHERE id=? AND status='verifying' "
+                 "AND delivery_phase NOT IN ('add_in_flight','quarantined')")
+        params = [utcnow().isoformat(), request_id]
+        if token is not None:
+            query += ' AND attempt_token=?'
+            params.append(token)
+        with self.lock:
+            cur = self.conn.execute(query, params)
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def quarantine(self, request_id: int, reason: str) -> bool:
+        """Stop automatic checks for an unresolved uncertain Add; ask the streamer."""
         with self.lock:
             cur = self.conn.execute(
-                "UPDATE song_requests SET status='pending' "
-                "WHERE id=? AND status='verifying'", (request_id,),
+                "UPDATE song_requests SET delivery_phase='quarantined', last_reason=?, "
+                "updated_at=? WHERE id=? AND status='verifying'",
+                (str(reason)[:500], utcnow().isoformat(), request_id),
             )
             self.conn.commit()
             return cur.rowcount > 0
+
+    def note_reason(self, request_id: int, reason: str) -> None:
+        with self.lock:
+            self.conn.execute(
+                'UPDATE song_requests SET last_reason=?, updated_at=? WHERE id=?',
+                (str(reason)[:500], utcnow().isoformat(), request_id),
+            )
+            self.conn.commit()
+
+    def delivery_state(self, request_id: int) -> dict | None:
+        with self.lock:
+            row = self.conn.execute(
+                'SELECT status, delivery_phase, attempt_token, before_snapshot, '
+                'delivery_backend, last_reason FROM song_requests WHERE id=?',
+                (request_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        state = dict(row)
+        try:
+            raw = state['before_snapshot']
+            state['before_snapshot'] = json.loads(raw) if raw else None
+        except ValueError:
+            state['before_snapshot'] = None
+        return state
 
     def queued(self) -> list[Request]:
         with self.lock:
             rows = self.conn.execute("SELECT * FROM song_requests WHERE status='queued' ORDER BY id ASC").fetchall()
-            return [Request(**dict(row)) for row in rows]
+            return [self._request(row) for row in rows]
 
     def active(self) -> list[Request]:
         with self.lock:
@@ -79,13 +200,14 @@ class QueueStore:
                 "SELECT * FROM song_requests "
                 "WHERE status IN ('pending','verifying','queued') ORDER BY id ASC"
             ).fetchall()
-            return [Request(**dict(row)) for row in rows]
+            return [self._request(row) for row in rows]
 
     def mark_queued(self, request_id: int) -> bool:
         with self.lock:
             cur = self.conn.execute(
-                "UPDATE song_requests SET status='queued' "
-                "WHERE id=? AND status IN ('pending','verifying')", (request_id,)
+                "UPDATE song_requests SET status='queued', delivery_phase='verified', "
+                "updated_at=? WHERE id=? AND status IN ('pending','verifying')",
+                (utcnow().isoformat(), request_id),
             )
             self.conn.commit()
             return cur.rowcount > 0
@@ -119,10 +241,12 @@ class QueueStore:
                     if elapsed < cooldown_seconds:
                         raise QueueError(f'Please wait {int(cooldown_seconds - elapsed) + 1}s before requesting again.')
             cursor = self.conn.execute('''INSERT INTO song_requests
-                (title,artist,album,duration_ms,track_id,url,viewer_id,viewer_name,status,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                (title,artist,album,duration_ms,track_id,url,viewer_id,viewer_name,status,created_at,
+                 explicitness,clean_requested)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (track.title,track.artist,track.album,track.duration_ms,track.track_id,track.url,
-                 viewer_id,viewer_name,'pending',utcnow().isoformat()))
+                 viewer_id,viewer_name,'pending',utcnow().isoformat(),
+                 track.explicitness, int(bool(track.clean_requested))))
             self.conn.commit()
             return int(cursor.lastrowid), len(pending) + 1
 

@@ -1,7 +1,8 @@
 """Pure Twitch command logic. All responses distinguish request queue from Apple Music."""
 import re
+from dataclasses import replace
 from threading import RLock
-from .catalog import Catalog, CatalogError, norm
+from .catalog import Catalog, CatalogError, norm, split_clean_request, is_song_url
 from .models import Track
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
@@ -82,7 +83,16 @@ class CommandEngine:
             if not arg:
                 return 'Usage: !sr AMEN Beyoncé (or paste a direct Apple Music song link).'
             try:
-                track = self.catalog.best(arg)
+                query, clean_requested = split_clean_request(arg)
+                if not query:
+                    return 'Usage: !sr AMEN Beyoncé (add "(clean)" for the clean version).'
+                if clean_requested:
+                    track = self.catalog.best(query, prefer_clean=True)
+                else:
+                    track = self.catalog.best(query)
+                # A direct link to a clean recording is an explicit choice too.
+                if clean_requested or track.explicitness == 'cleaned' and is_song_url(query):
+                    track = replace(track, clean_requested=True)
                 if track.duration_ms > self.settings.max_duration_minutes * 60_000 and track.duration_ms > 0:
                     return f'{track.title} is longer than the {self.settings.max_duration_minutes}-minute request limit.'
                 request_id, position = self.store.add(track, user_id, user_name,

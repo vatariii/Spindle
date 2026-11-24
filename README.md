@@ -181,3 +181,44 @@ foreground after gameplay; Spindle should then resume without requiring
 song-by-song approval. With compatibility mode on instead, the song can be
 added during gameplay, but Apple Music may interrupt the game. This is a
 known integration limitation rather than a hidden toggle.
+
+## Background delivery (v0.6.0-alpha.1, private alpha)
+
+An opt-in setting, **Background delivery (private alpha)**, adds requests to
+Apple Music's Playing Next while another app stays in front. It is off by
+default, and game-safe mode remains the default and the rollback.
+
+It uses Apple Music's accessibility controls through a separate Windows UI
+Automation client with UI Automation's own focus changes turned off
+(`IUIAutomation2.AutoSetFocus = FALSE`). It never sends keyboard or mouse
+input, never activates, restores or moves a window, and never uses Play Next:
+requests are appended with Add to Queue, in order.
+
+Requirements while it runs: Apple Music open and visible (not minimized, for
+example on a second monitor), Playing Next showing, no Apple Music menu open,
+and at most two upcoming songs. Requests that fall outside these conditions
+wait with an explanation instead of being forced through.
+
+Explicit recordings are preferred. Add `(clean)` to a request, for example
+`!sr Kill Bill SZA (clean)`, to ask for the clean version. Spindle picks the
+first exact title-and-artist match in Apple Music search for the requested
+version; it does not substitute remixes, live recordings or other versions,
+and it cannot confirm which album edition was chosen.
+
+Safety behaviour:
+
+* If Apple Music is observed taking the foreground, keyboard focus or mouse
+  capture during a request, the attempt stops and background delivery turns
+  itself off until you re-enable it in Settings.
+* Apple Music still raises its own focus-related Windows notifications while
+  it works. These are recorded as warnings in each attempt record under
+  `%LOCALAPPDATA%\Spindle\diagnostics`; they are not hidden, and Spindle does
+  not claim that focus can never change.
+* Immediately before Add to Queue, Spindle commits the attempt to its
+  database. After that point a request is never added again automatically,
+  even after a timeout, crash or restart; it is only checked. If it still
+  cannot be confirmed, Spindle asks you to check Playing Next and press ✓ or ×.
+
+See [docs/BACKGROUND_DELIVERY_ALPHA.md](docs/BACKGROUND_DELIVERY_ALPHA.md) for
+the design, known limits and the manual validation checklist. This is not a
+statement of compatibility with any game or anti-cheat system.

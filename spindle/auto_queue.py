@@ -12,12 +12,21 @@ import time
 from .models import Track
 
 
+QUARANTINE_AFTER_CHECKS = 6
+
+
 class AutoQueueService:
     def __init__(self, store, native_queue, is_enabled, on_status=None,
-                 on_change=None, retry_seconds=8.0, max_retry_seconds=60.0):
+                 on_change=None, retry_seconds=8.0, max_retry_seconds=60.0,
+                 alpha_enabled=None, on_interference=None):
         self.store = store
         self.native_queue = native_queue
         self.is_enabled = is_enabled
+        # Background delivery alpha: opt-in, and switched off for the rest of
+        # the session as soon as Apple Music is observed taking focus.
+        self.alpha_enabled = alpha_enabled or (lambda: False)
+        self.on_interference = on_interference or (lambda reason: None)
+        self.alpha_tripped = False
         self.on_status = on_status or (lambda message: None)
         self.on_change = on_change or (lambda: None)
         self.retry_seconds = retry_seconds
@@ -67,7 +76,29 @@ class AutoQueueService:
         return Track(
             request.title, request.artist, request.album,
             request.duration_ms, request.track_id, request.url,
+            explicitness=getattr(request, 'explicitness', ''),
+            clean_requested=bool(getattr(request, 'clean_requested', False)),
         )
+
+    def _alpha_active(self):
+        return (not self.alpha_tripped and bool(self.alpha_enabled())
+                and callable(getattr(self.native_queue, 'enqueue_background', None)))
+
+    def _trip(self, reason):
+        """Observed interference: stop using the alpha path until re-enabled."""
+        if not self.alpha_tripped:
+            self.alpha_tripped = True
+            self.on_status(
+                'Background delivery paused: ' + str(reason)[:200]
+                + ' Requests are still saved. Review the attempt record in the '
+                'diagnostics folder before turning it back on in Settings.'
+            )
+            self.on_interference(str(reason))
+
+    def reset_alpha(self):
+        """Called when the streamer turns background delivery back on."""
+        self.alpha_tripped = False
+        self.wake()
 
     def _backoff(self, request_id, minimum=None):
         count = self.failure_count.get(request_id, 0) + 1
@@ -120,12 +151,22 @@ class AutoQueueService:
             self._last_error.pop(request_id, None)
             self.wake()
             return
-        self._quiet_status(
-            request_id, result.reason,
-            f'Request #{request_id} may already be in Apple Music. '
-            'Checking only; Spindle will not automatically add it twice.',
-        )
         self._backoff(request_id, minimum=30)
+        checks = self.failure_count.get(request_id, 0)
+        if checks >= QUARANTINE_AFTER_CHECKS and getattr(request, 'delivery_phase', '') != 'quarantined':
+            if self.store.quarantine(request_id, result.reason):
+                self.on_status(
+                    f'Request #{request_id} ({request.title} — {request.artist}) could not be '
+                    'confirmed in Apple Music. Please check Playing Next: press ✓ if the song '
+                    'is there, or × to drop the request. Spindle keeps checking but will not add it again.'
+                )
+                self.on_change()
+        else:
+            self._quiet_status(
+                request_id, result.reason,
+                f'Request #{request_id} may already be in Apple Music. '
+                'Checking only; Spindle will not automatically add it twice.',
+            )
         self._wait(3)
 
     def _deliver_one(self):
@@ -154,6 +195,10 @@ class AutoQueueService:
             self._wait(min(deadline - now, 3))
             return
 
+        if self._alpha_active():
+            self._deliver_background(request)
+            return
+
         # Persist BEFORE touching Apple Music. If the app exits mid-request,
         # the next process starts in verification-only mode.
         if not self.store.begin_delivery(request_id):
@@ -169,7 +214,52 @@ class AutoQueueService:
             from .native_queue import Delivery
             # Unknown external failure: might have occurred after Add.
             delivery = Delivery(False, type(exc).__name__, uncertain=True)
+        self._finish(request_id, track, delivery, released=None)
 
+    def _deliver_background(self, request):
+        """Alpha path. Add to Queue only; Play Next is never used.
+
+        The claim token ties the durable add_in_flight commit to this attempt.
+        Whether a write may have happened is decided by the database, not by
+        the adapter's message: if add_in_flight was never committed, nothing
+        was added and the request is released; otherwise it is verified
+        read-only and never added again.
+        """
+        from .native_queue import Delivery
+        request_id = request.id
+        token = self.store.claim(request_id, 'uia2')
+        if not token:
+            self._wait(0.1)
+            return
+        self.on_change()
+        track = self._track(request)
+
+        def gate(before_snapshot):
+            return self.store.mark_add_in_flight(request_id, token, before_snapshot)
+
+        try:
+            delivery = self.native_queue.enqueue_background(track, gate)
+        except Exception as exc:
+            delivery = Delivery(False, type(exc).__name__, uncertain=True)
+        if delivery.interference:
+            self._trip(delivery.reason)
+        released = None
+        if not delivery.verified:
+            # Atomic: refused by SQLite once add_in_flight is committed.
+            released = self.store.release_unsubmitted(request_id, token)
+            if released and delivery.uncertain:
+                delivery = Delivery(False, 'Apple Music did not respond before Add to Queue, so nothing '
+                                    'was added. ' + delivery.reason)
+            elif not released:
+                delivery = Delivery(False, delivery.reason, uncertain=True,
+                                    interference=delivery.interference,
+                                    add_attempted=delivery.add_attempted, warnings=delivery.warnings)
+        if delivery.warnings and delivery.verified:
+            self.on_status('Apple Music focus notifications were recorded for review: '
+                           + ' '.join(delivery.warnings))
+        self._finish(request_id, track, delivery, released=released)
+
+    def _finish(self, request_id, track, delivery, released):
         if delivery.verified:
             if self.store.mark_queued(request_id):
                 self.on_status(
@@ -196,7 +286,8 @@ class AutoQueueService:
 
         # Proven pre-insertion failures (including foreground protection)
         # may safely return to Pending for another attempt later.
-        released = self.store.release_unsubmitted(request_id)
+        if released is None:
+            released = self.store.release_unsubmitted(request_id)
         if released:
             self.on_change()
         self._quiet_status(

@@ -24,13 +24,21 @@ class Settings:
     native_queue_enabled: bool = True  # Automatic song requests, switchable in Settings.
     allow_focus_handoff: bool = False  # Legacy compatibility preference.
     protect_foreground: bool = True  # Game-safe: never request focus handoff.
+    # Private alpha: deliver while another app is in front, using UI Automation
+    # with focus changes suppressed. Off by default; never enables focus handoff.
+    background_delivery_alpha: bool = False
     strict_focus_guard_v054_initialized: bool = True
     auto_queue_v2_initialized: bool = True
 
     @property
     def effective_focus_handoff(self) -> bool:
         """A legacy compatibility opt-in must never override game protection."""
-        return bool(self.allow_focus_handoff and not self.protect_foreground)
+        return bool(self.allow_focus_handoff and not self.protect_foreground
+                    and not self.background_delivery_alpha)
+
+    @property
+    def effective_background_alpha(self) -> bool:
+        return bool(self.background_delivery_alpha and self.native_queue_enabled)
 
     @classmethod
     def load(cls, directory: Path | None = None) -> 'Settings':

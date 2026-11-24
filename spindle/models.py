@@ -13,6 +13,10 @@ class Track:
     url: str = ''
     playing: bool = False
     source: str = 'Apple Music'
+    # Apple catalog trackExplicitness: 'explicit', 'cleaned', 'notExplicit' or ''.
+    explicitness: str = ''
+    # The requester explicitly asked for the clean version.
+    clean_requested: bool = False
 
     @property
     def formatted(self) -> str:
@@ -32,3 +36,7 @@ class Request:
     viewer_name: str
     status: str
     created_at: str
+    explicitness: str = ''
+    clean_requested: bool = False
+    delivery_phase: str = ''
+    last_reason: str = ''
