@@ -84,7 +84,10 @@ def test_query_length_bound():
 
 @pytest.mark.parametrize('explicitness,clean,expected', [
     ('explicit', False, 'explicit'), ('', False, 'explicit'),
-    ('explicit', True, 'clean'), ('cleaned', False, 'clean'),
+    ('explicit', True, 'clean'), ('cleaned', True, 'clean'),
+    # Apple's public search often lists only the clean edition (for example
+    # "needy" on thank u, next). That label alone is not a clean request.
+    ('cleaned', False, 'explicit'),
     ('notExplicit', False, 'unlabeled'),
 ])
 def test_wanted_variant(explicitness, clean, expected):

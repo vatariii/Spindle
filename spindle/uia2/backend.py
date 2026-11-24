@@ -40,6 +40,8 @@ from .session import (APPLE_WINDOW_CLASS, AUTOMATION_ID_PROP, BUTTON_CONTROL, CL
 
 LIST_CONTROL = 50008
 SEARCH_ANCHORS = ('Top Results', 'Songs', 'Albums', 'Artists')
+# Toggle buttons inside the Playing Next panel (observed live, English UI).
+PANEL_TOGGLES = ('Playing Next', 'History', 'AutoPlay')
 # Waits validated in the pilots; bounded so no attempt can loop indefinitely.
 QUEUE_REREAD_DELAY = 0.45
 SUBMIT_SETTLE = 1.1
@@ -143,10 +145,13 @@ class Uia2Backend:
             result = self._run(attempt, gate)
         except PreAddAbort as exc:
             result = Delivery(False, str(exc), interference=exc.interference)
+            self._record_state(attempt, record)
         except (UnsupportedState, ValueError, m.QueueLayoutError, m.AmbiguousSelection) as exc:
             result = self._failure(attempt, str(exc))
+            self._record_state(attempt, record)
         except Exception as exc:
             result = self._failure(attempt, f'{type(exc).__name__}: {str(exc)[:160]}')
+            self._record_state(attempt, record)
         finally:
             focus_summary = None
             if witness is not None:
@@ -195,6 +200,15 @@ class Uia2Backend:
         return Uia2Scope(self.client, self.client.element_from_handle(window['hwnd']))
 
     # ----------------------------------------------------------- sequence
+
+    def _record_state(self, attempt, record):
+        """After an early stop (never after Add), note what Apple Music exposed."""
+        if attempt is None or attempt.add_attempted:
+            return
+        try:
+            record['state_at_failure'] = self.describe_state(attempt.scope)
+        except Exception as exc:
+            record['state_at_failure'] = {'error': type(exc).__name__}
 
     def _failure(self, attempt, reason) -> Delivery:
         if attempt is not None and attempt.add_attempted:
@@ -262,6 +276,21 @@ class Uia2Backend:
 
     # -------------------------------------------------------------- queue
 
+    def panel_toggles(self, scope) -> dict:
+        """Read-only states of the Playing Next panel's own toggle buttons."""
+        states = {}
+        for label in PANEL_TOGGLES:
+            for element in scope.all_by(NAME_PROP, label):
+                if str(element.CurrentClassName or '') != 'ToggleButton':
+                    continue
+                try:
+                    toggle = scope.pattern(element, TOGGLE_PATTERN, 'IUIAutomationTogglePattern')
+                    states[label] = int(toggle.CurrentToggleState)
+                except Exception:
+                    states[label] = None
+                break
+        return states
+
     def read_queue(self, scope: Uia2Scope) -> dict:
         toggles = scope.all_by(AUTOMATION_ID_PROP, 'PlayQueueToggleButton')
         if len(toggles) != 1:
@@ -270,6 +299,12 @@ class Uia2Backend:
         if int(toggle.CurrentToggleState) != 1:
             # Never opened automatically: the toggle emitted focus events in testing.
             raise UnsupportedState('Open Playing Next in Apple Music so requests can be added in the background.')
+        tabs = self.panel_toggles(scope)
+        if tabs.get('History') == 1 or tabs.get('Playing Next') == 0:
+            # Observed live: History replaces the queue with past songs. Never
+            # switched automatically; that would be an untested write.
+            raise UnsupportedState('Apple Music is showing History. Switch the panel back to the '
+                                   '"Playing Next" tab so requests can be added in the background.')
         lists = [e for e in scope.all_by(CONTROL_TYPE_PROP, LIST_CONTROL)
                  if str(e.CurrentAutomationId or '').startswith('PlayQueueListView')]
         empty_labels = sum(len(scope.all_by(NAME_PROP, n)) for n in ('No upcoming songs.', 'No upcoming songs'))
@@ -309,7 +344,45 @@ class Uia2Backend:
             if a.scope.rect(element) is None:
                 continue
             if not self._persistent_system_menu(a.scope, element):
-                raise PreAddAbort('A menu is open in Apple Music. Close it and the request will continue.')
+                label = (a.scope.name(element) or str(element.CurrentAutomationId or '') or 'unnamed')[:40]
+                raise PreAddAbort(f'A menu is open in Apple Music ("{label}"). Close it and the request '
+                                  'will continue.')
+
+    def describe_state(self, scope) -> dict:
+        """Read-only snapshot of what the queue reader and menu check see.
+
+        Stored in the attempt record when an attempt stops early, so the cause
+        can be diagnosed later. Only control names, IDs, classes and bounds.
+        """
+        state = {}
+        toggles = scope.all_by(AUTOMATION_ID_PROP, 'PlayQueueToggleButton')
+        state['queue_toggle_count'] = len(toggles)
+        if len(toggles) == 1:
+            try:
+                toggle = scope.pattern(toggles[0], TOGGLE_PATTERN, 'IUIAutomationTogglePattern')
+                state['queue_toggle_state'] = int(toggle.CurrentToggleState)
+            except Exception as exc:
+                state['queue_toggle_state'] = type(exc).__name__
+        state['queue_lists'] = [
+            {'aid': str(e.CurrentAutomationId or ''), 'rect': scope.rect(e),
+             'rows': len(scope.all_within(e, CONTROL_TYPE_PROP, LISTITEM_CONTROL))}
+            for e in scope.all_by(CONTROL_TYPE_PROP, LIST_CONTROL)
+            if str(e.CurrentAutomationId or '').startswith('PlayQueue')
+        ]
+        state['empty_labels'] = sum(len(scope.all_by(NAME_PROP, n))
+                                    for n in ('No upcoming songs.', 'No upcoming songs'))
+        state['tabs'] = self.panel_toggles(scope)
+        menus = []
+        for e in scope.all_by(CONTROL_TYPE_PROP, MENUITEM_CONTROL):
+            if scope.rect(e) is None:
+                continue
+            menus.append({'name': scope.name(e)[:40], 'aid': str(e.CurrentAutomationId or '')[:40],
+                          'class': str(e.CurrentClassName or '')[:40], 'rect': scope.rect(e),
+                          'ignored_as_titlebar': self._persistent_system_menu(scope, e),
+                          'ancestry': [(aid[:30], name[:30], klass[:40])
+                                       for aid, name, klass in scope.parents(e, 6)]})
+        state['visible_menu_items'] = menus
+        return state
 
     def _search_field(self, scope):
         field = scope.one_by_id('TextBox')

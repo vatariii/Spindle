@@ -1,5 +1,6 @@
 """Explicit-first recording policy with an opt-in clean request."""
-from spindle.catalog import Catalog, prefer_variant, split_clean_request, track_from_api
+from spindle.catalog import (Catalog, prefer_standard_edition, prefer_variant, split_clean_request,
+                             track_from_api)
 from spindle.commands import CommandEngine
 from spindle.models import Track
 from spindle.queue_store import QueueStore
@@ -46,6 +47,37 @@ def test_never_substitutes_live_or_remix_for_missing_variant():
     chosen = track_from_api(CLEAN)
     live_only = [track_from_api(LIVE)]
     assert prefer_variant(chosen, live_only, prefer_clean=False) is chosen
+
+
+def test_tied_results_prefer_the_standard_edition_over_alternate_albums():
+    # Same order Apple's search returned for "imperfect for you Ariana Grande".
+    albums = ['eternal sunshine deluxe: brighter days ahead (a cappella version)',
+              'eternal sunshine deluxe: brighter days ahead (instrumental version)',
+              'eternal sunshine',
+              'eternal sunshine (slightly deluxe and also live)',
+              'eternal sunshine deluxe: brighter days ahead',
+              'eternal sunshine (slightly deluxe)']
+    results = [item(1806212732 + i, 'imperfect for you', 'Ariana Grande', 'cleaned', album)
+               for i, album in enumerate(albums)]
+    chosen = Catalog(fetch=lambda url: {'results': results}).best('imperfect for you Ariana Grande')
+    assert chosen.album == 'eternal sunshine'
+
+
+def test_alternate_album_is_kept_when_the_requester_asks_for_it():
+    acappella = track_from_api(item(2, 'imperfect for you', 'Ariana Grande', 'cleaned',
+                                    'eternal sunshine deluxe: brighter days ahead (a cappella version)'))
+    standard = track_from_api(item(1, 'imperfect for you', 'Ariana Grande', 'cleaned', 'eternal sunshine'))
+    chosen = prefer_standard_edition(acappella, [acappella, standard],
+                                     'imperfect for you Ariana Grande a cappella')
+    assert chosen is acappella
+
+
+def test_only_exact_title_and_artist_ties_are_reconsidered():
+    acappella = track_from_api(item(2, 'imperfect for you', 'Ariana Grande', 'cleaned',
+                                    'eternal sunshine (a cappella version)'))
+    other = track_from_api(item(3, 'imperfect for you (acoustic)', 'Ariana Grande', 'cleaned',
+                                'eternal sunshine'))
+    assert prefer_standard_edition(acappella, [acappella, other], 'imperfect for you Ariana Grande') is acappella
 
 
 def test_not_explicit_track_is_kept():

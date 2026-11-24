@@ -86,6 +86,16 @@ the foreground, keyboard focus or mouse capture.**
 * Queue scope: Playing Next must already be open with **0–2** upcoming songs,
   all visible. Longer or scrolled queues wait. Playing Next is never opened
   automatically.
+* The panel must show its "Playing Next" tab. With "History" selected, Apple
+  Music replaces the queue with past songs (`PlayQueueListView`); the alpha
+  says so and waits, and never switches tabs itself (confirmed live on
+  November 23, 2026).
+* AutoPlay has only been seen switched off. With AutoPlay on, the panel layout
+  has not been checked; the queue reader fails closed if it does not match,
+  and attempt records note the AutoPlay state.
+* Apple's public catalog search often lists only the clean edition (for
+  example "needy" on *thank u, next*). That label is not treated as a clean
+  request; the alpha still looks for the explicit row in Apple Music search.
 * Apple Music must be visible and unminimized. One window only.
 * Edition: the first visible exact match of the requested variant is used.
   Search cards expose no album or catalog ID. Unlabeled rows are never
@@ -102,7 +112,7 @@ the foreground, keyboard focus or mouse capture.**
 
 ## Tests
 
-`python -m pytest -q` runs the full suite (203 tests at the time of writing),
+`python -m pytest -q` runs the full suite (213 tests at the time of writing),
 including:
 
 * `tests/test_delivery_phases.py`: gate, tokens, release refusal, quarantine,

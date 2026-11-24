@@ -388,6 +388,33 @@ def test_read_queue_never_opens_a_closed_panel():
         plain_backend().read_queue(FakeScope(window(toggle_state=0)))
 
 
+def tab(name, state):
+    return El(name, kind=50000, klass='ToggleButton', patterns={10015: Toggle(state)})
+
+
+def test_read_queue_explains_history_tab():
+    # Shape observed live: History swaps the queue for "PlayQueueListView"
+    # with past songs, and the Playing Next tab toggle reads 0.
+    history = El(aid='PlayQueueListView', kind=50008,
+                 children=[queue_row('needy', 'Ariana Grande — thank u, next', '2:52', 10)])
+    tree = window(tab('Playing Next', 0), tab('History', 1), history)
+    with pytest.raises(UnsupportedState, match='History'):
+        plain_backend().read_queue(FakeScope(tree))
+
+
+def test_read_queue_with_playing_next_tab_selected_still_reads():
+    rows = [queue_row('needy', 'Ariana Grande — thank u, next', '2:52', 10)]
+    manual = El(aid='PlayQueueListViewManual', kind=50008, children=rows)
+    tree = window(tab('Playing Next', 1), tab('History', 0), manual)
+    assert plain_backend().read_queue(FakeScope(tree))['rows'][0]['title'] == 'needy'
+
+
+def test_describe_state_reports_tabs_and_autoplay():
+    tree = window(tab('Playing Next', 0), tab('History', 1), tab('AutoPlay', 1))
+    state = plain_backend().describe_state(FakeScope(tree))
+    assert state['tabs'] == {'Playing Next': 0, 'History': 1, 'AutoPlay': 1}
+
+
 def test_read_queue_refuses_scrolled_rows():
     rows = [queue_row('Needed Me', 'Rihanna — ANTI', '3:12', 10),
             queue_row('good 4 u', 'Olivia Rodrigo — SOUR', '2:58', 60, rect=False)]
@@ -443,6 +470,45 @@ def test_titlebar_system_menu_is_not_an_open_menu():
     root.children[-1].parent = root
     with pytest.raises(b.PreAddAbort):
         plain_backend().ensure_no_open_menu(attempt)
+
+
+def test_open_menu_message_names_the_item():
+    root = El(klass='WinUIDesktopWin32WindowClass', children=[El('Share', aid='ShareItem', kind=50011)])
+    attempt = type('A', (), {'scope': FakeScope(root)})()
+    with pytest.raises(b.PreAddAbort, match='Share'):
+        plain_backend().ensure_no_open_menu(attempt)
+
+
+def test_describe_state_reports_menus_lists_and_labels_read_only():
+    rows = [queue_row('Needed Me', 'Rihanna — ANTI', '3:12', 10)]
+    manual = El(aid='PlayQueueListViewManual', kind=50008, children=rows)
+    auto = El(aid='PlayQueueListViewAutoplay', kind=50008, children=[])
+    system = El('System', kind=50011)
+    tree = window(manual, auto, El('Share', kind=50011), El('No upcoming songs.', kind=50020),
+                  El(aid='TitleBar', children=[El(aid='SystemMenuBar', children=[system])]))
+    state = plain_backend().describe_state(FakeScope(tree))
+    assert state['queue_toggle_state'] == 1
+    assert [x['aid'] for x in state['queue_lists']] == ['PlayQueueListViewManual', 'PlayQueueListViewAutoplay']
+    assert state['queue_lists'][0]['rows'] == 1
+    assert state['empty_labels'] == 1
+    names = {x['name']: x['ignored_as_titlebar'] for x in state['visible_menu_items']}
+    assert names == {'Share': False, 'System': True}
+
+
+class FailingRead(FakeBackend):
+    def read_queue(self, scope):
+        raise UnsupportedState('Playing Next could not be read reliably.')
+
+    def describe_state(self, scope):
+        return {'queue_lists': [{'aid': 'PlayQueueListViewAutoplay'}]}
+
+
+def test_failure_record_includes_state_at_failure():
+    records = []
+    backend = FailingRead([q()], record_sink=records.append)
+    result = backend.deliver(SONG, gate_ok)
+    assert not result.verified and not result.uncertain
+    assert records[0]['state_at_failure'] == {'queue_lists': [{'aid': 'PlayQueueListViewAutoplay'}]}
 
 
 # ------------------------------------------------------------------ bridge

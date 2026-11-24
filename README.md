@@ -195,15 +195,20 @@ input, never activates, restores or moves a window, and never uses Play Next:
 requests are appended with Add to Queue, in order.
 
 Requirements while it runs: Apple Music open and visible (not minimized, for
-example on a second monitor), Playing Next showing, no Apple Music menu open,
-and at most two upcoming songs. Requests that fall outside these conditions
-wait with an explanation instead of being forced through.
+example on a second monitor), the queue panel open on its **Playing Next**
+tab (not History), no Apple Music menu open, and at most two upcoming songs.
+Requests that fall outside these conditions wait with an explanation instead
+of being forced through.
 
-Explicit recordings are preferred. Add `(clean)` to a request, for example
-`!sr Kill Bill SZA (clean)`, to ask for the clean version. Spindle picks the
-first exact title-and-artist match in Apple Music search for the requested
-version; it does not substitute remixes, live recordings or other versions,
-and it cannot confirm which album edition was chosen.
+Explicit recordings are preferred, even when Apple's public catalog search
+only lists a clean edition. Add `(clean)` to a request, for example
+`!sr Kill Bill SZA (clean)`, to ask for the clean version; there is no
+automatic fallback from explicit to clean. Spindle picks the first exact
+title-and-artist match in Apple Music search for the requested version; it
+does not substitute remixes, live recordings or other versions, and it cannot
+confirm which album edition was chosen. When catalog results tie, the
+standard album is preferred over a cappella, instrumental, live, acoustic and
+remix albums.
 
 Safety behaviour:
 

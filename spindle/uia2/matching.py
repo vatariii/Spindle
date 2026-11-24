@@ -100,12 +100,14 @@ def verified_append(before: dict, first: dict, second: dict, title: str, artist:
 def wanted_variant(explicitness: str, clean_requested: bool) -> str:
     """'explicit', 'clean' or 'unlabeled' (a song with no explicit version).
 
-    Explicit is preferred unless the requester asked for clean. A clean
-    catalog track is used as clean only when it is the recording that was
-    resolved (the catalog had no explicit counterpart, or a clean link was
-    pasted). Unknown explicitness is treated as wanting explicit.
+    Explicit is preferred unless the requester asked for clean ("(clean)" in
+    the request, or a pasted link to a clean recording). The catalog's
+    'cleaned' label on its own is NOT a request: Apple's public search often
+    returns only the clean edition even when Apple Music offers the explicit
+    one. Unknown explicitness is treated as wanting explicit. There is no
+    automatic fallback from explicit to clean.
     """
-    if clean_requested or explicitness == 'cleaned':
+    if clean_requested:
         return 'clean'
     if explicitness == 'notExplicit':
         return 'unlabeled'

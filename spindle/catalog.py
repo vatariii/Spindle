@@ -40,6 +40,34 @@ def split_clean_request(text: str) -> tuple[str, bool]:
     return text[:match.start()].strip(), True
 
 
+# Album names that mark an alternate recording of the same title. Apple's
+# search can rank these identically to the standard album.
+_ALTERNATE_EDITION = re.compile(
+    r'\b(a ?cappella|instrumental|karaoke|live|acoustic|remix(?:es)?|sped up|slowed|demo|'
+    r'commentary|8d|reverb)\b')
+
+
+def prefer_standard_edition(chosen: Track, candidates: list[Track], query: str) -> Track:
+    """Avoid a cappella, instrumental, live and similar albums on a tie.
+
+    Only tracks with the identical normalized title and artist are considered,
+    in catalog order. An alternate album is kept when the requester's own
+    words name it (for example "a cappella").
+    """
+    asked = set(_ALTERNATE_EDITION.findall(norm(query)))
+
+    def alternate(track):
+        return bool(set(_ALTERNATE_EDITION.findall(norm(track.album))) - asked)
+
+    if not alternate(chosen):
+        return chosen
+    for track in candidates:
+        if (norm(track.title) == norm(chosen.title) and norm(track.artist) == norm(chosen.artist)
+                and not alternate(track)):
+            return track
+    return chosen
+
+
 def prefer_variant(chosen: Track, candidates: list[Track], prefer_clean: bool) -> Track:
     """Swap to the same title and artist in the preferred explicitness.
 
@@ -140,7 +168,8 @@ class Catalog:
         if is_song_url(query):
             # A direct link names one exact recording; honour it as requested.
             return tracks[0]
-        return prefer_variant(self._best_scored(query, tracks), tracks, prefer_clean)
+        chosen = prefer_standard_edition(self._best_scored(query, tracks), tracks, query)
+        return prefer_variant(chosen, tracks, prefer_clean)
 
     def _best_scored(self, query: str, tracks: list[Track]) -> Track:
         top = tracks[0]
