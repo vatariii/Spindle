@@ -1,0 +1,100 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Immersive listening with controls (mockup)</title><style>:root { --base-rgb:8,20,26; --base:rgb(8,20,26); --f1:31,106,115; --f2:241,180,140; --accent:#f3b48e; --hi:#ffe0c8; --ring:127,208,207; --veil:0; --art-op:0.38; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; }
+body { background: var(--base); color: #f4eee8; font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  font-size: 13.5px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+img { display: block; }
+.ic { flex: none; display: inline-block; vertical-align: middle; }
+:root { --text:#f4eee8; --muted:rgba(244,238,232,.62); --faint:rgba(244,238,232,.40); --hair:rgba(244,238,232,.09);
+  --hair2:rgba(244,238,232,.15); --ok:#93d6b0; --wait:#e6c47c; --bad:#f1907f; }
+.serif { font-family: "Sitka Display", "Sitka Heading", Georgia, serif; }
+.serif-text { font-family: "Sitka Text", "Sitka Small", Georgia, serif; }
+.num { font-family: "Bahnschrift", "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+.song { font-family: "Sitka Text", Georgia, serif; font-weight: 600; }
+.alb { font-family: "Sitka Text", Georgia, serif; font-style: italic; }
+.handle { font-weight: 600; color: var(--accent); }
+.titlebar { position: relative; z-index: 5; height: 32px; display: flex; align-items: center; padding-left: 14px; font-size: 12px;
+  color: var(--faint); background: rgba(var(--base-rgb), .55); }
+.titlebar .caps { margin-left: auto; display: flex; height: 100%; }
+.titlebar .caps span { width: 46px; display: grid; place-items: center; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  font-size: 10px; color: var(--faint); }
+.field { position: absolute; inset: 0; overflow: hidden; background: var(--base); }
+.field-art { position: absolute; width: 130%; height: 130%; left: -15%; top: -15%; object-fit: cover;
+  filter: blur(110px) saturate(1.3); opacity: var(--art-op, .38); }
+.field::after { content: ''; position: absolute; inset: 0; background: rgba(var(--base-rgb), var(--veil, 0)); }
+.field-glow { position: absolute; inset: 0; background:
+  radial-gradient(40% 58% at var(--gx, 22%) var(--gy, 40%), rgba(var(--f1), .55), transparent 72%),
+  radial-gradient(36% 46% at 76% 6%, rgba(var(--f2), .20), transparent 72%),
+  radial-gradient(130% 100% at 40% 40%, transparent 52%, rgba(var(--base-rgb), .88) 100%); }
+.field-grain { position: absolute; inset: 0; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .55 0'/></filter><rect width='220' height='220' filter='url(%23n)'/></svg>"); opacity: .05; mix-blend-mode: overlay; }
+.rings { position: absolute; pointer-events: none; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(147,214,176,.14); }
+.dot.wait { background: var(--wait); } .dot.bad { background: var(--bad); box-shadow: 0 0 0 3px rgba(241,144,127,.16); }
+.ibtn { width: 30px; height: 30px; border-radius: 8px; display: inline-grid; place-items: center; color: var(--muted);
+  border: 1px solid var(--hair2); background: rgba(var(--base-rgb), .35); }
+.primary { display: inline-grid; place-items: center; height: 36px; padding: 0 16px; border-radius: 10px; font-weight: 600;
+  color: rgb(var(--base-rgb)); background: linear-gradient(115deg, var(--accent), var(--hi)); }
+.kbd { font-size: 11px; color: var(--faint); border: 1px solid var(--hair2); border-radius: 5px; padding: 1px 6px; }
+.track { height: 3px; border-radius: 2px; background: rgba(244,238,232,.14); overflow: hidden; }
+.track i { display: block; height: 100%; width: 39%; border-radius: 2px; background: linear-gradient(90deg, var(--accent), var(--hi)); }
+.ptimes { display: flex; justify-content: space-between; align-items: center; margin-top: 9px; font-size: 13px; color: var(--muted); }
+
+.field-art { opacity: .55; filter: blur(120px) saturate(1.35); }
+.field-glow { --gx: 30%; --gy: 50%; }
+.stage { position: absolute; inset: 32px 0 0 0; }
+.big { position: absolute; left: 230px; top: 168px; width: 680px; height: 680px; border-radius: 20px; overflow: hidden;
+  box-shadow: 0 70px 140px -40px rgba(0,0,0,.9), 0 0 0 1px rgba(255,255,255,.08); }
+.big img { width: 100%; height: 100%; }
+.imeta { position: absolute; left: 1000px; top: 300px; width: 780px; }
+.imeta h1 { font-family: "Sitka Display", Georgia, serif; font-weight: 600; font-size: 104px; line-height: .96; letter-spacing: -1.5px; }
+.imeta .artist { font-family: "Segoe UI Variable Display"; font-size: 34px; margin-top: 26px; }
+.imeta .album { font-size: 25px; color: var(--muted); margin-top: 4px; }
+.imeta .attr { margin-top: 40px; font-size: 19px; } .imeta .attr em { font-family: "Sitka Text", Georgia, serif; color: var(--muted); }
+.imeta .prog2 { margin-top: 56px; width: 640px; }
+.imeta .track { height: 4px; } .imeta .ptimes { font-size: 16px; margin-top: 12px; }
+.quiet { position: absolute; top: 30px; right: 44px; display: flex; gap: 22px; font-size: 13px; color: var(--faint); transition: opacity .3s; }
+.quiet span { display: flex; align-items: center; gap: 8px; }
+.ctl { position: absolute; top: 24px; left: 40px; display: flex; gap: 10px; }
+.ghost { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px 0 11px; border-radius: 11px; font-size: 13.5px;
+  color: var(--text); background: rgba(var(--base-rgb), .4); box-shadow: inset 0 0 0 1px var(--hair2); }
+.next { position: absolute; right: 44px; bottom: 40px; display: flex; align-items: center; gap: 14px; }
+.next img { width: 58px; height: 58px; border-radius: 9px; box-shadow: 0 0 0 1px rgba(255,255,255,.08); }
+.next .l { font-size: 12.5px; color: var(--faint); } .next .t { font-family: "Sitka Text", Georgia, serif; font-weight: 600; font-size: 17px; }
+.next .a { font-size: 13px; color: var(--muted); }
+body.idle .ctl { opacity: 0; } body.idle .quiet { opacity: .7; }
+.hint { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); font-size: 12.5px; color: var(--faint); }
+</style></head><body class=""><svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="i-now" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="17.5" cy="16" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+<symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h8M19 15v6M16 18h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-stats" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3 5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-listen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 21h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-compact" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 7h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-retry" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11h-9l-5 4v-4H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+<symbol id="i-motion" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 9v6l5-3z" fill="currentColor"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+</defs></svg><svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+<symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-studio" viewBox="0 0 24 24"><path d="M4 5h16M4 12h10M4 19h16M17 9.5l3 2.5-3 2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+</defs></svg><div class="titlebar"><span>Spindle</span><div class="caps"><span>&#xE921;</span><span>&#xE922;</span><span>&#xE8BB;</span></div></div><div class="stage"><div class="field"><img class="field-art" src="../covers/low-tide-choir.svg" alt=""><div class="field-glow"></div><div class="field-grain"></div></div><svg class="rings" width="2100" height="2100" style="left:-480.0px;top:-542.0px"><circle cx="1050.0" cy="1050.0" r="410" fill="none" stroke="rgba(var(--ring),0.150)" stroke-width="1"/><circle cx="1050.0" cy="1050.0" r="480" fill="none" stroke="rgba(var(--ring),0.135)" stroke-width="1"/><circle cx="1050.0" cy="1050.0" r="550" fill="none" stroke="rgba(var(--ring),0.120)" stroke-width="1"/><circle cx="1050.0" cy="1050.0" r="620" fill="none" stroke="rgba(var(--ring),0.105)" stroke-width="1"/><circle cx="1050.0" cy="1050.0" r="690" fill="none" stroke="rgba(var(--ring),0.090)" stroke-width="1"/><circle cx="1050.0" cy="1050.0" r="760" fill="none" stroke="rgba(var(--ring),0.075)" stroke-width="1"/><circle cx="1050.0" cy="1050.0" r="830" fill="none" stroke="rgba(var(--ring),0.060)" stroke-width="1"/><circle cx="1050.0" cy="1050.0" r="900" fill="none" stroke="rgba(var(--ring),0.045)" stroke-width="1"/><circle cx="1050.0" cy="1050.0" r="970" fill="none" stroke="rgba(var(--ring),0.030)" stroke-width="1"/></svg>
+<div class="ctl"><span class="ghost"><svg class="ic " width="16" height="16"><use href="#i-back"/></svg>Dashboard<span class="kbd">Esc</span></span><span class="ghost"><svg class="ic " width="15" height="15"><use href="#i-expand"/></svg>Full screen<span class="kbd">F11</span></span><span class="ghost"><svg class="ic " width="15" height="15"><use href="#i-pin"/></svg>Keep on top</span></div><div class="quiet"><span><i class="dot ok"></i>Twitch chat connected</span><span><i class="dot ok"></i>Background delivery on</span></div>
+<div class="big"><img src="../covers/low-tide-choir.svg" alt="Album artwork"></div>
+<div class="imeta"><h1>Saltwater Hymn</h1><div class="artist">Mira Okafor</div><div class="album alb">Low Tide Choir</div>
+  <div class="attr"><em>requested by</em> <span class="handle">@night_owl_gg</span></div>
+  <div class="prog2"><div class="track"><i></i></div><div class="ptimes num"><span>1:27</span><span>&minus;2:15</span></div></div></div>
+<div class="next"><img src="../covers/paper-comets.svg" alt=""><div><div class="l">Up next for <span class="handle">@lofi_luna</span></div>
+  <div class="t">Paper Comets</div><div class="a">Juniper Vale</div></div></div></div></body></html>

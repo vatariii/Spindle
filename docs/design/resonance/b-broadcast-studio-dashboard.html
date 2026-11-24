@@ -1,0 +1,133 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>B. Broadcast Studio dashboard (mockup)</title><style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1440px; height: 900px; overflow: hidden; }
+body { font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+img { display: block; }
+.ic { flex: none; display: inline-block; vertical-align: middle; }
+.titlebar { height: 32px; display: flex; align-items: center; padding-left: 14px; font-size: 12px; user-select: none; }
+.titlebar .caps { margin-left: auto; display: flex; height: 100%; }
+.titlebar .caps span { width: 46px; display: grid; place-items: center; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 10px; }
+.tnum { font-variant-numeric: tabular-nums; }
+
+:root { --bg:#131218; --panel:#19181f; --raised:#212029; --line:#2a2833; --line2:#363442; --text:#ecebf1; --muted:#9591a3;
+  --faint:#6d6979; --violet:#a690ff; --live:#ff9f6b; --ok:#7fd3a8; --wait:#e8c26e; --bad:#f2877a; }
+body { background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.4; }
+.titlebar { background: #0f0e13; color: var(--muted); } .titlebar .caps span { color: var(--muted); }
+.din { font-family: "Bahnschrift", "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+.bar0 { height: 50px; display: flex; align-items: center; gap: 22px; padding: 0 20px; border-bottom: 1px solid var(--line); background: #16151b; }
+.brand { font-family: "Bahnschrift"; font-weight: 600; font-size: 16px; letter-spacing: .2px; }
+.tabs { display: flex; gap: 4px; }
+.tabs span { padding: 6px 12px; border-radius: 7px; color: var(--muted); font-size: 13px; }
+.tabs span.on { background: var(--raised); color: var(--text); }
+.strip { margin-left: auto; display: flex; align-items: center; height: 100%; }
+.strip > div { display: flex; align-items: center; gap: 8px; padding: 0 16px; height: 26px; border-left: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.strip b { color: var(--text); font-weight: 600; }
+.sq { width: 8px; height: 8px; border-radius: 2px; }
+.sq.ok { background: var(--ok); } .sq.live { background: var(--live); } .sq.bad { background: var(--bad); }
+.toggle { width: 30px; height: 17px; border-radius: 9px; background: var(--violet); position: relative; }
+.toggle::after { content: ''; position: absolute; right: 2px; top: 2px; width: 13px; height: 13px; border-radius: 50%; background: #fff; }
+.grid { display: grid; grid-template-columns: 318px 1fr 304px; height: calc(100% - 32px - 50px); }
+.pane { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.pane:last-child { border-right: none; }
+.ph { display: flex; align-items: baseline; justify-content: space-between; padding: 14px 18px 10px; }
+.ph h2 { font-size: 14px; font-weight: 600; } .ph .c { font-size: 12px; color: var(--muted); }
+.inc { padding: 10px 18px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; }
+.inc .u { font-weight: 600; font-size: 12.8px; } .inc .tm { font-size: 12px; color: var(--faint); }
+.inc .cmd { grid-column: 1 / 3; font-size: 12.5px; color: var(--muted); }
+.inc .res { grid-column: 1 / 3; font-size: 12.5px; display: flex; align-items: center; gap: 7px; margin-top: 3px; }
+.res.ok { color: var(--ok); } .res.wait { color: var(--wait); } .res.bad { color: var(--bad); } .res.info { color: var(--muted); }
+.np { display: grid; grid-template-columns: 176px 1fr; gap: 22px; padding: 18px 22px 20px; border-bottom: 1px solid var(--line); }
+.np .art { width: 176px; height: 176px; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255,255,255,.06); }
+.np .art img { width: 100%; height: 100%; }
+.np .lbl { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.np h1 { font-family: "Segoe UI Variable Display", "Segoe UI"; font-weight: 600; font-size: 30px; line-height: 1.1; margin-top: 6px; }
+.np .ar { font-size: 16px; margin-top: 4px; } .np .al { font-size: 13px; color: var(--muted); }
+.np .by { margin-top: 12px; font-size: 13px; color: var(--muted); } .np .by b { color: var(--text); }
+.np .prog { margin-top: 16px; display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; font-size: 13px; color: var(--muted); }
+.track { height: 4px; border-radius: 2px; background: var(--line2); }
+.track i { display: block; height: 100%; width: 39%; background: var(--violet); border-radius: 2px; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-family: "Bahnschrift SemiCondensed", "Bahnschrift"; font-weight: 400; font-size: 12px; color: var(--faint);
+  padding: 10px 10px 6px; border-bottom: 1px solid var(--line); }
+td { padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; font-size: 13px; }
+tr.sel td { background: #1f1d28; }
+td.edge { width: 3px; padding: 0; } td.edge i { display: block; width: 3px; height: 44px; }
+td.th img { width: 36px; height: 36px; border-radius: 5px; }
+.tt { font-weight: 600; } .ta { color: var(--muted); font-size: 12px; }
+.pill { font-size: 12.5px; display: flex; align-items: center; gap: 7px; }
+.pill.ok { color: var(--ok); } .pill.wait { color: var(--muted); } .pill.bad { color: var(--bad); }
+.mini { display: inline-flex; width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--line2); align-items: center; justify-content: center; color: var(--muted); margin-left: 4px; }
+.sect { padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.sect h2 { font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+.steps { display: flex; flex-direction: column; gap: 0; }
+.step { display: grid; grid-template-columns: 16px 1fr auto; gap: 10px; font-size: 12.8px; padding: 5px 0; align-items: center; }
+.step .k { width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--ok); }
+.step.done .k { background: var(--ok); }
+.step .tm { color: var(--faint); font-size: 12px; }
+.nums { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 10px; }
+.num b { display: block; font-family: "Bahnschrift"; font-weight: 600; font-size: 30px; line-height: 1; }
+.num span { font-size: 12px; color: var(--muted); }
+.list { font-size: 12.8px; } .list div { display: flex; justify-content: space-between; padding: 4px 0; }
+.list div span:last-child { color: var(--muted); }
+.mod { display: flex; flex-direction: column; gap: 9px; font-size: 12.8px; }
+.mod div { display: flex; align-items: center; justify-content: space-between; }
+.mod .muted { color: var(--muted); }
+.add { margin: 12px 18px 16px; height: 36px; border-radius: 9px; border: 1px solid var(--line2); background: #111016;
+  display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--faint); font-size: 12.8px; }
+</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="i-now" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="17.5" cy="16" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+<symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h8M19 15v6M16 18h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-stats" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3 5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-listen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 21h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-compact" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 7h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-retry" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11h-9l-5 4v-4H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+<symbol id="i-motion" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 9v6l5-3z" fill="currentColor"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+</defs></svg><div class="titlebar"><span>Spindle</span><div class="caps"><span>&#xE921;</span><span>&#xE922;</span><span>&#xE8BB;</span></div></div><div class="bar0"><span class="brand">Spindle</span>
+<div class="tabs"><span class="on">Live</span><span>Queue</span><span>Activity</span><span>Stats</span><span>Settings</span></div>
+<div class="strip"><div><span class="sq live"></span><b>Twitch chat</b> connected</div>
+  <div><b>Requests</b><span class="toggle"></span></div>
+  <div><span class="sq ok"></span><b>Apple Music</b> ready</div>
+  <div><span class="sq ok"></span><b>Delivery</b> on</div>
+  <div><span class="sq bad"></span><b>1</b> needs a look</div></div></div>
+<div class="grid">
+<section class="pane"><div class="ph"><h2>Incoming from chat</h2><span class="c din">6 in the last 20 min</span></div><div class="inc"><span class="u">@lofi_luna</span><span class="tm din">21:13</span><span class="cmd">!sr paper comets juniper vale</span><span class="res ok"><svg class="ic " width="13" height="13"><use href="#i-check"/></svg>Confirmed in Playing Next</span></div><div class="inc"><span class="u">@tank_mom</span><span class="tm din">21:12</span><span class="cmd">!sr velvet interstate</span><span class="res wait"><svg class="ic " width="13" height="13"><use href="#i-queue"/></svg>Waiting in line, 1 ahead</span></div><div class="inc"><span class="u">@pixelfox</span><span class="tm din">21:10</span><span class="cmd">!sr glasshouse sola park ren aoki</span><span class="res wait"><svg class="ic " width="13" height="13"><use href="#i-queue"/></svg>Waiting in line, 2 ahead</span></div><div class="inc"><span class="u">@driftwood_k</span><span class="tm din">21:06</span><span class="cmd">!sr undertow live mara lindqvist</span><span class="res bad"><svg class="ic " width="13" height="13"><use href="#i-retry"/></svg>No exact match in Apple Music</span></div><div class="inc"><span class="u">@night_owl_gg</span><span class="tm din">21:03</span><span class="cmd">!sr saltwater hymn</span><span class="res info"><svg class="ic " width="13" height="13"><use href="#i-now"/></svg>Played at 21:09</span></div><div class="inc"><span class="u">@mossy_rae</span><span class="tm din">20:58</span><span class="cmd">!sr cherry static</span><span class="res info"><svg class="ic " width="13" height="13"><use href="#i-now"/></svg>Declined: longer than the 12-minute limit</span></div>
+  <div class="add"><svg class="ic " width="15" height="15"><use href="#i-search"/></svg>Add a request yourself</div></section>
+<section class="pane">
+  <div class="np"><div class="art"><img src="covers/low-tide-choir.svg" alt=""></div>
+    <div><div class="lbl"><svg class="ic " width="11" height="11"><use href="#i-play"/></svg>Playing in Apple Music</div><h1>Saltwater Hymn</h1>
+    <div class="ar">Mira Okafor</div><div class="al">Low Tide Choir</div>
+    <div class="by">Requested by <b>@night_owl_gg</b> in Twitch chat</div>
+    <div class="prog din"><span>1:27</span><div class="track"><i></i></div><span>3:42</span></div></div></div>
+  <div class="ph"><h2>Up next</h2><span class="c">1 in Apple Music, 3 waiting, 1 needs a look</span></div>
+  <div style="padding:0 12px"><table><thead><tr><th></th><th></th><th>Song</th><th>Requested by</th><th>Length</th><th>Status</th><th></th></tr></thead>
+  <tbody><tr class=""><td class="edge"><i style="background:var(--ok)"></i></td><td class="th"><img src="covers/paper-comets.svg" alt=""></td><td><div class="tt">Paper Comets</div><div class="ta">Juniper Vale</div></td><td>@lofi_luna</td><td class="din">3:18</td><td><span class="pill ok">Confirmed in Playing Next</span></td><td style="text-align:right;white-space:nowrap"><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-open"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-check"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-x"/></svg></span></td></tr><tr class="sel"><td class="edge"><i style="background:var(--line2)"></i></td><td class="th"><img src="covers/velvet-interstate.svg" alt=""></td><td><div class="tt">Velvet Interstate</div><div class="ta">The Night Ferries</div></td><td>@tank_mom</td><td class="din">4:05</td><td><span class="pill wait">Goes in when Paper Comets starts</span></td><td style="text-align:right;white-space:nowrap"><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-open"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-check"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-x"/></svg></span></td></tr><tr class=""><td class="edge"><i style="background:var(--line2)"></i></td><td class="th"><img src="covers/glasshouse.svg" alt=""></td><td><div class="tt">Glasshouse (feat. Ren Aoki)</div><div class="ta">Sola Park</div></td><td>@pixelfox</td><td class="din">2:57</td><td><span class="pill wait">Waiting in line</span></td><td style="text-align:right;white-space:nowrap"><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-open"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-check"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-x"/></svg></span></td></tr><tr class=""><td class="edge"><i style="background:var(--line2)"></i></td><td class="th"><img src="covers/northbound-in-july.svg" alt=""></td><td><div class="tt">Northbound in July</div><div class="ta">Hollis & The Quiet</div></td><td>you</td><td class="din">3:51</td><td><span class="pill wait">Waiting in line</span></td><td style="text-align:right;white-space:nowrap"><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-open"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-check"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-x"/></svg></span></td></tr><tr class=""><td class="edge"><i style="background:var(--bad)"></i></td><td class="th"><img src="covers/undertow.svg" alt=""></td><td><div class="tt">Undertow (Live)</div><div class="ta">Mara Lindqvist</div></td><td>@driftwood_k</td><td class="din">5:12</td><td><span class="pill bad">No exact match in Apple Music search</span></td><td style="text-align:right;white-space:nowrap"><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-retry"/></svg></span><span class="mini"><svg class="ic " width="14" height="14"><use href="#i-x"/></svg></span></td></tr></tbody></table></div>
+</section>
+<section class="pane">
+  <div class="sect"><h2>Last delivery</h2><div class="steps">
+    <div class="step done"><i class="k"></i><span>Read Playing Next</span><span class="tm din">21:14:02</span></div>
+    <div class="step done"><i class="k"></i><span>Found the explicit version</span><span class="tm din">21:14:05</span></div>
+    <div class="step done"><i class="k"></i><span>Sent Play Next</span><span class="tm din">21:14:07</span></div>
+    <div class="step done"><i class="k"></i><span>Confirmed at the top of Playing Next</span><span class="tm din">21:14:10</span></div></div>
+    <div style="margin-top:8px;font-size:12px;color:var(--muted)">Apple Music stayed minimized. One mouse capture notice was recorded.</div></div>
+  <div class="sect"><h2>This session</h2><div class="nums">
+    <div class="num"><b>12</b><span>delivered and confirmed</span></div><div class="num"><b>9</b><span>different requesters</span></div>
+    <div class="num"><b>1</b><span>needs a look</span></div><div class="num"><b>2</b><span>declined by your rules</span></div></div></div>
+  <div class="sect"><h2>Most requested artists</h2><div class="list"><div><span>Juniper Vale</span><span class="din">3</span></div>
+    <div><span>Mira Okafor</span><span class="din">2</span></div><div><span>Sola Park</span><span class="din">2</span></div></div></div>
+  <div class="sect" style="border-bottom:none"><h2>Request rules</h2><div class="mod">
+    <div><span>Song requests in chat</span><span class="toggle"></span></div>
+    <div><span class="muted">Per viewer</span><span>2 waiting at a time</span></div>
+    <div><span class="muted">Longest song</span><span>12 minutes</span></div>
+    <div><span class="muted">Cooldown</span><span>90 seconds</span></div></div></div>
+</section></div></body></html>

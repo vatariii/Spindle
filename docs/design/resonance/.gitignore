@@ -1,0 +1,6 @@
+# Generated renders and viewer pages: rebuild with build_*.py and the screenshot steps.
+index.html
+v2/index.html
+png/
+v2/png/
+__pycache__/

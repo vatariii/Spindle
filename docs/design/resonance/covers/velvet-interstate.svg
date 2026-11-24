@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600" width="600" height="600"><defs><filter id="grain" x="0" y="0" width="100%" height="100%">
+  <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" stitchTiles="stitch"/>
+  <feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.09 0"/>
+</filter>
+<linearGradient id="v" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#3a0d1f"/><stop offset=".5" stop-color="#8c2a3a"/><stop offset=".62" stop-color="#f0a460"/>
+  <stop offset=".63" stop-color="#2a0b17"/><stop offset="1" stop-color="#14050b"/>
+</linearGradient></defs>
+<rect width="600" height="600" fill="url(#v)"/>
+<path d="M285 378 L315 378 L470 600 L130 600Z" fill="#1e0810"/>
+<g stroke="#f3c27a" stroke-width="5" stroke-linecap="round">
+  <line x1="300" y1="392" x2="300" y2="405"/><line x1="300" y1="430" x2="300" y2="452"/>
+  <line x1="300" y1="490" x2="300" y2="525"/><line x1="300" y1="565" x2="300" y2="600"/>
+</g>
+<ellipse cx="300" cy="376" rx="220" ry="18" fill="#ffcf8a" opacity=".35"/><rect width="600" height="600" filter="url(#grain)"/></svg>

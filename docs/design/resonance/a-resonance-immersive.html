@@ -1,0 +1,160 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>A. Resonance immersive listening (mockup)</title><style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; }
+body { font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+img { display: block; }
+.ic { flex: none; display: inline-block; vertical-align: middle; }
+.titlebar { height: 32px; display: flex; align-items: center; padding-left: 14px; font-size: 12px; user-select: none; }
+.titlebar .caps { margin-left: auto; display: flex; height: 100%; }
+.titlebar .caps span { width: 46px; display: grid; place-items: center; font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 10px; }
+.tnum { font-variant-numeric: tabular-nums; }
+
+:root { --bg:#110e18; --panel:#16121e; --raised:#1f1a29; --line:rgba(243,237,231,.07); --line2:rgba(243,237,231,.12);
+  --text:#f3ede7; --muted:#a59eb4; --faint:#716a83; --apricot:#f2b58c; --lavender:#b9a5ef;
+  --sage:#8fd1ad; --honey:#e4c27b; --coral:#ef9183; --art1:31,106,115; --art2:241,180,140; }
+body { background: var(--bg); color: var(--text); font-size: 13.5px; line-height: 1.45; }
+.titlebar { background: #0c0a11; color: var(--muted); }
+.titlebar .caps span { color: var(--muted); }
+.app { display: flex; height: calc(100% - 32px); }
+.rail { width: 76px; flex: none; display: flex; flex-direction: column; align-items: center; padding: 18px 0 16px;
+  gap: 4px; border-right: 1px solid var(--line); background: #0f0c15; }
+.rail a { width: 60px; padding: 9px 0 7px; border-radius: 10px; display: flex; flex-direction: column; align-items: center;
+  gap: 4px; color: var(--faint); font-size: 11px; text-decoration: none; }
+.rail a.on { color: var(--text); background: rgba(243,237,231,.06); }
+.rail a.on .ic { color: var(--apricot); }
+.rail .grow { flex: 1; }
+.main { flex: 1; position: relative; overflow: hidden; display: flex; flex-direction: column; }
+.atmos { position: absolute; inset: 0 0 auto 0; height: 470px; pointer-events: none;
+  background:
+    radial-gradient(55% 75% at 14% 34%, rgba(var(--art1), .46), transparent 72%),
+    radial-gradient(45% 65% at 52% 6%, rgba(var(--art2), .15), transparent 70%),
+    linear-gradient(to bottom, transparent 62%, var(--bg)); }
+.hero { position: relative; display: grid; grid-template-columns: 300px 1fr 268px; gap: 34px; padding: 34px 40px 30px; }
+.art { width: 300px; height: 300px; border-radius: 14px; overflow: hidden;
+  box-shadow: 0 28px 60px -18px rgba(0,0,0,.7), 0 0 0 1px rgba(255,255,255,.06); }
+.art img { width: 100%; height: 100%; }
+.meta { display: flex; flex-direction: column; padding-top: 6px; min-width: 0; }
+.meta h1 { font-family: "Sitka Display", "Sitka Heading", Georgia, serif; font-weight: 600; font-size: 50px;
+  line-height: 1.04; letter-spacing: -.5px; }
+.meta .artist { font-size: 20px; margin-top: 10px; }
+.meta .album { font-size: 15px; color: var(--muted); margin-top: 2px; }
+.req { display: flex; align-items: center; gap: 11px; margin-top: 22px; }
+.ring { width: 34px; height: 34px; border-radius: 50%; padding: 1.5px;
+  background: linear-gradient(135deg, var(--apricot), var(--lavender)); flex: none; }
+.ring b { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; background: #241d2e;
+  font-size: 13px; font-weight: 600; color: var(--text); }
+.req .l1 { font-size: 14px; } .req .l1 strong { font-weight: 600; }
+.req .l2 { font-size: 12.5px; color: var(--muted); }
+.progress { margin-top: auto; }
+.bar { height: 4px; border-radius: 2px; background: rgba(243,237,231,.13); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 39%; border-radius: 2px;
+  background: linear-gradient(90deg, rgb(var(--art2)), #ffd9bf); }
+.times { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.times .state { color: var(--text); display: flex; align-items: center; gap: 6px; }
+.motion-note { display: flex; align-items: center; gap: 7px; margin-top: 14px; font-size: 12px; color: var(--muted); }
+.health { align-self: start; background: rgba(17,14,24,.55); border: 1px solid var(--line2); border-radius: 14px; padding: 16px 16px 14px; }
+.health h2 { font-size: 13px; font-weight: 600; margin-bottom: 10px; }
+.hrow { display: grid; grid-template-columns: 10px 1fr; gap: 10px; align-items: start; padding: 7px 0; }
+.hrow + .hrow { border-top: 1px solid var(--line); }
+.dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; }
+.dot.ok { background: var(--sage); box-shadow: 0 0 0 3px rgba(143,209,173,.13); }
+.dot.wait { background: var(--honey); } .dot.bad { background: var(--coral); }
+.hrow .k { font-size: 13px; } .hrow .v { font-size: 12.5px; color: var(--muted); }
+.attn { margin-top: 12px; width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 10px;
+  background: rgba(239,145,131,.10); border: 1px solid rgba(239,145,131,.28); color: #f6c1b8; font-size: 12.5px; }
+.lower { position: relative; flex: 1; display: grid; grid-template-columns: 1.42fr 1fr; gap: 0; margin: 0 40px 28px; min-height: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.col { padding: 20px 22px; min-height: 0; overflow: hidden; }
+.col + .col { border-left: 1px solid var(--line); }
+.colhead { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+.colhead h2 { font-size: 16px; font-weight: 600; }
+.colhead .sum { color: var(--muted); font-size: 12.5px; }
+.group { font-size: 12px; color: var(--faint); font-weight: 600; margin: 12px 0 4px; }
+.row { display: grid; grid-template-columns: 40px 1fr 118px 40px 196px; gap: 14px; align-items: center;
+  padding: 7px 8px; margin: 0 -8px; border-radius: 10px; }
+.row.hover { background: var(--raised); }
+.row img { width: 40px; height: 40px; border-radius: 6px; }
+.row .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .a { color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .who { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .len { font-size: 12.5px; color: var(--muted); text-align: right; }
+.st { font-size: 12.5px; display: flex; align-items: center; gap: 7px; white-space: nowrap; overflow: hidden; }
+.st.ok { color: var(--sage); } .st.wait { color: var(--muted); } .st.bad { color: #f4aa9e; }
+.acts { display: flex; gap: 4px; }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--line2); color: var(--text); font-size: 12.5px; background: transparent; }
+.btn.icon { width: 30px; padding: 0; justify-content: center; }
+.field { display: flex; gap: 8px; margin-bottom: 18px; }
+.input { flex: 1; height: 38px; border-radius: 10px; background: #100d16; border: 1px solid var(--line2);
+  display: flex; align-items: center; gap: 9px; padding: 0 12px; color: var(--faint); font-size: 13px; }
+.primary { height: 38px; padding: 0 16px; border-radius: 10px; font-weight: 600; color: #1d1424; display: grid; place-items: center;
+  background: linear-gradient(120deg, #f6c09c, #c8b3f4); }
+.feed { display: flex; flex-direction: column; }
+.ev { display: grid; grid-template-columns: 42px 16px 1fr; gap: 10px; padding: 8px 0; font-size: 12.8px; }
+.ev + .ev { border-top: 1px solid var(--line); }
+.ev .time { color: var(--faint); }
+.ev .ic { margin-top: 2px; color: var(--faint); }
+.ev.ok .ic { color: var(--sage); } .ev.warn .ic { color: var(--coral); } .ev.now .ic { color: var(--apricot); }
+.session { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+
+.imm { position: relative; height: calc(100% - 32px); overflow: hidden; }
+.imm .atmos { height: 100%;
+  background:
+    radial-gradient(48% 70% at 24% 46%, rgba(var(--art1), .58), transparent 74%),
+    radial-gradient(40% 60% at 70% 18%, rgba(var(--art2), .20), transparent 72%),
+    radial-gradient(60% 50% at 80% 100%, rgba(13,42,58,.55), transparent 70%); }
+.topbar { position: absolute; top: 28px; left: 40px; right: 40px; display: flex; align-items: center; }
+.ghost { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px 0 10px; border-radius: 10px;
+  color: var(--text); font-size: 13px; background: rgba(17,14,24,.35); border: 1px solid var(--line2); }
+.ghost kbd { font-family: inherit; font-size: 11.5px; color: var(--muted); border: 1px solid var(--line2); border-radius: 5px; padding: 1px 6px; margin-left: 4px; }
+.quiet { margin-left: auto; display: flex; gap: 22px; font-size: 13px; color: var(--muted); }
+.quiet span { display: flex; align-items: center; gap: 8px; }
+.quiet .dot { margin-top: 0; }
+.stage { position: absolute; left: 220px; right: 200px; top: 50%; transform: translateY(-50%);
+  display: grid; grid-template-columns: 600px 1fr; gap: 72px; align-items: center; }
+.big { width: 600px; height: 600px; border-radius: 18px; overflow: hidden;
+  box-shadow: 0 50px 110px -30px rgba(0,0,0,.8), 0 0 0 1px rgba(255,255,255,.07); }
+.big img { width: 100%; height: 100%; }
+.imeta h1 { font-family: "Sitka Display", Georgia, serif; font-weight: 600; font-size: 84px; line-height: 1.0; letter-spacing: -1px; }
+.imeta .artist { font-size: 32px; margin-top: 18px; }
+.imeta .album { font-size: 21px; color: var(--muted); margin-top: 4px; }
+.imeta .req { margin-top: 34px; } .imeta .ring { width: 42px; height: 42px; }
+.imeta .req .l1 { font-size: 17px; } .imeta .req .l2 { font-size: 14px; }
+.imeta .progress { margin-top: 54px; max-width: 760px; }
+.imeta .bar { height: 5px; } .imeta .times { font-size: 15px; margin-top: 12px; }
+.next { position: absolute; right: 40px; bottom: 34px; display: flex; align-items: center; gap: 14px; padding: 12px 18px 12px 12px;
+  border-radius: 14px; background: rgba(17,14,24,.45); border: 1px solid var(--line2); }
+.next img { width: 56px; height: 56px; border-radius: 8px; }
+.next .lbl { font-size: 12.5px; color: var(--muted); } .next .t { font-size: 16px; font-weight: 600; }
+.next .a { font-size: 13px; color: var(--muted); }
+</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="i-now" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="17.5" cy="16" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+<symbol id="i-queue" viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h8M19 15v6M16 18h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-stats" viewBox="0 0 24 24"><path d="M5 20V11M12 20V4M19 20v-6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3 5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-listen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 21h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-compact" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 7h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-retry" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11h-9l-5 4v-4H4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+<symbol id="i-motion" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 9v6l5-3z" fill="currentColor"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+</defs></svg><div class="titlebar"><span>Spindle</span><div class="caps"><span>&#xE921;</span><span>&#xE922;</span><span>&#xE8BB;</span></div></div><div class="imm"><div class="atmos"></div>
+<div class="topbar"><span class="ghost"><svg class="ic " width="16" height="16"><use href="#i-back"/></svg>Back to dashboard<kbd>Esc</kbd></span>
+  <div class="quiet"><span><i class="dot ok"></i>Twitch chat connected</span><span><i class="dot ok"></i>Background delivery on</span></div></div>
+<div class="stage"><div class="big"><img src="covers/low-tide-choir.svg" alt="Album artwork"></div>
+  <div class="imeta"><h1>Saltwater Hymn</h1><div class="artist">Mira Okafor</div><div class="album">Low Tide Choir</div>
+    <div class="req"><span class="ring"><b>N</b></span><div><div class="l1">Requested by <strong>@night_owl_gg</strong></div>
+      <div class="l2">In Twitch chat, 6 minutes ago</div></div></div>
+    <div class="progress"><div class="bar"><i></i></div><div class="times tnum"><span>1:27</span><span>&minus;2:15</span></div></div>
+  </div></div>
+<div class="next"><img src="covers/paper-comets.svg" alt=""><div><div class="lbl">Up next, requested by @lofi_luna</div>
+  <div class="t">Paper Comets</div><div class="a">Juniper Vale</div></div></div>
+</div></body></html>
