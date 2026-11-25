@@ -13,7 +13,7 @@ Spindle is an early-preview Windows companion for Twitch streamers who listen in
 - **`!queue`** — preview Spindle requests and the count verified in Apple Music.
 - **`!unrequest`** — a viewer can cancel their most recent pending request.
 - **`!sr on` / `!sr off`** — moderator-only request toggle.
-- **`!remove 2`** — moderator-only removal by the number `!queue` shows. Only a request that has not been sent to Apple Music yet can be removed from chat; if the list changed since the last `!queue`, Spindle asks for a fresh `!queue` instead of removing a different request.
+- **`!remove 2`** — moderator-only removal by the number `!queue` shows. The number means the request that moderator saw at that place in their last `!queue`, even if the list has moved since; only a request that has not been sent to Apple Music yet can be removed from chat.
 - **Desktop queue tools** — manual request input, open the song link, **Queue** button for pending requests (including older ones), mark a request played, or remove it.
 - **Safety controls** — queue size, duplicate rejection, per-viewer cap, cooldown, max duration, and moderator-only commands.
 - **Private by default** — SQLite queue and preferences are stored in `%LOCALAPPDATA%\Spindle`; Twitch OAuth tokens live in Windows Credential Manager through `keyring`.
