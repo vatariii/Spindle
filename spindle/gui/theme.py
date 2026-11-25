@@ -1,0 +1,425 @@
+"""Album-adaptive design tokens for the Resonance interface.
+
+Pure functions (no Qt needed) so the colour rules are testable:
+
+* extract(pixels) clusters the current cover's pixels and picks a field,
+  glow, accent, base and ring colour. Grey or missing covers fall back to
+  the neutral Vatari palette.
+* tokens_for(extracted, intensity) turns that into tokens and enforces
+  contrast against the brightest background the window can actually show
+  (blurred cover layer, field glow and veil composited over the base).
+* mix(a, b, t) interpolates tokens for album transitions.
+
+Status colours (confirmed, waiting, attention) are fixed and never come from
+the album.
+"""
+from __future__ import annotations
+
+import math
+
+import colorsys
+from dataclasses import dataclass, fields, replace
+
+RGB = tuple
+TEXT = (244, 238, 232)
+OK = (147, 214, 176)
+WAIT = (230, 196, 124)
+BAD = (241, 144, 127)
+APRICOT = (242, 181, 140)
+LAVENDER = (185, 165, 239)
+MIDNIGHT = (17, 14, 24)
+
+
+# ------------------------------------------------------------ colour maths
+
+def _lin(c: float) -> float:
+    c /= 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def luminance(rgb) -> float:
+    r, g, b = rgb[:3]
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def contrast(a, b) -> float:
+    la, lb = luminance(a), luminance(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _hls(rgb):
+    return colorsys.rgb_to_hls(*(c / 255.0 for c in rgb[:3]))
+
+
+def hue(rgb) -> float:
+    return _hls(rgb)[0] * 360.0
+
+
+def lightness(rgb) -> float:
+    return _hls(rgb)[1]
+
+
+def saturation(rgb) -> float:
+    return _hls(rgb)[2]
+
+
+def from_hls(h: float, l: float, s: float):
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, l)), max(0.0, min(1.0, s)))
+    return (round(r * 255), round(g * 255), round(b * 255))
+
+
+def with_lightness(rgb, l: float, max_sat: float = 1.0):
+    h, _, s = _hls(rgb)
+    return from_hls(h, l, min(s, max_sat))
+
+
+def over(top, bottom, alpha: float | None = None):
+    """Composite top (rgb or rgba) over an opaque bottom colour."""
+    a = top[3] if alpha is None and len(top) == 4 else (1.0 if alpha is None else alpha)
+    return tuple(round(t * a + b * (1 - a)) for t, b in zip(top[:3], bottom[:3]))
+
+
+# ------------------------------------------------------------ extraction
+
+@dataclass(frozen=True)
+class Extracted:
+    base: tuple
+    field: tuple
+    glow: tuple
+    accent: tuple
+    ring: tuple
+    mean: tuple
+    mean_lightness: float
+    neutral: bool
+    swatches: tuple = ()      # 4-6 perceptual colours for the atmosphere (Swatch), most important first
+
+
+# ------------------------------------------------------------ perceptual palette (OKLab)
+
+def _lin_channel(c: float) -> float:
+    c /= 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _gamma(c: float) -> int:
+    c = 12.92 * c if c <= 0.0031308 else 1.055 * (max(c, 0.0) ** (1 / 2.4)) - 0.055
+    return max(0, min(255, round(c * 255)))
+
+
+def oklab(rgb):
+    r, g, b = (_lin_channel(v) for v in rgb[:3])
+    l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    return (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+
+
+def from_oklab(L, a, b):
+    l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3
+    m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3
+    s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3
+    return (_gamma(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+            _gamma(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+            _gamma(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s))
+
+
+@dataclass(frozen=True)
+class Swatch:
+    rgb: tuple
+    share: float      # fraction of the cover
+    L: float          # OKLab lightness 0..1
+    C: float          # chroma
+    h: float          # hue, radians
+
+
+def _swatch(lab, share):
+    L, a, b = lab
+    return Swatch(from_oklab(L, a, b), share, L, (a * a + b * b) ** 0.5, math.atan2(b, a))
+
+
+def palette(pixels, max_colors: int = 6) -> tuple:
+    """The cover's meaningful colours: dominant ones, plus distinct minority hues.
+
+    Clustered in OKLab (perceptually even), so near-duplicates merge and small
+    but clearly different accents survive instead of averaging into mud.
+    Monochrome covers keep their own tones; no hue is invented.
+    """
+    points = [tuple(p[:3]) for p in pixels]
+    if len(points) < 16:
+        return ()
+    if len(points) > 2304:
+        step = len(points) / 2304
+        points = [points[int(i * step)] for i in range(2304)]
+    labs = [oklab(p) for p in points]
+    k = 8
+    order = sorted(range(len(labs)), key=lambda i: (labs[i][0], labs[i][1], labs[i][2]))
+    centers = [labs[order[min(len(order) - 1, int((j + 0.5) * len(order) / k))]] for j in range(k)]
+    # Seed two centres from the most chromatic pixels so a small vivid accent has a chance.
+    vivid = sorted(range(len(labs)), key=lambda i: -(labs[i][1] ** 2 + labs[i][2] ** 2))
+    if vivid:
+        centers[1] = labs[vivid[0]]
+        centers[k - 2] = labs[vivid[min(len(vivid) - 1, len(vivid) // 20)]]
+    assign = [0] * len(labs)
+    for _ in range(8):
+        sums = [[0.0, 0.0, 0.0, 0] for _ in centers]
+        for i, (L, a, b) in enumerate(labs):
+            best, best_d = 0, 9.0
+            for ci, (cL, ca, cb) in enumerate(centers):
+                d = (L - cL) ** 2 + (a - ca) ** 2 + (b - cb) ** 2
+                if d < best_d:
+                    best, best_d = ci, d
+            assign[i] = best
+            s = sums[best]
+            s[0] += L; s[1] += a; s[2] += b; s[3] += 1
+        centers = [(s[0] / s[3], s[1] / s[3], s[2] / s[3]) if s[3] else centers[j] for j, s in enumerate(sums)]
+    total = len(labs)
+    clusters = []
+    for j, c in enumerate(centers):
+        n = assign.count(j)
+        if n:
+            clusters.append([c, n / total])
+    # Merge near-duplicates (a perceptual distance under 0.07).
+    merged = True
+    while merged and len(clusters) > 1:
+        merged = False
+        for i in range(len(clusters)):
+            for j in range(i + 1, len(clusters)):
+                (c1, w1), (c2, w2) = clusters[i], clusters[j]
+                if sum((x - y) ** 2 for x, y in zip(c1, c2)) ** 0.5 < 0.07:
+                    w = w1 + w2
+                    clusters[i] = [tuple((x * w1 + y * w2) / w for x, y in zip(c1, c2)), w]
+                    del clusters[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    # Accent pass: strongly chromatic pixels grouped by hue, so a vivid minority colour
+    # (Glinda's pink, Elphaba's green) is not averaged into its duller neighbours.
+    bins = {}
+    for L, a, b in labs:
+        chroma = (a * a + b * b) ** 0.5
+        if chroma >= 0.09 and 0.2 <= L <= 0.95:
+            bins.setdefault(int((math.degrees(math.atan2(b, a)) % 360) // 30), []).append((L, a, b))
+    candidates = [list(c) for c in clusters]
+    for members in bins.values():
+        share = len(members) / total
+        if share >= 0.012:
+            n = len(members)
+            candidates.append([(sum(m[0] for m in members) / n, sum(m[1] for m in members) / n,
+                                sum(m[2] for m in members) / n), share])
+    swatches = [_swatch(c, w) for c, w in candidates]
+    # Tiny specks are noise unless they are a clearly distinct, chromatic accent.
+    pool = [s for s in swatches if s.share >= 0.02 or (s.share >= 0.006 and s.C >= 0.06)] or swatches
+
+    def score(sw):
+        return (sw.share ** 0.5) * (0.3 + 5 * sw.C)
+
+    def distance(x, y):
+        return ((x.L - y.L) ** 2 + (x.C * math.cos(x.h) - y.C * math.cos(y.h)) ** 2
+                + (x.C * math.sin(x.h) - y.C * math.sin(y.h)) ** 2) ** 0.5
+    def hue_gap(x, y):
+        d = abs(x.h - y.h) % (2 * math.pi)
+        return math.degrees(min(d, 2 * math.pi - d))
+
+    def distinct(sw, chosen):
+        return all(distance(sw, c) >= 0.06 for c in chosen)
+
+    # Up to three dominant colours, then vivid accents of a clearly different hue, then the rest.
+    chosen = [max(pool, key=score)]
+    for sw in sorted(pool, key=score, reverse=True):
+        if len(chosen) >= min(3, max_colors):
+            break
+        if sw not in chosen and distinct(sw, chosen):
+            chosen.append(sw)
+    for sw in sorted((s for s in pool if s.C >= 0.09), key=lambda s: -s.share):
+        if len(chosen) >= max_colors:
+            break
+        # A clearly different hue, or the same family but far more vivid (rose beside rosy tan).
+        if sw not in chosen and distinct(sw, chosen) and all(hue_gap(sw, c) >= 35 or sw.C >= 1.35 * c.C
+                                                             for c in chosen if c.C >= 0.05):
+            chosen.append(sw)
+    for sw in sorted(pool, key=score, reverse=True):
+        if len(chosen) >= max_colors:
+            break
+        if sw not in chosen and distinct(sw, chosen):
+            chosen.append(sw)
+    return tuple(chosen)
+
+
+NEUTRAL = Extracted(base=MIDNIGHT, field=(64, 46, 96), glow=APRICOT, accent=APRICOT, ring=LAVENDER,
+                    mean=(40, 32, 58), mean_lightness=0.18, neutral=True,
+                    swatches=tuple(_swatch(oklab(c), w) for c, w in
+                                   (((44, 32, 70), 0.5), (APRICOT, 0.2), (LAVENDER, 0.2), ((96, 60, 120), 0.1))))
+
+
+def _kmeans(points, k=5, rounds=8):
+    ordered = sorted(points, key=lambda p: (luminance(p), p))
+    centers = [ordered[min(len(ordered) - 1, int((i + 0.5) * len(ordered) / k))] for i in range(k)]
+    assign = [0] * len(points)
+    for _ in range(rounds):
+        sums = [[0, 0, 0, 0] for _ in centers]
+        for idx, p in enumerate(points):
+            best, best_d = 0, None
+            for ci, c in enumerate(centers):
+                d = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2
+                if best_d is None or d < best_d:
+                    best, best_d = ci, d
+            assign[idx] = best
+            s = sums[best]
+            s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3] += 1
+        centers = [(round(s[0] / s[3]), round(s[1] / s[3]), round(s[2] / s[3])) if s[3] else centers[i]
+                   for i, s in enumerate(sums)]
+    counts = [0] * len(centers)
+    for a in assign:
+        counts[a] += 1
+    return [(c, n) for c, n in zip(centers, counts) if n]
+
+
+def extract(pixels) -> Extracted:
+    """Pick atmosphere colours from a cover's pixels (rgb tuples)."""
+    points = [tuple(p[:3]) for p in pixels]
+    if len(points) < 16:
+        return NEUTRAL
+    if len(points) > 2304:
+        step = len(points) / 2304
+        points = [points[int(i * step)] for i in range(2304)]
+    total = len(points)
+    mean = tuple(round(sum(p[i] for p in points) / total) for i in range(3))
+    clusters = _kmeans(points)
+    info = [(c, n / total, *_hls(c)) for c, n in clusters]       # (rgb, share, h, l, s)
+    mean_l = sum(share * l for _, share, _, l, _ in info)
+    colourful = [x for x in info if x[4] >= 0.18 and 0.08 <= x[3] <= 0.92]
+    swatches = palette(points)
+    if not colourful or sum(x[1] for x in colourful) < 0.08:
+        # Grey or nearly grey: interface accents stay Spindle's, the atmosphere keeps the cover's own tones.
+        return replace(NEUTRAL, mean=mean, mean_lightness=mean_l, swatches=swatches or NEUTRAL.swatches)
+    field = max(colourful, key=lambda x: x[1] * (x[4] + 0.15) * (1 - abs(x[3] - 0.45) * 0.8))
+    def hue_gap(a, b):
+        d = abs(a - b) % 1.0
+        return min(d, 1 - d)
+    glow_pool = [x for x in colourful if x is not field and x[3] >= 0.4]
+    glow = max(glow_pool, key=lambda x: x[1] * (0.4 + hue_gap(x[2], field[2])) * x[4]) if glow_pool else field
+    accent_pool = [x for x in colourful if 0.25 <= x[3] <= 0.88] or colourful
+    accent = max(accent_pool, key=lambda x: x[4] * (0.35 + x[1]) * (1.1 - abs(x[3] - 0.6)))
+    base = from_hls(field[2], 0.075, min(field[4] * 0.6, 0.45))
+    ring = from_hls(field[2], 0.62, min(field[4], 0.55))
+    return Extracted(base=base, field=field[0], glow=glow[0], accent=accent[0], ring=ring, mean=mean,
+                     mean_lightness=mean_l, neutral=False, swatches=swatches)
+
+
+def pixels_from_qimage(image, size: int = 48, sharp: bool = False):
+    """Downsample a QImage and return its opaque pixels (used off the UI thread).
+
+    sharp=True samples without averaging, so small vivid areas keep their colour.
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    if image is None or image.isNull():
+        return []
+    mode = Qt.TransformationMode.FastTransformation if sharp else Qt.TransformationMode.SmoothTransformation
+    small = image.scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio, mode).convertToFormat(QImage.Format.Format_ARGB32)
+    out = []
+    for y in range(small.height()):
+        for x in range(small.width()):
+            c = small.pixelColor(x, y)
+            if c.alpha() > 200:
+                out.append((c.red(), c.green(), c.blue()))
+    return out
+
+
+# ------------------------------------------------------------ tokens
+
+@dataclass(frozen=True)
+class Tokens:
+    base: tuple
+    field: tuple
+    glow_color: tuple
+    accent: tuple
+    accent_hi: tuple
+    ring: tuple
+    focus: tuple
+    art_mean: tuple
+    text: tuple
+    muted: tuple          # rgba
+    faint: tuple          # rgba
+    hair: tuple           # rgba
+    ok: tuple
+    wait: tuple
+    bad: tuple
+    glow: float           # peak alpha of the field glow
+    art_opacity: float    # blurred cover layer
+    veil: float           # base-coloured veil over everything
+    neutral: bool
+
+
+INTENSITY = {'off': (0.0, 0.0), 'static': (0.42, 0.30), 'subtle': (0.32, 0.20), 'cinematic': (0.42, 0.30),
+             'fluid': (0.50, 0.36), 'rich': (0.50, 0.36)}
+
+
+def brightest_background(tk: Tokens):
+    """The lightest colour the field can reach behind text."""
+    bg = over(tk.art_mean, tk.base, tk.art_opacity)
+    bg = over(tk.glow_color, bg, tk.glow)
+    return over(tk.base, bg, tk.veil)
+
+
+def tokens_for(ex: Extracted, intensity: str = 'rich') -> Tokens:
+    glow, art = INTENSITY.get(intensity, INTENSITY['rich'])
+    source = ex if intensity != 'off' else replace(NEUTRAL, mean=ex.mean, mean_lightness=ex.mean_lightness)
+    bright = max(0.0, ex.mean_lightness - 0.45)
+    base = source.base if ex.mean_lightness < 0.55 else with_lightness(source.base, 0.06)
+    if lightness(base) > 0.12:
+        base = with_lightness(base, 0.10, 0.45)
+    glow_color = with_lightness(source.field, min(lightness(source.field), 0.45), 0.7)
+    art_opacity = max(0.0, art - bright * 0.35) if art else 0.0
+    veil = min(0.45, bright * 1.1) if art else 0.0
+    tk = Tokens(base=base, field=source.field, glow_color=glow_color, accent=source.accent,
+                accent_hi=source.accent, ring=source.ring, focus=source.accent, art_mean=ex.mean,
+                text=TEXT, muted=TEXT + (0.64,), faint=TEXT + (0.42,), hair=TEXT + (0.09,),
+                ok=OK, wait=WAIT, bad=BAD, glow=glow, art_opacity=art_opacity, veil=veil,
+                neutral=source.neutral)
+    # Keep the brightest background dark enough for comfortable reading.
+    while contrast(over(tk.muted, brightest_background(tk)), brightest_background(tk)) < 4.5 and tk.veil < 0.7:
+        tk = replace(tk, veil=round(tk.veil + 0.04, 3))
+    worst = brightest_background(tk)
+    accent = with_lightness(tk.accent, max(lightness(tk.accent), 0.55), 0.8)
+    while contrast(accent, worst) < 4.5 and lightness(accent) < 0.97:
+        accent = with_lightness(accent, lightness(accent) + 0.03, 0.8)
+    accent_hi = with_lightness(accent, min(0.94, lightness(accent) + 0.16), 0.75)
+    muted_a, faint_a = 0.64, 0.42
+    while contrast(over(TEXT + (muted_a,), worst), worst) < 4.5 and muted_a < 1:
+        muted_a = round(muted_a + 0.02, 3)
+    while contrast(over(TEXT + (faint_a,), worst), worst) < 3.0 and faint_a < 1:
+        faint_a = round(faint_a + 0.02, 3)
+    ring = with_lightness(tk.ring, max(0.5, lightness(tk.ring)), 0.6)
+    return replace(tk, accent=accent, accent_hi=accent_hi, focus=accent, ring=ring,
+                   muted=TEXT + (muted_a,), faint=TEXT + (faint_a,))
+
+
+def mix(a: Tokens, b: Tokens, t: float) -> Tokens:
+    if t <= 0:
+        return a
+    if t >= 1:
+        return b
+    values = {}
+    for f in fields(Tokens):
+        x, y = getattr(a, f.name), getattr(b, f.name)
+        if isinstance(x, bool):
+            values[f.name] = y if t >= 0.5 else x
+        elif isinstance(x, float):
+            values[f.name] = x * (1 - t) + y * t
+        else:
+            values[f.name] = tuple((round(p * (1 - t) + q * t) if isinstance(p, int) else p * (1 - t) + q * t)
+                                   for p, q in zip(x, y))
+    return Tokens(**values)
+
+
+def css(rgb, alpha: float | None = None) -> str:
+    if alpha is None and len(rgb) == 4:
+        alpha = rgb[3]
+    if alpha is None:
+        return f'rgb({rgb[0]}, {rgb[1]}, {rgb[2]})'
+    return f'rgba({rgb[0]}, {rgb[1]}, {rgb[2]}, {alpha:.3f})'

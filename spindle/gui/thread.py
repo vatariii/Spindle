@@ -1,0 +1,438 @@
+"""The thread: Up next hangs on a line spooling from the cover.
+
+Each node carries the request's real state: next in Apple Music (sage), being
+placed (a soft pulse), sent and confirming (a ring), in Spindle's line
+(hollow), needs a look (coral diamond). Hover, the keyboard or the context
+menu reach the same actions the old buttons did, through the same handlers.
+"""
+from __future__ import annotations
+
+import math
+import time
+
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtWidgets import QAbstractItemView, QListView, QMenu, QStyle, QStyledItemDelegate
+
+from . import anim, fonts, icons
+from .anim import MOTION
+from .atmosphere import qcolor
+from .covers import placeholder, rounded
+from .data import duration_text
+from .theme import TEXT
+
+VIEW_ROLE = Qt.ItemDataRole.UserRole + 1
+ACTION_LABELS = {
+    'open': ('open', 'Open in Apple Music'),
+    'wake': ('retry', 'Wake delivery (never sends it twice)'),
+    'check': ('retry', 'Check Playing Next (read only, never sends it again)'),
+    'played': ('check', 'Mark played'),
+    'remove': ('close', 'Remove from Spindle'),
+}
+STATUS_TONE = {'next': 'ok', 'look': 'bad', 'checking': 'wait', 'placing': 'wait', 'off': 'faint',
+               'line': 'muted', 'played': 'muted', 'removed': 'faint'}
+
+
+def spoken(v) -> str:
+    who = f', requested by {v.who}' if v.who.startswith('@') else (', added by you' if v.who == 'you' else '')
+    detail = f'. {v.detail}' if v.detail else ''
+    return f'{v.title} by {v.artist}{who}. {v.label}{detail}'
+
+
+class RequestModel(QAbstractListModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.views = []
+
+    def set_views(self, views):
+        old = [v.id for v in self.views]
+        new = [v.id for v in views]
+        if old == new:
+            self.views = list(views)
+            if views:
+                self.dataChanged.emit(self.index(0), self.index(len(views) - 1))
+            return
+        self.beginResetModel()
+        self.views = list(views)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.views)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or index.row() >= len(self.views):
+            return None
+        v = self.views[index.row()]
+        if role == VIEW_ROLE:
+            return v
+        if role == Qt.ItemDataRole.DisplayRole:
+            return v.title
+        if role in (Qt.ItemDataRole.AccessibleTextRole, Qt.ItemDataRole.ToolTipRole):
+            return spoken(v)
+        return None
+
+
+class ThreadDelegate(QStyledItemDelegate):
+    def __init__(self, view, tokens, thumbs, compact=False, past=False):
+        super().__init__(view)
+        self.view = view
+        self.tokens = tokens
+        self.thumbs = thumbs
+        self.compact = compact
+        self.past = past
+
+    # -------------------------------------------------------------- geometry
+
+    def _thumb_side(self):
+        return 34 if self.past else (40 if self.compact else 46)
+
+    def _text_left(self):
+        return (0 if self.past else 30) + self._thumb_side() + 14
+
+    def sizeHint(self, option, index):
+        v = index.data(VIEW_ROLE)
+        width = max(200, self.view.viewport().width())
+        if self.past:
+            return QSize(width, 54)
+        status_w = width - self._text_left() - 14
+        metrics = self.view.fontMetrics()
+        status_font = fonts.font('small')
+        from PySide6.QtGui import QFontMetrics
+        fm = QFontMetrics(status_font)
+        lines = max(1, math.ceil(fm.horizontalAdvance(v.label) / max(60, status_w - 4)))
+        lines = min(lines, 2)
+        base = 64 if self.compact else 70
+        return QSize(width, base + (lines - 1) * (fm.lineSpacing()) + 12)
+
+    def action_rects(self, rect: QRectF, v):
+        names = [a for a in ('open', 'wake', 'check', 'played', 'remove') if a in v.actions]
+        size = 28
+        rects = []
+        x = rect.right() - 8 - size * len(names) - 4 * (len(names) - 1)
+        y = rect.top() + 12
+        for name in names:
+            rects.append((name, QRectF(x, y, size, size)))
+            x += size + 4
+        return rects
+
+    # -------------------------------------------------------------- painting
+
+    def paint(self, p: QPainter, option, index):
+        v = index.data(VIEW_ROLE)
+        tk = self.tokens()
+        rect = QRectF(option.rect)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        focused = bool(option.state & QStyle.StateFlag.State_HasFocus) and self.view.hasFocus()
+        appear = self.view.effect_progress(v.id, 'appear')
+        if appear < 1.0:
+            p.setOpacity(appear)
+            p.translate(0, (1 - appear) * 10)
+        row_left = 0 if self.past else 28
+        card = rect.adjusted(row_left - 6 if not self.past else 0, 3, -2, -3)
+        if (hovered or selected) and not self.past:
+            p.setPen(QPen(qcolor(TEXT, 0.10), 1))
+            p.setBrush(qcolor(TEXT, 0.05 if hovered else 0.04))
+            p.drawPath(rounded(card, 10))
+        if focused:
+            p.setPen(QPen(qcolor(tk.focus), 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(rounded(card.adjusted(1, 1, -1, -1), 10))
+        if not self.past:
+            self._paint_thread(p, rect, index, v, tk)
+        side = self._thumb_side()
+        thumb = QRectF(rect.left() + row_left + (6 if not self.past else 0), rect.top() + 12, side, side)
+        image = self.thumbs.image(v.track_id) if self.thumbs else None
+        if image is not None:
+            p.save()
+            p.setClipPath(rounded(thumb, 6))
+            p.drawImage(thumb, image)
+            p.restore()
+            p.setPen(QPen(qcolor(TEXT, 0.08), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(rounded(thumb, 6))
+        else:
+            placeholder(p, thumb, tk, v.title, radius=6)
+        if self.past:
+            p.setOpacity(0.78)
+        left = thumb.right() + 14
+        show_actions = (hovered or selected) and not self.past and self.view.actions_enabled
+        right = rect.right() - 12
+        actions = self.action_rects(rect, v) if show_actions else []
+        if actions:
+            right = actions[0][1].left() - 8
+        elif not self.past and v.duration_ms:
+            p.setFont(fonts.font('number_small'))
+            p.setPen(qcolor(tk.faint))
+            p.drawText(QRectF(rect.right() - 60, rect.top() + 12, 48, 18),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, duration_text(v.duration_ms))
+            right = rect.right() - 62
+        width = right - left
+        y = rect.top() + 10
+        p.setFont(fonts.font('song_small' if self.past else 'song'))
+        p.setPen(qcolor(TEXT))
+        fm = p.fontMetrics()
+        p.drawText(QRectF(left, y, width, fm.height()), Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(v.title, Qt.TextElideMode.ElideRight, int(width)))
+        y += fm.height() + 1
+        p.setFont(fonts.font('small'))
+        fm = p.fontMetrics()
+        if self.past:
+            line = (f'{v.label} at {v.created}' if v.created else v.label)
+            line += f' for {v.who}' if v.who.startswith('@') else (' from you' if v.who == 'you' else '')
+            p.setPen(qcolor(tk.muted))
+            p.drawText(QRectF(left, y, width, fm.height()), Qt.AlignmentFlag.AlignLeft,
+                       fm.elidedText(line, Qt.TextElideMode.ElideRight, int(width)))
+        else:
+            artist = v.artist + (' for ' if v.who else '')
+            p.setPen(qcolor(tk.muted))
+            artist_w = min(fm.horizontalAdvance(artist), width)
+            p.drawText(QRectF(left, y, artist_w, fm.height()), Qt.AlignmentFlag.AlignLeft,
+                       fm.elidedText(artist, Qt.TextElideMode.ElideRight, int(width)))
+            if v.who and artist_w < width:
+                p.setFont(fonts.font('handle', 12))
+                fm2 = p.fontMetrics()
+                p.setPen(qcolor(tk.accent))
+                p.drawText(QRectF(left + artist_w, y, width - artist_w, fm.height()), Qt.AlignmentFlag.AlignLeft,
+                           fm2.elidedText(v.who, Qt.TextElideMode.ElideRight, int(width - artist_w)))
+            y += fm.height() + 2
+            p.setFont(fonts.font('small'))
+            from .widgets import tone_color
+            p.setPen(tone_color(tk, STATUS_TONE.get(v.key, 'muted')))
+            status_rect = QRectF(left, y, rect.right() - 14 - left, fm.lineSpacing() * 2 + 2)
+            p.drawText(status_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), v.label)
+        p.setOpacity(1.0)
+        for name, r in actions:
+            p.setPen(QPen(qcolor(TEXT, 0.16), 1))
+            p.setBrush(qcolor(tk.base, 0.6))
+            p.drawPath(rounded(r, 7))
+            icons.paint(p, ACTION_LABELS[name][0], r.adjusted(7, 7, -7, -7), qcolor(TEXT, 0.86), 1.5)
+        p.restore()
+
+    def _paint_thread(self, p, rect, index, v, tk):
+        x = rect.left() + 11
+        node_y = rect.top() + 12 + self._thumb_side() / 2
+        last = index.row() == self.view.model().rowCount() - 1
+        first = index.row() == 0
+        pen = QPen(qcolor(TEXT, 0.16), 1.2)
+        p.setPen(pen)
+        top = rect.top() if not first else node_y
+        bottom = rect.bottom() + 1 if not last else node_y
+        if bottom > top:
+            p.drawLine(QPointF(x, top), QPointF(x, bottom))
+        center = QPointF(x, node_y)
+        key = v.key
+        pulse = self.view.pulse_phase if key == 'placing' else 0.0
+        ripple = self.view.effect_progress(v.id, 'confirm')
+        attention = self.view.effect_progress(v.id, 'attention')
+        if key == 'next':
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qcolor(tk.ok))
+            p.drawEllipse(center, 6.5, 6.5)
+            if ripple < 1.0:
+                p.setPen(QPen(qcolor(tk.ok, 0.6 * (1 - ripple)), 1.4))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                r = 6.5 + ripple * 12
+                p.drawEllipse(center, r, r)
+        elif key == 'look':
+            size = 6.5 * (1 + 0.18 * math.sin(attention * math.pi * 4)) if attention < 1.0 else 6.5
+            p.setPen(QPen(qcolor(tk.bad), 1.4))
+            p.setBrush(qcolor(tk.bad, 0.22))
+            path_rect = QRectF(center.x() - size, center.y() - size, size * 2, size * 2)
+            p.save()
+            p.translate(center)
+            p.rotate(45)
+            p.translate(-center)
+            p.drawRect(path_rect.adjusted(1.8, 1.8, -1.8, -1.8))
+            p.restore()
+        elif key in ('placing', 'checking'):
+            p.setPen(QPen(qcolor(tk.wait), 1.6))
+            p.setBrush(qcolor(tk.base))
+            p.drawEllipse(center, 6, 6)
+            if key == 'placing' and pulse:
+                k = 0.5 - 0.5 * math.cos(pulse * 2 * math.pi)
+                p.setPen(QPen(qcolor(tk.wait, 0.45 * (1 - k)), 1.2))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(center, 6 + 7 * k, 6 + 7 * k)
+            if key == 'checking':
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(qcolor(tk.wait))
+                p.drawEllipse(center, 2.2, 2.2)
+        else:
+            p.setPen(QPen(qcolor(TEXT, 0.55 if key == 'line' else 0.3), 1.4))
+            p.setBrush(qcolor(tk.base))
+            p.drawEllipse(center, 5.5, 5.5)
+
+    # -------------------------------------------------------------- clicks
+
+    def editorEvent(self, event, model, option, index):
+        from PySide6.QtCore import QEvent
+        if self.past or event.type() != QEvent.Type.MouseButtonRelease:
+            return False
+        v = index.data(VIEW_ROLE)
+        for name, r in self.action_rects(QRectF(option.rect), v):
+            if r.contains(event.position()):
+                self.view.action.emit(v.id, name)
+                return True
+        return False
+
+    def helpEvent(self, event, view, option, index):
+        v = index.data(VIEW_ROLE)
+        if v is not None and not self.past:
+            for name, r in self.action_rects(QRectF(option.rect), v):
+                if r.contains(QPointF(event.pos())):
+                    from PySide6.QtWidgets import QToolTip
+                    QToolTip.showText(event.globalPos(), ACTION_LABELS[name][1], view)
+                    return True
+        return super().helpEvent(event, view, option, index)
+
+
+class ThreadView(QListView):
+    """A list of requests drawn as the thread (or as past requests)."""
+
+    action = Signal(int, str)
+    selected = Signal(object)
+
+    def __init__(self, tokens, thumbs=None, compact=False, past=False, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.past = past
+        self.actions_enabled = not past
+        self.model_ = RequestModel(self)
+        self.setModel(self.model_)
+        self.delegate = ThreadDelegate(self, tokens, thumbs, compact, past)
+        self.setItemDelegate(self.delegate)
+        self.setMouseTracking(True)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setUniformItemSizes(False)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if not past else Qt.FocusPolicy.NoFocus)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+        self.setAccessibleName('Past requests' if past else 'Up next')
+        self.effects = {}             # (request id, kind) -> start time
+        self.pulse_phase = 0.0
+        self._timer = QTimer(self, interval=16)
+        self._timer.timeout.connect(self._tick)
+        self._known = None
+        self._keys = {}
+        if thumbs is not None:
+            thumbs.ready.connect(self.viewport().update)
+        self.selectionModel().currentChanged.connect(
+            lambda cur, _prev: self.selected.emit(cur.data(VIEW_ROLE) if cur.isValid() else None))
+
+    def set_views(self, views):
+        ids = [v.id for v in views]
+        now = time.monotonic()
+        present = set(ids)
+        for key in [k for k in self.effects if k[0] not in present]:
+            del self.effects[key]                 # effects of requests that left the list
+        if self._known is not None and not MOTION.reduced:
+            for v in views:
+                if v.id not in self._known:
+                    self.effects[(v.id, 'appear')] = now
+                elif self._keys.get(v.id) != v.key:
+                    if v.key == 'next':
+                        self.effects[(v.id, 'confirm')] = now
+                    elif v.key == 'look':
+                        self.effects[(v.id, 'attention')] = now
+        self._known = set(ids)
+        self._keys = {v.id: v.key for v in views}
+        current = self.currentIndex().data(VIEW_ROLE) if self.currentIndex().isValid() else None
+        self.model_.set_views(views)
+        if current is not None and current.id in ids:
+            self.setCurrentIndex(self.model_.index(ids.index(current.id)))
+        self.doItemsLayout()
+        self._sync_timer()
+
+    def effect_progress(self, request_id, kind) -> float:
+        start = self.effects.get((request_id, kind))
+        if start is None:
+            return 1.0
+        length = {'appear': anim.BASE, 'confirm': anim.BASE, 'attention': anim.PULSE * 2}[kind] / 1000
+        t = (time.monotonic() - start) / length
+        if t >= 1.0:
+            self.effects.pop((request_id, kind), None)
+            return 1.0
+        return max(0.0, t)
+
+    def _placing(self):
+        return any(v.key == 'placing' for v in self.model_.views)
+
+    def _expire_effects(self):
+        """Effects end on time, whether or not their row was ever painted."""
+        now = time.monotonic()
+        lengths = {'appear': anim.BASE, 'confirm': anim.BASE, 'attention': anim.PULSE * 2}
+        for key, start in list(self.effects.items()):
+            if now - start >= lengths[key[1]] / 1000:
+                del self.effects[key]
+
+    def _sync_timer(self):
+        self._expire_effects()
+        active = bool(self.effects) or (self._placing() and not MOTION.reduced)
+        if active and self.isVisible() and not self.window().isMinimized():
+            self._timer.start()
+        else:
+            self._timer.stop()
+            self.pulse_phase = 0.0
+
+    def _tick(self):
+        self._expire_effects()
+        if self._placing():
+            self.pulse_phase = (self.pulse_phase + 16 / anim.PULSE) % 1.0
+        self.viewport().update()
+        if not self.effects and not self._placing():
+            self._sync_timer()
+        elif self.window().isMinimized():
+            self._timer.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_timer()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.doItemsLayout()
+
+    def keyPressEvent(self, event):
+        index = self.currentIndex()
+        v = index.data(VIEW_ROLE) if index.isValid() else None
+        if v is not None and not self.past:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and 'open' in v.actions:
+                self.action.emit(v.id, 'open')
+                return
+            if event.key() == Qt.Key.Key_Menu or (event.key() == Qt.Key.Key_F10
+                                                   and event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+                rect = self.visualRect(index)
+                self._menu(v, self.viewport().mapToGlobal(rect.center()))
+                return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        index = self.indexAt(event.pos())
+        v = index.data(VIEW_ROLE) if index.isValid() else None
+        if v is not None and not self.past:
+            self.setCurrentIndex(index)
+            self._menu(v, event.globalPos())
+
+    def _menu(self, v, where):
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        for name in ('open', 'wake', 'check', 'played', 'remove'):
+            if name in v.actions:
+                act = menu.addAction(icons.icon(ACTION_LABELS[name][0], qcolor(TEXT, 0.86), 16), ACTION_LABELS[name][1])
+                act.triggered.connect(lambda _=False, n=name: self.action.emit(v.id, n))
+        menu.exec(where)
+
+    def content_height(self) -> int:
+        total = 0
+        for row in range(self.model_.rowCount()):
+            total += self.sizeHintForRow(row)
+        return total

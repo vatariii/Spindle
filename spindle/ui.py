@@ -1,152 +1,54 @@
-"""Spindle's native-feeling Qt desktop interface.
+"""Spindle's Qt desktop interface (Resonance).
 
-All Windows/Twitch I/O runs outside Qt's UI thread. The app has an intentional
-manual handoff: requests in Spindle are NOT added to Apple Music Up Next.
+All Windows/Twitch I/O runs outside Qt's UI thread. The backend objects and
+every action handler below are the same as before the redesign: the new
+interface only presents their state and calls the same handlers.
 """
 from __future__ import annotations
 
 import asyncio
-import math
+import json
 import sys
 import threading
-import webbrowser
-import json
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QObject, QTimer, Signal, QSize
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QDesktopServices
-from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFormLayout, QFrame, QGraphicsDropShadowEffect,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton,
-    QScrollArea, QSpinBox, QVBoxLayout, QWidget, QSizePolicy,
-)
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout, QMainWindow, QMenu,
+                               QStackedWidget, QSystemTrayIcon, QWidget)
 
 from .apple_media import AppleMusicMonitor
+from .auto_queue import AutoQueueService
 from .catalog import Catalog
 from .commands import CommandEngine
+from .native_queue import NativeQueueBridge, played_track_match
 from .queue_store import QueueStore
 from .settings import Settings, data_dir
 from .twitch import TwitchClient
-from .native_queue import NativeQueueBridge
-from .auto_queue import AutoQueueService
-from .models import Track
+from .gui import anim, brand, data as views, fonts, theme
+from .gui.anim import MOTION
+from .gui.artwork import ArtworkSession
+from .gui.atmosphere import Atmosphere, Field
+from .gui.covers import Thumbs
+from .gui.dialogs import AboutDialog, DeviceCodeDialog, SettingsDialog  # noqa: F401  (SettingsDialog is public)
+from .gui.modes import ListenWindow, MicroWindow, MiniWindow, Rail
+from .gui.now import NowPage, classify
+from .gui.pages import ActivityPage, StatsPage
+from .gui.prefs import UiPrefs
+from .gui.settings_page import SettingsPage
+from .gui.studio import StudioPage
+from .gui.system import dark_title_bar, set_app_user_model_id
+from .gui.widgets import stylesheet
 
-BG = '#0d1014'
-SURFACE = '#171b21'
-SURFACE_RAISED = '#1c2229'
-BORDER = '#303740'
-TEXT = '#f3f0ea'
-MUTED = '#969da6'
-ACCENT = '#e0ae8d'
-GREEN = '#a6ccb7'
-
-CSS = f'''
-* {{ font-family: 'Segoe UI', 'Inter', sans-serif; color: {TEXT}; font-size: 13px; }}
-QMainWindow, QWidget#root {{ background: {BG}; }}
-QFrame#card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 18px; }}
-QFrame#raised {{ background: {SURFACE_RAISED}; border: 1px solid #30373f; border-radius: 13px; }}
-QFrame#rowCard {{ background: #1c2229; border: 1px solid #30363f; border-radius: 12px; }}
-QFrame#rowCard:hover {{ border-color: #665246; }}
-QLabel#muted {{ color: {MUTED}; }}
-QLabel#eyebrow {{ color: {ACCENT}; font-size: 10px; font-weight: 700; letter-spacing: 2px; }}
-QLabel#title {{ font-size: 31px; font-weight: 650; letter-spacing: -1px; }}
-QLabel#section {{ font-size: 19px; font-weight: 600; }}
-QLabel#songTitle {{ font-size: 27px; font-weight: 650; }}
-QLabel#itemTitle {{ font-weight: 600; font-size: 13px; }}
-QLabel#status {{ background: #24372f; color: #add4bc; border: 1px solid #395549; border-radius: 10px; padding: 5px 10px; font-size: 11px; }}
-QPushButton {{ background: #262c34; border: 1px solid #404752; border-radius: 10px; padding: 9px 15px; font-weight: 600; }}
-QPushButton:hover {{ background: #333a44; border-color: #696f77; }}
-QPushButton:disabled {{ color: #767d85; background: #22272d; }}
-QPushButton#primary {{ background: {ACCENT}; border: 1px solid {ACCENT}; color: #181517; }}
-QPushButton#primary:hover {{ background: #f0c0a1; }}
-QPushButton#ghost {{ background: transparent; border: 1px solid {BORDER}; color: #d6d3cc; padding: 7px 11px; }}
-QPushButton#ghost:hover {{ background: #29313a; }}
-QLineEdit, QSpinBox {{ background: #11151a; border: 1px solid #3a434b; border-radius: 10px; padding: 10px 12px; selection-background-color: #765441; }}
-QLineEdit:focus, QSpinBox:focus {{ border-color: {ACCENT}; }}
-QScrollArea {{ background: transparent; border: none; }}
-QScrollBar:vertical {{ background: #171b21; width: 8px; border: none; border-radius: 4px; }}
-QScrollBar::handle:vertical {{ background: #414852; border-radius: 4px; min-height: 30px; }}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-QDialog {{ background: {BG}; }}
-QCheckBox {{ spacing: 8px; }}
-QCheckBox::indicator {{ width: 17px; height: 17px; }}
-'''
-
-
-def label(text: str, kind: str | None = None, wordwrap=False) -> QLabel:
-    w = QLabel(text)
-    if kind:
-        w.setObjectName(kind)
-    if wordwrap:
-        w.setWordWrap(True)
-    return w
-
-
-def layout_column(widget: QWidget, margin=20, spacing=12):
-    box = QVBoxLayout(widget)
-    box.setContentsMargins(margin, margin, margin, margin)
-    box.setSpacing(spacing)
-    return box
-
-
-def button(text: str, kind: str = 'ghost') -> QPushButton:
-    w = QPushButton(text)
-    w.setObjectName(kind)
-    w.setCursor(Qt.CursorShape.PointingHandCursor)
-    return w
-
-
-class RecordArt(QWidget):
-    """Vector vinyl rather than a static logo: understated tactile identity."""
-    def __init__(self):
-        super().__init__()
-        self.angle = 0
-        self.spinning = False
-        self.setMinimumSize(165, 165)
-        self.setMaximumSize(235, 235)
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.tick)
-        self.timer.start(80)
-
-    def tick(self):
-        if self.spinning and self.isVisible():
-            self.angle = (self.angle + 1.1) % 360
-            self.update()
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        side = min(self.width(), self.height()) - 16
-        x, y = (self.width()-side)/2, (self.height()-side)/2
-        p.setPen(QPen(QColor('#3d424a'), 1.1))
-        p.setBrush(QColor('#080a0e'))
-        p.drawEllipse(int(x), int(y), int(side), int(side))
-        for fraction, opacity in [(0.92, 46), (.84,30),(.74,45),(.64,32),(.56,52),(.48,35)]:
-            p.setPen(QPen(QColor(180, 185, 193, opacity), 1))
-            d = side * fraction
-            p.drawEllipse(int(x + (side-d)/2), int(y + (side-d)/2), int(d), int(d))
-        # Cream paper label, with an offset terracotta band that subtly rotates.
-        center = side / 2
-        d = side*.39
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor('#d6c4aa'))
-        p.drawEllipse(int(x+center-d/2),int(y+center-d/2),int(d),int(d))
-        p.save()
-        p.translate(x+center, y+center)
-        p.rotate(self.angle)
-        p.setBrush(QColor('#a96952'))
-        p.drawPie(int(-d/2), int(-d/2), int(d), int(d), 45*16, 92*16)
-        p.restore()
-        p.setBrush(QColor('#181a1e'))
-        p.drawEllipse(int(x+center-5),int(y+center-5),10,10)
-        p.end()
+DELIVERY_WORDS = ('playing next', 'play next', 'apple music', 'request #', 'queue', 'delivery', 'search')
 
 
 class Bus(QObject):
     status = Signal(str)
     track = Signal(object)
+    details = Signal(object)
     queue_changed = Signal()
     chat = Signal(str)
     device_code = Signal(str, str)
@@ -155,132 +57,13 @@ class Bus(QObject):
     background_paused = Signal(str)
 
 
-class SettingsDialog(QDialog):
-    def __init__(self, settings: Settings, parent=None):
-        super().__init__(parent)
-        self.settings = settings
-        self.setWindowTitle('Spindle · Preferences')
-        self.setMinimumWidth(450)
-        outer = layout_column(self, 26, 16)
-        outer.addWidget(label('Preferences', 'section'))
-        desc = label('Connect a Twitch application registered as a Public Client. Spindle never needs a client secret.', 'muted', True)
-        outer.addWidget(desc)
-        form = QFormLayout()
-        form.setSpacing(12)
-        self.client = QLineEdit(settings.twitch_client_id)
-        self.client.setPlaceholderText('Twitch application Client ID')
-        form.addRow('Twitch Client ID', self.client)
-        self.max_queue = QSpinBox(); self.max_queue.setRange(1, 200); self.max_queue.setValue(settings.max_queue)
-        form.addRow('Max pending songs', self.max_queue)
-        self.per_viewer = QSpinBox(); self.per_viewer.setRange(1, 15); self.per_viewer.setValue(settings.max_per_viewer)
-        form.addRow('Per viewer', self.per_viewer)
-        self.cooldown = QSpinBox(); self.cooldown.setRange(0, 3600); self.cooldown.setSuffix(' sec'); self.cooldown.setValue(settings.cooldown_seconds)
-        form.addRow('Request cooldown', self.cooldown)
-        policy_note = label(
-            'The broadcaster has unlimited requests and no cooldown. '
-            'Viewer and moderator limits still apply.',
-            'muted', True,
-        )
-        outer.addWidget(policy_note)
-        self.duration = QSpinBox(); self.duration.setRange(1, 120); self.duration.setSuffix(' min'); self.duration.setValue(settings.max_duration_minutes)
-        form.addRow('Max song length', self.duration)
-        outer.addLayout(form)
-        self.enabled = QCheckBox('Allow song requests in chat')
-        self.enabled.setChecked(settings.requests_enabled)
-        outer.addWidget(self.enabled)
-        self.native_queue_enabled = QCheckBox(
-            'Automatically add Twitch requests to Apple Music Up Next (no approval)'
-        )
-        self.native_queue_enabled.setChecked(settings.native_queue_enabled)
-        outer.addWidget(self.native_queue_enabled)
-        self.protect_foreground = QCheckBox(
-            'Protect active apps: queue when Apple Music regains focus'
-        )
-        self.protect_foreground.setChecked(settings.protect_foreground)
-        outer.addWidget(self.protect_foreground)
-        self.allow_focus_handoff = QCheckBox(
-            'Compatibility mode: briefly focus Apple Music if background search fails'
-        )
-        self.allow_focus_handoff.setChecked(
-            settings.allow_focus_handoff and not settings.protect_foreground
-        )
-        outer.addWidget(self.allow_focus_handoff)
-        self.protect_foreground.toggled.connect(
-            lambda enabled: self.allow_focus_handoff.setChecked(False)
-            if enabled else None
-        )
-        self.allow_focus_handoff.toggled.connect(
-            lambda enabled: self.protect_foreground.setChecked(False)
-            if enabled else None
-        )
-        self.background_alpha = QCheckBox(
-            'Background delivery (private alpha): add requests while another app is in front'
-        )
-        self.background_alpha.setChecked(settings.background_delivery_alpha)
-        outer.addWidget(self.background_alpha)
-        self.background_alpha.toggled.connect(
-            lambda enabled: self.allow_focus_handoff.setChecked(False) if enabled else None
-        )
-        self.allow_focus_handoff.toggled.connect(
-            lambda enabled: self.background_alpha.setChecked(False) if enabled else None
-        )
-        alpha_note = label(
-            "Background delivery uses Apple Music's accessibility controls with focus changes "
-            'turned off. Keep Apple Music open; it can be minimized. If Playing Next is '
-            'closed or the search box is collapsed, Spindle opens them for the request and closes '
-            'them again. '
-            'Requests go in one at a time with Play Next, so each plays right after the current '
-            'song, even with a long playlist playing; the next one goes in when the previous '
-            'one starts. '
-            'If Apple Music is seen '
-            'taking focus, Spindle pauses background delivery until you turn it back on. '
-            'This is not a guarantee for every game or anti-cheat system.',
-            'muted', True,
-        )
-        outer.addWidget(alpha_note)
-        caution = label(
-            'Game-safe mode does not operate Apple Music while another app '
-            'has focus. Requests wait and resume automatically when you switch '
-            'back to Apple Music. This prevents UI Automation from taking focus '
-            'during a game. Compatibility mode can insert while gaming, but '
-            'may interrupt gameplay. Requests never require approval.',
-            'muted', True,
-        )
-        outer.addWidget(caution)
-        links = label('Register at dev.twitch.tv/console/apps. Use a Public client; Device Code authorization runs in your browser.', 'muted', True)
-        outer.addWidget(links)
-        actions = QHBoxLayout()
-        cancel = button('Cancel')
-        save = button('Save changes', 'primary')
-        actions.addStretch(1); actions.addWidget(cancel); actions.addWidget(save)
-        cancel.clicked.connect(self.reject); save.clicked.connect(self.accept)
-        outer.addLayout(actions)
-
-    def accept(self):
-        self.settings.twitch_client_id = self.client.text().strip()
-        self.settings.max_queue = self.max_queue.value()
-        self.settings.max_per_viewer = self.per_viewer.value()
-        self.settings.cooldown_seconds = self.cooldown.value()
-        self.settings.max_duration_minutes = self.duration.value()
-        self.settings.requests_enabled = self.enabled.isChecked()
-        self.settings.native_queue_enabled = self.native_queue_enabled.isChecked()
-        self.settings.protect_foreground = self.protect_foreground.isChecked()
-        self.settings.background_delivery_alpha = self.background_alpha.isChecked()
-        self.settings.allow_focus_handoff = (
-            self.allow_focus_handoff.isChecked()
-            and not self.settings.protect_foreground
-            and not self.settings.background_delivery_alpha
-        )
-        self.settings.save()
-        super().accept()
-
-
 class SpindleWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, *, start_services: bool = True, prefs_dir: Path | None = None):
         super().__init__()
-        self.setWindowTitle('Spindle — Apple Music for Twitch')
-        self.resize(1210, 810)
-        self.setMinimumSize(1010, 670)
+        self.setWindowTitle('Spindle')
+        self.setWindowIcon(brand.app_icon())
+        self.resize(1440, 900)
+        self.setMinimumSize(1100, 700)
         self.bus = Bus()
         self.settings = Settings.load()
         self.store = QueueStore(data_dir() / 'requests.db')
@@ -305,149 +88,454 @@ class SpindleWindow(QMainWindow):
         )
         self.engine.deferred_native_delivery = True
         self.engine.on_request_accepted = self.auto_queue.wake
-        self.monitor = AppleMusicMonitor(self.on_media, self.bus.status.emit)
+        self.monitor = AppleMusicMonitor(self.on_media, self.bus.status.emit, on_details=self.bus.details.emit)
         self.twitch: TwitchClient | None = None
         self.activity = []
+
+        # ---- presentation state (read-only views of the backend)
+        self.prefs_dir = prefs_dir
+        self.prefs = UiPrefs.load(prefs_dir)
+        MOTION.set_preference(self.prefs.reduce_motion)
+        self.session_start = datetime.now(timezone.utc)
+        self.history = views.History(data_dir() / 'requests.db')
+        self.reasons = views.ReasonTracker()
+        self.entries: list[tuple[str, str, str]] = []      # (HH:MM, message, kind), newest first
+        self.chat_log: list[dict] = []
+        self.delivery_log: list[tuple[str, str, str]] = []
+        self.twitch_state = 'offline'
+        self.twitch_connected_at = None
+        self.track = None
+        self.attribution_now = views.Attribution('none')
+        self._views: list = []
+        self._past: list = []
+        self.details = None
+        self.atmosphere = Atmosphere(self.prefs.atmosphere, self.prefs.listen_atmosphere, self)
+        self.session = ArtworkSession(self.prefs, parent=self)
+        self.thumbs = Thumbs(data_dir() / 'MotionCache', self)
+        self.thumbs.enabled = self.prefs.artwork_notice_seen
+        self.listen_window = None
+        self.mini_window = None
+        self.micro_window = None
+        self.inspect_buttons = []
+        self.actions = {
+            'Open Now': lambda: self.show_page('now'), 'Open Studio': lambda: self.show_page('studio'),
+            'Open Activity': lambda: self.show_page('activity'), 'Open Stats': lambda: self.show_page('stats'),
+            'Open Settings': lambda: self.show_page('settings'), 'Listen (full window)': self.open_listen,
+            'Mini player': self.open_mini, 'Micro player': self.open_micro, 'Connect Twitch': self.connect_twitch,
+            'Inspect Apple Music': self.save_diagnostics, 'Needs a look': lambda: self.show_studio_tab('look'),
+        }
         self.build_ui()
         self.bus.status.connect(self.on_status)
         self.bus.track.connect(self.update_track)
+        self.bus.details.connect(self.update_details)
         self.bus.queue_changed.connect(self.refresh_queue)
         self.bus.chat.connect(self.log)
         self.bus.local_result.connect(self.local_done)
         self.bus.diagnostics_finished.connect(self.diagnostics_done)
         self.bus.background_paused.connect(self.background_paused)
         self.bus.device_code.connect(self.show_code)
+        self.session.paletteChanged.connect(self._palette_changed)
+        self.session.noticeNeeded.connect(self._show_notice)
+        self.session.statusChanged.connect(lambda _s: self.settings_page.refresh() if self.stack.currentWidget() is self.settings_page else None)
+        self.atmosphere.settled.connect(self._restyle)
+        self.atmosphere.changed.connect(self._tokens_moved)
+        self._clock = QTimer(self, interval=30_000)
+        self._clock.timeout.connect(self._update_numbers)
+        self._clock.start()
         self.refresh_queue()
-        self.start_monitor()
-        self.auto_queue.start()
+        self.update_track(None)
+        if start_services:
+            self.start_monitor()
+            self.auto_queue.start()
+
+    # ================================================================== layout
+
+    def tokens(self):
+        return self.atmosphere.tokens
 
     def build_ui(self):
-        root = QWidget(); root.setObjectName('root'); self.setCentralWidget(root)
-        page = QVBoxLayout(root)
-        page.setContentsMargins(34, 28, 34, 28)
-        page.setSpacing(21)
-        header = QHBoxLayout(); header.setSpacing(14)
-        logo = label('◉'); logo.setStyleSheet(f'font-size: 34px; color: {ACCENT};')
-        header.addWidget(logo)
-        brand = QVBoxLayout(); brand.setSpacing(0)
-        title = label('Spindle', 'title'); title.setStyleSheet('font-size: 25px; font-weight: 700;')
-        brand.addWidget(title)
-        sub = label('APPLE MUSIC  /  TWITCH', 'eyebrow'); brand.addWidget(sub)
-        header.addLayout(brand)
-        header.addStretch(1)
-        self.twitch_status = label('TWITCH OFFLINE', 'status')
-        self.twitch_status.setStyleSheet('background: #2b2925; color: #d8b9a2; border: 1px solid #514138; border-radius: 10px; padding: 7px 10px; font-size: 11px;')
-        header.addWidget(self.twitch_status)
-        self.connect_button = button('Connect Twitch', 'primary'); self.connect_button.clicked.connect(self.connect_twitch)
-        header.addWidget(self.connect_button)
-        self.settings_button = button('⚙  Settings'); self.settings_button.clicked.connect(self.open_settings)
-        header.addWidget(self.settings_button)
-        page.addLayout(header)
+        self.field = Field(self.atmosphere)
+        self.setCentralWidget(self.field)
+        row = QHBoxLayout(self.field)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        self.rail = Rail(self.tokens)
+        row.addWidget(self.rail)
+        self.stack = QStackedWidget()
+        row.addWidget(self.stack, 1)
+        self.now_page = NowPage(self)
+        self.studio_page = StudioPage(self)
+        self.activity_page = ActivityPage(self)
+        self.stats_page = StatsPage(self)
+        self.settings_page = SettingsPage(self)
+        self.pages = {'now': self.now_page, 'studio': self.studio_page, 'activity': self.activity_page,
+                      'stats': self.stats_page, 'settings': self.settings_page}
+        for page in self.pages.values():
+            self.stack.addWidget(page)
+        self.rail.page.connect(self._page_selected)
+        self.rail.mode.connect(lambda m: {'listen': self.open_listen, 'mini': self.open_mini}[m]())
+        # Names the original handlers use.
+        self.query = self.now_page.command
+        self.add_button = self.now_page.request_button
+        self.local_feedback = self.now_page.feedback
+        self.connect_button = self.settings_page.connect_button
+        self.query.returnPressed.connect(self._command_entered)
+        self.query.textChanged.connect(lambda t: self.add_button.setVisible(bool(t.strip())
+                                                                             and t.strip() not in self.actions))
+        self.add_button.clicked.connect(self.add_local)
+        self.now_page.thread.action.connect(self._request_action)
+        self.studio_page.table.action.connect(self._request_action)
+        self.studio_page.inspector.action.connect(self._request_action)
+        self.now_page.notice.accepted.connect(self._notice_answered)
+        self.now_page.signals.items['attention'].clicked.connect(lambda: self.show_studio_tab('look'))
+        self.now_page.signals.items['twitch'].clicked.connect(self.connect_twitch)
+        for b in (self.studio_page.inspect_button, self.activity_page.inspect_button, self.settings_page.inspect_button):
+            b.clicked.connect(self.save_diagnostics)
+            self.inspect_buttons.append(b)
+        self.diagnostics_button = self.settings_page.inspect_button
+        for b in (self.studio_page.records_button, self.activity_page.folder_button, self.settings_page.folder_button):
+            b.clicked.connect(self.open_diagnostics_folder)
+        self.settings_page.about_button.clicked.connect(self._about)
+        self.settings_page.saved.connect(self.apply_core_settings)
+        self.field.light_at = self._light_point
+        self.field.rings_at = self._rings_spec
+        self.field.cover_rect = self._cover_rect
+        self.field.text_rects = self._text_rects
+        for n, key in enumerate(('now', 'studio', 'activity', 'stats', 'settings'), 1):
+            QShortcut(QKeySequence(f'Ctrl+{n}'), self, activated=lambda k=key: self.show_page(k))
+        QShortcut(QKeySequence('Ctrl+,'), self, activated=lambda: self.show_page('settings'))
+        self._restyle()
+        self._build_tray()
 
-        top = QFrame(); top.setObjectName('card'); top_layout = QHBoxLayout(top)
-        top_layout.setContentsMargins(30, 25, 32, 25); top_layout.setSpacing(24)
-        self.record = RecordArt(); top_layout.addWidget(self.record)
-        info = QVBoxLayout(); info.setSpacing(8)
-        info.addWidget(label('NOW PLAYING  ·  APPLE MUSIC', 'eyebrow'))
-        self.song_title = label('Nothing playing', 'songTitle')
-        self.song_title.setWordWrap(True); info.addWidget(self.song_title)
-        self.song_artist = label('Open Apple Music to get started', 'muted'); self.song_artist.setStyleSheet('font-size: 16px; color: #bab5af;')
-        info.addWidget(self.song_artist)
-        self.song_album = label('Waiting for Windows media session', 'muted'); info.addWidget(self.song_album)
-        info.addStretch(1)
-        self.now_status = label('○  Checking for Apple Music', 'muted'); info.addWidget(self.now_status)
-        top_layout.addLayout(info, 1)
-        top_layout.addStretch(1)
-        description = QVBoxLayout(); description.setSpacing(8)
-        description.addWidget(label('A LITTLE CONTEXT', 'eyebrow'))
-        context = label('Spindle watches Apple Music and automatically delivers Twitch song requests. If Apple Music is unavailable, requests stay pending and are retried.', 'muted', True)
-        context.setMaximumWidth(215)
-        description.addWidget(context)
-        description.addStretch(1)
-        top_layout.addLayout(description)
-        page.addWidget(top)
+    def _about(self):
+        dialog = AboutDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
 
-        content = QHBoxLayout(); content.setSpacing(20)
-        left = QFrame(); left.setObjectName('card'); left.setMinimumWidth(490)
-        left_col = layout_column(left, 24, 13)
-        queue_title = QHBoxLayout(); queue_title.addWidget(label('Viewer requests', 'section')); queue_title.addStretch(1)
-        self.count = label('0 pending', 'muted'); queue_title.addWidget(self.count)
-        left_col.addLayout(queue_title)
-        self.disclaimer = label('Song requests are processed automatically in order. Spindle only marks them as added after verifying Apple Music Playing Next.', 'muted', True)
-        self.disclaimer.setStyleSheet('font-size: 12px; color: #b9a997;')
-        left_col.addWidget(self.disclaimer)
-        self.queue_scroll = QScrollArea(); self.queue_scroll.setWidgetResizable(True)
-        self.queue_body = QWidget(); self.queue_list = QVBoxLayout(self.queue_body)
-        self.queue_list.setContentsMargins(0, 2, 4, 0); self.queue_list.setSpacing(9)
-        self.queue_scroll.setWidget(self.queue_body)
-        left_col.addWidget(self.queue_scroll, 1)
-        content.addWidget(left, 5)
+    def _build_tray(self):
+        self.tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(brand.app_icon(), self)
+        self.tray.setToolTip('Spindle')
+        menu = QMenu()
+        menu.addAction('Show Spindle', self.show_dashboard)
+        menu.addAction('Listen', self.open_listen)
+        menu.addAction('Mini player', self.open_mini)
+        menu.addAction('Micro player', self.open_micro)
+        menu.addSeparator()
+        menu.addAction('Quit Spindle', self.close)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda reason: self.show_dashboard()
+                                    if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+        self._tray_menu = menu
+        self.tray.show()
 
-        # The side cards have more content than a short window can display.
-        # Scroll the whole sidebar instead of allowing Qt to clip card contents.
-        right_container = QWidget()
-        right_container.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        right = QVBoxLayout(right_container); right.setSpacing(16)
-        right.setContentsMargins(0, 0, 10, 0)
-        request_card = QFrame(); request_card.setObjectName('card'); request_card.setMinimumHeight(176)
-        request_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        right_col = layout_column(request_card, 22, 12)
-        right_col.addWidget(label('Find a song', 'section'))
-        right_col.addWidget(label('Try a request locally, or let viewers use !sr in chat.', 'muted', True))
-        input_row = QHBoxLayout(); input_row.setSpacing(8)
-        self.query = QLineEdit(); self.query.setPlaceholderText('AMEN Beyoncé')
-        self.query.returnPressed.connect(self.add_local)
-        input_row.addWidget(self.query, 1)
-        self.add_button = button('Add', 'primary'); self.add_button.clicked.connect(self.add_local)
-        input_row.addWidget(self.add_button)
-        right_col.addLayout(input_row)
-        self.local_feedback = label('Apple catalog search · US storefront', 'muted', True)
-        right_col.addWidget(self.local_feedback)
-        right.addWidget(request_card)
+    def _light_point(self):
+        if self.stack.currentWidget() is self.now_page and self.now_page.isVisible():
+            hero = self.now_page.hero
+            c = hero.cover_center_in(self.field)
+            return QPointF(c.x() + hero.cover.width() * 0.55, c.y())
+        return None
 
-        commands_card = QFrame(); commands_card.setObjectName('card'); commands_card.setMinimumHeight(226)
-        commands_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        cmds = layout_column(commands_card, 21, 11)
-        cmds.addWidget(label('Chat commands', 'section'))
-        for cmd, meaning in [('!song', 'What’s playing now'), ('!sr AMEN Beyoncé', 'Request a track'),
-                             ('!queue', 'Show pending songs'), ('!unrequest', 'Cancel your latest request')]:
-            line = QHBoxLayout(); a=label(cmd); a.setStyleSheet(f'font-weight: 600; color: {ACCENT};')
-            line.addWidget(a); line.addStretch(1); line.addWidget(label(meaning,'muted')); cmds.addLayout(line)
-        more = label('Moderators: !sr on/off · !remove 2', 'muted'); cmds.addWidget(more)
-        right.addWidget(commands_card)
+    def _rings_spec(self):
+        if self.stack.currentWidget() is self.now_page and self.now_page.isVisible():
+            hero = self.now_page.hero
+            return hero.cover_center_in(self.field), hero.cover_radius() * 1.22
+        return None
 
-        activity_card = QFrame(); activity_card.setObjectName('card'); activity_card.setMinimumHeight(220)
-        a_col = layout_column(activity_card, 21, 10)
-        activity_header = QHBoxLayout()
-        activity_header.addWidget(label('Activity', 'section'))
-        activity_header.addStretch(1)
-        self.diagnostics_button = button('Inspect Apple Music', 'ghost')
-        self.diagnostics_button.setToolTip(
-            'Save a read-only, privacy-redacted report of Apple Music controls. '
-            'Nothing is uploaded automatically.'
-        )
-        self.diagnostics_button.clicked.connect(self.save_diagnostics)
-        activity_header.addWidget(self.diagnostics_button)
-        a_col.addLayout(activity_header)
-        self.activity_label = label('Your recent activity will appear here.', 'muted', True)
-        self.activity_label.setAlignment(Qt.AlignmentFlag.AlignTop)
-        a_col.addWidget(self.activity_label, 1)
-        right.addWidget(activity_card)
-        right.addStretch(1)
-        right_scroll = QScrollArea()
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        right_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        right_scroll.setWidget(right_container)
-        right_scroll.setMinimumWidth(340)
-        content.addWidget(right_scroll, 4)
-        page.addLayout(content, 1)
+    def _cover_rect(self):
+        if self.stack.currentWidget() is self.now_page and self.now_page.isVisible():
+            cover = self.now_page.hero.cover
+            r = cover._cover_rect()
+            top_left = cover.mapTo(self.field, r.topLeft().toPoint())
+            return QRectF(top_left.x(), top_left.y(), r.width(), r.height())
+        return None
 
-        footer = QHBoxLayout()
-        self.footer = label('Your music stays in Apple Music. Verified requests appear in Up Next.', 'muted'); footer.addWidget(self.footer)
-        footer.addStretch(1)
-        footer.addWidget(label('SPINDLE  /  v0.6.0-ALPHA.1', 'eyebrow'))
-        page.addLayout(footer)
+    def _text_rects(self):
+        if self.atmosphere.mode('dashboard') != 'fluid':
+            return []        # the darker modes need no local scrim on the dashboard
+        rects = []
+        if self.stack.currentWidget() is self.now_page and self.now_page.isVisible():
+            block = self.now_page.hero.block
+            top_left = block.mapTo(self.field, block.rect().topLeft())
+            rects.append(QRectF(top_left.x(), top_left.y(), block.width(), block.height()))
+        return rects
+
+    def field_geometry_changed(self):
+        if not hasattr(self, '_geometry_timer'):
+            self._geometry_timer = QTimer(self, singleShot=True, interval=60)
+            self._geometry_timer.timeout.connect(self.field.geometry_changed)
+        self._geometry_timer.start()
+
+    def _restyle(self):
+        app = QApplication.instance()
+        css = stylesheet(self.atmosphere.tokens)
+        visible = any(w is not None and w.isVisible() for w in
+                      (self, self.listen_window, self.mini_window, self.micro_window))
+        if app is not None and css != getattr(self, '_css', None) and (visible or not getattr(self, '_css', None)):
+            self._css = css           # about 0.1 s of work: never repeated for an unchanged look
+            app.setStyleSheet(css)
+        from .gui.widgets import Switch
+        from .gui.atmosphere import qcolor
+        Switch.accent = qcolor(self.atmosphere.tokens.accent)
+        for page in (self.now_page,):
+            page.hero.attribution.render()
+        self.studio_page.set_song(self.track, self.attribution_now)
+        if self.isVisible():
+            dark_title_bar(self, self.atmosphere.tokens.base)
+        self.update()
+
+    def _tokens_moved(self):
+        # Accent-tinted painted items follow the transition; stylesheets update once it settles.
+        self.rail.update()
+        self.now_page.hero.progress.update()
+
+    def _palette_changed(self, palette):
+        self.atmosphere.set_album(self.session.still(), palette)
+
+    def _page_selected(self, key):
+        page = self.pages[key]
+        if self.stack.currentWidget() is page:
+            return
+        self._finish_page_transition()
+        self._refresh_page(key)
+        self.stack.setCurrentWidget(page)
+        if not MOTION.reduced:
+            effect = QGraphicsOpacityEffect(page)
+            page.setGraphicsEffect(effect)
+            pos = page.pos()
+
+            def step(v):
+                effect.setOpacity(v)
+                page.move(pos.x(), int(pos.y() + 8 * (1 - v)))
+
+            def done():
+                self._page_transition = None
+                page.setGraphicsEffect(None)
+                page.move(pos)
+            animation = MOTION.run(page, anim.FAST, step, on_done=done)
+            self._page_transition = (animation, done) if animation is not None else None
+        self.field.geometry_changed()
+
+    _page_transition = None
+
+    def _finish_page_transition(self):
+        """A new switch arrives while the last one is still fading: end that one cleanly first."""
+        if self._page_transition is not None:
+            animation, done = self._page_transition
+            self._page_transition = None
+            animation.stop()
+            done()
+
+    def show_page(self, key):
+        self.show_dashboard() if not self.isVisible() else None
+        self.rail.select(key)
+
+    def show_studio_tab(self, tab):
+        self.show_page('studio')
+        self.studio_page.show_tab(tab)
+
+    def _refresh_page(self, key):
+        if key == 'studio':
+            self.studio_page.refresh()
+        elif key == 'activity':
+            self.activity_page.refresh()
+        elif key == 'stats':
+            self.stats_page.refresh()
+        elif key == 'settings':
+            self.settings_page.refresh()
+
+    # ================================================================== context for pages
+
+    def request_views(self):
+        return self._views
+
+    def past_views(self):
+        return self._past
+
+    def chat_entries(self):
+        return self.chat_log
+
+    def activity_entries(self):
+        return self.entries
+
+    def delivery_steps(self):
+        return self.delivery_log
+
+    def background_line(self) -> bool:
+        return bool(self.settings.effective_background_alpha and not self.auto_queue.alpha_tripped)
+
+    def delivery_mode_text(self) -> str:
+        if not self.settings.native_queue_enabled:
+            return 'automatic requests off'
+        if self.background_line():
+            return 'background, Play Next one at a time'
+        if self.settings.protect_foreground:
+            return 'game-safe: waits for Apple Music to be in front'
+        return 'automatic'
+
+    def rules_summary(self):
+        s = self.settings
+        return [('Requests in chat', 'Open' if s.requests_enabled else 'Closed'),
+                ('Per viewer', f'{s.max_per_viewer} waiting'),
+                ('Cooldown', f'{s.cooldown_seconds} seconds'),
+                ('Longest song', f'{s.max_duration_minutes} minutes'),
+                ('Max pending', str(s.max_queue))]
+
+    def chat_message_for(self, v):
+        if not v.viewer:
+            return ''
+        for e in self.chat_log:
+            if e['who'].lower() == v.viewer.lower() and e['message'].lower().startswith('!sr'):
+                return e['message']
+        return ''
+
+    def stats_for(self, window):
+        since = dict(views.windows(self.session_start)).get(window)
+        return self.history.stats(window, since)
+
+    def recap_text(self):
+        stats = self.history.stats('This session', self.session_start)
+        if not stats.received:
+            return 'No requests since Spindle opened.'
+        return (f'{stats.received} request{"s" if stats.received != 1 else ""} from {stats.requesters} '
+                f'viewer{"s" if stats.requesters != 1 else ""}; {stats.confirmed} confirmed in Apple Music, '
+                f'{stats.played} played, {stats.removed} removed.')
+
+    def twitch_summary(self):
+        if self.twitch_state == 'connected':
+            return 'Connected to Twitch chat.', True
+        if self.twitch_state in ('connecting', 'reconnecting'):
+            return 'Connecting to Twitch…', True
+        if not self.settings.twitch_client_id:
+            return 'Add your Client ID above, save, then connect.', False
+        return 'Not connected.', False
+
+    def current_track(self):
+        return self.track
+
+    def current_attribution(self):
+        return self.attribution_now
+
+    def next_view(self):
+        """The request that will actually play next: never one that needs a look or is waiting with delivery off."""
+        return next((v for v in self._views if v.key not in ('look', 'off')), None)
+
+    def light_states(self):
+        twitch = {'connected': ('ok', 'Twitch chat connected'), 'connecting': ('wait', 'Connecting to Twitch'),
+                  'reconnecting': ('wait', 'Reconnecting to Twitch')}.get(self.twitch_state, ('bad', 'Twitch offline'))
+        return [twitch, self._delivery_signal()]
+
+    def status_items(self):
+        """(key, state, count, label) for the compact players' status strip, from real state only."""
+        twitch, delivery = self.light_states()
+        waiting = sum(v.key in ('line', 'placing', 'checking', 'off') for v in self._views)
+        looks = sum(v.key == 'look' for v in self._views)
+        items = [('twitch', twitch[0], 0, twitch[1]), ('delivery', delivery[0], 0, delivery[1])]
+        if waiting:
+            items.append(('waiting', 'muted', waiting, f'{waiting} request{"s" if waiting != 1 else ""} waiting'))
+        if looks:
+            items.append(('attention', 'bad', looks, f'{looks} request{"s" if looks != 1 else ""} '
+                                                       f'{"needs" if looks == 1 else "need"} a look'))
+        return items
+
+    def byline_html(self, track, width):
+        tk = self.tokens()
+        accent = 'rgb({},{},{})'.format(*tk.accent[:3])
+        muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
+        artist = (track.artist or '').replace('&', '&amp;').replace('<', '&lt;')
+        att = self.attribution_now
+        who = att.who if att.kind == 'viewer' else ('you' if att.kind == 'you' else '')
+        extra = f' for <span style="color:{accent}; font-weight:600">{who}</span>' if who else ''
+        return f'<span style="color:{muted}">{artist}</span>{extra}'
+
+    def thumb_pixmap(self, v, side):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainter, QPixmap
+        from .gui.covers import placeholder, rounded
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(int(side * dpr), int(side * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        r = QRectF(0, 0, side, side)
+        image = self.thumbs.image(v.track_id)
+        if image is not None:
+            p.setClipPath(rounded(r, 6))
+            p.drawImage(r, image)
+        else:
+            placeholder(p, r, self.tokens(), v.title, 6)
+        p.end()
+        return pm
+
+    def set_pref(self, name, value):
+        setattr(self.prefs, name, value)
+        self.save_prefs()
+        if name == 'atmosphere':
+            self.atmosphere.set_modes(dashboard=value)
+        if name == 'listen_atmosphere':
+            self.atmosphere.set_modes(listen=value)
+        if name == 'listen_layout' and self.listen_window is not None:
+            self.listen_window.relayout()
+        if name == 'reduce_motion':
+            MOTION.set_preference(value)
+            self.atmosphere.modesChanged.emit()     # moving fields stop or resume at once
+        if name in ('animated_artwork', 'motion_quality', 'motion_when_paused', 'reduce_motion'):
+            self.session.apply_prefs(self.prefs)
+        if name == 'compact_animation':
+            for w in (self.mini_window, self.micro_window):
+                if w is not None:
+                    w.cover.release()
+                    w.close()
+                    w.deleteLater()
+            self.mini_window = self.micro_window = None
+
+    def save_prefs(self):
+        try:
+            self.prefs.save(self.prefs_dir)
+        except OSError:
+            pass
+
+    def motion_cache_usage(self):
+        root = data_dir() / 'MotionCache' / 'videos'
+        total, albums = 0, 0
+        try:
+            for entry in root.iterdir():
+                if entry.is_dir() and (entry / '.complete').exists():
+                    albums += 1
+                    total += sum(f.stat().st_size for f in entry.iterdir() if f.is_file())
+        except OSError:
+            pass
+        return total, albums
+
+    def clear_motion_cache(self):
+        from .motion.hls import MotionCache
+        import shutil
+        MotionCache(data_dir() / 'MotionCache', 0).clear()
+        shutil.rmtree(data_dir() / 'MotionCache' / 'albums', ignore_errors=True)
+        if self.session._resolver is not None:
+            self.session._resolver.forget()
+        self.log('Animated cover cache cleared.')
+
+    # ================================================================== notice
+
+    def _show_notice(self):
+        self.now_page.notice.setVisible(True)
+
+    def _notice_answered(self, allow: bool):
+        self.prefs.artwork_notice_seen = True
+        self.prefs.animated_artwork = bool(allow)
+        self.save_prefs()
+        self.now_page.notice.setVisible(False)
+        self.thumbs.enabled = True
+        self.settings_page.animated.setChecked(self.prefs.animated_artwork)
+        self.session.apply_prefs(self.prefs)
+        self.refresh_queue()
+
+    # ================================================================== original handlers
 
     def start_monitor(self):
         threading.Thread(target=lambda: asyncio.run(self.monitor.run()), daemon=True, name='AppleMedia').start()
@@ -459,111 +547,129 @@ class SpindleWindow(QMainWindow):
         self.auto_queue.wake()
 
     def update_track(self, track):
-        if track:
-            self.song_title.setText(track.title)
-            self.song_artist.setText(track.artist or 'Unknown artist')
-            self.song_album.setText(track.album or 'Apple Music')
-            self.now_status.setText('●  Playing' if track.playing else 'Ⅱ  Paused')
-            self.record.spinning = bool(track.playing)
-        else:
-            self.song_title.setText('Nothing playing')
-            self.song_artist.setText('Open Apple Music to get started')
-            self.song_album.setText('No Apple Music media session detected')
-            self.now_status.setText('○  Waiting for playback')
-            self.record.spinning = False
+        previous = self.track
+        old_views = list(self._views)
+        self.track = track
+        active = self.store.active()
+        self.attribution_now = views.attribution(track, active, self.history.recent(limit=20))
+        changed = (track is None) != (previous is None) or (
+            track is not None and previous is not None
+            and (track.title, track.artist, track.album) != (previous.title, previous.artist, previous.album))
+        if changed and track is not None and old_views:
+            match = next((v for v in old_views if played_track_match(v.title, v.artist, track)), None)
+            if match is not None:
+                image = self.thumbs.image(match.track_id)
+                if image is not None:
+                    key = (track.title, track.artist, track.album)
+                    self.session.set_track(track)
+                    self.now_page.hero.cover.prime(key, image)
+                    self.now_page.fly_from_thread(match, image)
+        self.session.set_track(track)
+        self.now_page.set_song(track, self.attribution_now)
+        self.studio_page.set_song(track, self.attribution_now)
+        if changed and track is not None:
+            self.field.pulse_rings()
+        if track is None:
+            self.now_page.hero.progress.clear()
+            self.studio_page.progress.clear()
+        self._update_signals()
+        self._refresh_compact()
+
+    def update_details(self, details):
+        self.details = details
+        self.session.set_details(details)
+        if details and self.track is not None and details.get('key') == (self.track.title, self.track.artist,
+                                                                          self.track.album):
+            for progress in (self.now_page.hero.progress, self.studio_page.progress):
+                progress.set_timeline(details.get('position_ms'), details.get('duration_ms'), details.get('updated'),
+                                      details.get('playing'))
+            for window in (self.listen_window, self.mini_window, self.micro_window):
+                if window is not None and window.isVisible():
+                    window.progress.set_timeline(details.get('position_ms'), details.get('duration_ms'),
+                                                 details.get('updated'), details.get('playing'))
+                    if hasattr(window, '_tick_times'):
+                        window._tick_times()
+        caption = 'Animated cover' if self.session.frame() is not None else ''
+        self.now_page.hero.progress.set_caption(caption)
 
     def on_status(self, message: str):
         self.log(message)
         lower = message.lower()
+        request_id = self.reasons.observe(message)
         if 'connected to twitch chat' in lower:
-            self.twitch_status.setText('TWITCH CONNECTED')
-            self.twitch_status.setStyleSheet('background: #24372f; color: #add4bc; border: 1px solid #395549; border-radius: 10px; padding: 7px 10px; font-size: 11px;')
-            self.connect_button.setText('Connected'); self.connect_button.setEnabled(False)
-        elif 'twitch disconnected' in lower or 'connection failed' in lower:
-            self.twitch_status.setText('TWITCH OFFLINE')
-            self.twitch_status.setStyleSheet('background: #2b2925; color: #d8b9a2; border: 1px solid #514138; border-radius: 10px; padding: 7px 10px; font-size: 11px;')
-            self.connect_button.setEnabled(True); self.connect_button.setText('Reconnect Twitch')
+            self.twitch_state = 'connected'
+            self.twitch_connected_at = time.monotonic()
+            self.connect_button.setText('Connected')
+            self.connect_button.setEnabled(False)
+        elif 'connecting to twitch' in lower or 'authorize twitch in your browser' in lower:
+            self.twitch_state = 'connecting'
+        elif 'twitch disconnected' in lower:
+            self.twitch_state = 'reconnecting' if (self.twitch and self.twitch.running) else 'offline'
+            self.twitch_connected_at = None
+            self.connect_button.setEnabled(True)
+            self.connect_button.setText('Reconnect Twitch')
+        elif 'connection failed' in lower:
+            self.twitch_state = 'offline'
+            self.twitch_connected_at = None
+            self.connect_button.setEnabled(True)
+            self.connect_button.setText('Reconnect Twitch')
+        if request_id is not None or any(w in lower for w in DELIVERY_WORDS):
+            if 'twitch' not in lower:
+                self.delivery_log.insert(0, (datetime.now().strftime('%H:%M:%S'), message, classify(message)))
+                del self.delivery_log[40:]
+        if request_id is not None:
+            self.refresh_queue()
+        self._update_signals()
+        self._update_numbers()
 
     def log(self, message: str):
         entry = datetime.now().strftime('%H:%M') + '   ' + message
         self.activity.insert(0, entry)
         self.activity = self.activity[:7]
-        self.activity_label.setText('\n\n'.join(self.activity))
+        when = datetime.now().strftime('%H:%M')
+        if message.startswith('Received from @') and ': ' in message:
+            who, said = message[len('Received from @'):].split(': ', 1)
+            self.chat_log.insert(0, {'when': when, 'who': who, 'message': said, 'reply': ''})
+            del self.chat_log[200:]
+        elif message.startswith('Replied to @') and ': ' in message:
+            who, reply = message[len('Replied to @'):].split(': ', 1)
+            for e in self.chat_log:
+                if e['who'] == who and not e['reply']:
+                    e['reply'] = reply
+                    break
+            if self.stack.currentWidget() is self.studio_page:
+                self.studio_page.refresh()
+            return    # the reply is shown under its chat line, not as separate activity
+        self.entries.insert(0, (when, message, classify(message)))
+        del self.entries[300:]
+        self.now_page.set_activity(self.entries)
+        if self.stack.currentWidget() is self.activity_page:
+            self.activity_page.refresh()
+        if self.stack.currentWidget() is self.studio_page:
+            self.studio_page.refresh()
 
     def refresh_queue(self):
-        while self.queue_list.count():
-            item = self.queue_list.takeAt(0)
-            if item.widget(): item.widget().deleteLater()
         pending = self.store.active()
-        verified = sum(p.status == 'queued' for p in pending)
-        self.count.setText(
-            f'{len(pending)} requests · {verified} in Apple Music'
-            + (' · auto queue on' if self.settings.native_queue_enabled else ' · auto queue off')
-        )
-        if not pending:
-            empty = QWidget(); col=QVBoxLayout(empty); col.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            disc = label('◎'); disc.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            disc.setStyleSheet('font-size: 50px; color: #8d7566;')
-            col.addWidget(disc)
-            title=label('The queue is yours'); title.setStyleSheet('font-size: 17px; font-weight: 600;')
-            title.setAlignment(Qt.AlignmentFlag.AlignCenter); col.addWidget(title)
-            sub=label('Requests from Twitch chat will land here.'); sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            sub.setStyleSheet(f'color: {MUTED};'); col.addWidget(sub)
-            self.queue_list.addWidget(empty, 1)
-        else:
-            alpha_line = (self.settings.effective_background_alpha
-                          and not self.auto_queue.alpha_tripped)
-            one_waiting = any(r.status == 'queued' for r in pending)
-            for index, request in enumerate(pending, 1):
-                card = QFrame(); card.setObjectName('rowCard')
-                row = QHBoxLayout(card); row.setContentsMargins(12, 10, 10, 10); row.setSpacing(11)
-                num = label(f'{index:02d}')
-                num.setStyleSheet(f'font-size: 14px; font-weight: 700; color: {ACCENT}; min-width: 25px;')
-                row.addWidget(num)
-                details=QVBoxLayout(); details.setSpacing(3)
-                details.addWidget(label(request.title, 'itemTitle'))
-                details.addWidget(label(f'{request.artist}  ·  @{request.viewer_name}  ·  ' +
-                                        ('Plays next in Apple Music' if request.status == 'queued' and alpha_line
-                                         else 'Added to Up Next' if request.status == 'queued' else
-                                         'Please check Playing Next, then press ✓ or ×'
-                                         if request.delivery_phase == 'quarantined' else
-                                         'Verifying Apple Music — no duplicate will be added'
-                                         if request.status == 'verifying' else
-                                         ('In line: goes in when the request ahead starts playing'
-                                          if alpha_line and one_waiting
-                                          else 'Waiting for background delivery'
-                                          if alpha_line
-                                          else 'Waiting for Apple Music focus'
-                                          if self.settings.protect_foreground
-                                          else 'Waiting for automatic delivery')
-                                         if self.settings.native_queue_enabled
-                                         else 'Auto queue disabled'), 'muted'))
-                row.addLayout(details,1)
-                if request.status in ('pending', 'verifying'):
-                    # The optional button only wakes the serialized worker;
-                    # it never launches a second native Add to Queue operation.
-                    sync = button(
-                        'Check queue' if request.status == 'verifying' else 'Retry',
-                        'ghost',
-                    )
-                    sync.setToolTip(
-                        'Read-only verification; does not add this song again.'
-                        if request.status == 'verifying' else
-                        'Wake automatic delivery without starting a parallel request.'
-                    )
-                    sync.clicked.connect(lambda _, rid=request.id: self.send_to_apple_music(rid))
-                    row.addWidget(sync)
-                play = button('Open', 'ghost'); play.setToolTip('Open song link. Does not alter Apple Music Up Next.')
-                play.clicked.connect(lambda _, url=request.url: self.open_url(url))
-                row.addWidget(play)
-                done = button('✓', 'ghost'); done.setToolTip('Mark this request played manually')
-                done.clicked.connect(lambda _, rid=request.id: self.resolve(rid,'played'))
-                row.addWidget(done)
-                remove = button('×', 'ghost'); remove.setToolTip('Only removes the Spindle record, not a song already added to Apple Music')
-                remove.clicked.connect(lambda _, rid=request.id: self.resolve(rid,'removed'))
-                row.addWidget(remove)
-                self.queue_list.addWidget(card)
-            self.queue_list.addStretch(1)
+        self.reasons.forget_missing({r.id for r in pending})
+        alpha_line = bool(self.settings.effective_background_alpha and not self.auto_queue.alpha_tripped)
+        self._views = views.view_requests(pending, native_enabled=self.settings.native_queue_enabled,
+                                          background_line=alpha_line, protect_foreground=self.settings.protect_foreground,
+                                          reasons=self.reasons.reasons)
+        self._past = [views.past_view(r) for r in self.history.recent(limit=50)]
+        earlier = [v for v in self._past if v.key == 'played'][:3]
+        self.now_page.set_requests(self._views, earlier)
+        if self.stack.currentWidget() is self.studio_page:
+            self.studio_page.refresh()
+        if self.stack.currentWidget() is self.settings_page:
+            self.settings_page.sync_from_settings()   # e.g. a moderator's !sr on/off
+        if self.track is not None:
+            self.attribution_now = views.attribution(self.track, pending, self.history.recent(limit=20))
+            self.now_page.hero.attribution.set(self.attribution_now.kind, self.attribution_now.who,
+                                               self.attribution_now.detail)
+        self.thumbs.request([v.track_id for v in self._views[:30]] + [v.track_id for v in self._past[:5]])
+        self._update_signals()
+        self._update_numbers()
+        self._refresh_compact()
 
     def resolve(self, request_id, action):
         if self.store.change(request_id, action):
@@ -572,7 +678,8 @@ class SpindleWindow(QMainWindow):
 
     def save_diagnostics(self):
         """Collect controls in a background COM worker; leave Apple Music alone."""
-        self.diagnostics_button.setEnabled(False)
+        for b in self.inspect_buttons:
+            b.setEnabled(False)
         self.log('Inspecting Apple Music controls without changing playback…')
 
         def work():
@@ -595,7 +702,8 @@ class SpindleWindow(QMainWindow):
         threading.Thread(target=work, daemon=True, name='InspectAppleMusic').start()
 
     def diagnostics_done(self, result: str):
-        self.diagnostics_button.setEnabled(True)
+        for b in self.inspect_buttons:
+            b.setEnabled(True)
         if result.startswith('ERROR:'):
             self.log(result)
             return
@@ -603,6 +711,11 @@ class SpindleWindow(QMainWindow):
         self.log('Apple Music inspection saved to ' + str(path))
         self.log('You can upload that JSON to diagnose native queue controls. No upload was performed.')
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+    def open_diagnostics_folder(self):
+        folder = data_dir() / 'diagnostics'
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def send_to_apple_music(self, request_id: int):
         """Request a single serialized worker retry/check, never a parallel Add.
@@ -634,11 +747,31 @@ class SpindleWindow(QMainWindow):
         if url.startswith('https://music.apple.com/') or url.startswith('https://itunes.apple.com/'):
             QDesktopServices.openUrl(QUrl(url))
 
+    def _request_action(self, request_id: int, name: str):
+        """Every request action maps onto the original handlers."""
+        if name == 'open':
+            v = next((x for x in self._views + self._past if x.id == request_id), None)
+            if v is not None:
+                self.open_url(v.url)
+        elif name in ('wake', 'check'):
+            self.send_to_apple_music(request_id)
+        elif name == 'played':
+            self.resolve(request_id, 'played')
+        elif name == 'remove':
+            self.resolve(request_id, 'removed')
+
+    def _command_entered(self):
+        if self.query.run_or_none():
+            return
+        self.add_local()
+
     def add_local(self):
         text = self.query.text().strip()
         if not text: return
         self.add_button.setEnabled(False)
+        self.local_feedback.setVisible(True)
         self.local_feedback.setText('Searching Apple’s catalog…')
+
         def work():
             try:
                 result = self.engine.handle(
@@ -652,26 +785,35 @@ class SpindleWindow(QMainWindow):
 
     def local_done(self, response):
         self.add_button.setEnabled(True)
+        self.local_feedback.setVisible(True)
         self.local_feedback.setText(response)
         self.log(response)
         if 'pending' in response.lower(): self.query.clear()
+        QTimer.singleShot(9000, lambda: self.local_feedback.setVisible(False))
 
     def open_settings(self):
         dialog = SettingsDialog(self.settings, self)
-        if dialog.exec():
-            self.native_queue.allow_focus_handoff = self.settings.effective_focus_handoff
-            self.native_queue.protect_foreground = self.settings.protect_foreground
-            self.native_queue.background_alpha = self.settings.effective_background_alpha
-            if self.settings.effective_background_alpha:
-                self.auto_queue.reset_alpha()
-            self.auto_queue.wake()
-            self.log(
-                'Automatic Apple Music requests '
-                + ('enabled.' if self.settings.native_queue_enabled else 'disabled.')
-                + (' Background delivery (private alpha) is on.'
-                   if self.settings.effective_background_alpha else '')
-            )
-            self.refresh_queue()
+        accepted = dialog.exec()
+        dialog.deleteLater()
+        if accepted:
+            self.apply_core_settings()
+
+    def apply_core_settings(self):
+        """What open_settings did after the dialog was accepted (shared with the Settings page)."""
+        self.native_queue.allow_focus_handoff = self.settings.effective_focus_handoff
+        self.native_queue.protect_foreground = self.settings.protect_foreground
+        self.native_queue.background_alpha = self.settings.effective_background_alpha
+        if self.settings.effective_background_alpha:
+            self.auto_queue.reset_alpha()
+        self.auto_queue.wake()
+        self.log(
+            'Automatic Apple Music requests '
+            + ('enabled.' if self.settings.native_queue_enabled else 'disabled.')
+            + (' Background delivery (private alpha) is on.'
+               if self.settings.effective_background_alpha else '')
+        )
+        self.settings_page.reload()
+        self.refresh_queue()
 
     def background_paused(self, reason: str):
         """Apple Music was observed taking focus or un-minimizing: switch the alpha off and say why."""
@@ -683,36 +825,212 @@ class SpindleWindow(QMainWindow):
             'Requests are saved and continue in game-safe mode. To turn it back on, tick it again '
             'in Settings; Spindle does not need to restart.'
         )
+        self.settings_page.reload()
         self.refresh_queue()
 
     def connect_twitch(self):
         if self.twitch and self.twitch.running:
             return
+        if self.twitch is not None and self.twitch_state in ('connecting', 'connected', 'reconnecting'):
+            return   # a client is already starting or running: never two chat sessions
         if not self.settings.twitch_client_id:
             self.open_settings()
             if not self.settings.twitch_client_id:
                 return
         self.connect_button.setText('Connecting…'); self.connect_button.setEnabled(False)
-        self.twitch = TwitchClient(self.settings.twitch_client_id, self.engine, self.bus.status.emit,
-                                   self.bus.chat.emit, self.bus.device_code.emit)
-        threading.Thread(target=lambda: asyncio.run(self.twitch.run()), daemon=True, name='Twitch').start()
+        self.twitch_state = 'connecting'
+        self._update_signals()
+        client = TwitchClient(self.settings.twitch_client_id, self.engine, self.bus.status.emit,
+                              self.bus.chat.emit, self.bus.device_code.emit)
+        self.twitch = client
+        threading.Thread(target=lambda: asyncio.run(client.run()), daemon=True, name='Twitch').start()
 
     def show_code(self, code, url):
-        QMessageBox.information(self,'Authorize Twitch',
-            f'To connect Spindle to Twitch:\n\n1. Open {url}\n2. Enter this code: {code}\n3. Approve access\n\nThe browser has been opened for you.')
+        dialog = DeviceCodeDialog(code, url, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
 
     def closeEvent(self, event):
+        self.settings_page.flush()      # a settings edit still waiting to save is kept
         self.monitor.stop()
         self.auto_queue.stop()
         if self.twitch: self.twitch.stop()
+        for window in (self.listen_window, self.mini_window, self.micro_window):
+            if window is not None:
+                window.close()
+        self.session.shutdown()
+        self.thumbs.stop()
+        if self.tray is not None:
+            self.tray.hide()
         # Threads are daemonic. Avoid closing SQLite while a chat command may still be active.
         super().closeEvent(event)
+        QApplication.instance().quit() if QApplication.instance() else None
+
+    # ================================================================== signals and numbers
+
+    def _delivery_signal(self):
+        if not self.settings.native_queue_enabled:
+            return 'wait', 'Automatic requests off'
+        if self.background_line():
+            return 'ok', 'Background delivery on'
+        if self.settings.protect_foreground:
+            return 'ok', 'Game-safe delivery'
+        return 'ok', 'Automatic delivery on'
+
+    def _update_signals(self):
+        twitch = {'connected': ('ok', 'Twitch chat connected', False, False),
+                  'connecting': ('wait', 'Connecting to Twitch', False, True),
+                  'reconnecting': ('wait', 'Reconnecting to Twitch', False, True)}.get(
+            self.twitch_state, ('bad', 'Connect Twitch', True, False))
+        apple = ('ok', 'Apple Music ready') if self.track is not None else ('wait', 'Apple Music not playing')
+        delivery = self._delivery_signal()
+        looks = sum(v.key == 'look' for v in self._views)
+        for line in (self.now_page.signals, self.studio_page.signals):
+            line.set('twitch', twitch[0], twitch[1], twitch[2], twitch[3])
+            line.set('apple', *apple)
+            line.set('delivery', *delivery)
+            line.set('attention', 'bad', f'{looks} {"needs" if looks == 1 else "need"} a look' if looks else '', link=True)
+            line.set('requests', 'ok' if self.settings.requests_enabled else 'wait',
+                     'Requests open' if self.settings.requests_enabled else 'Requests closed')
+        if self.listen_window is not None:
+            self.listen_window.signals.set('twitch', twitch[0], twitch[1], False, twitch[3])
+            self.listen_window.signals.set('delivery', *delivery)
+        if self.tray is not None:
+            self.tray.setToolTip('Spindle · ' + twitch[1] + ' · ' + delivery[1])
+
+    def _update_numbers(self):
+        stats = self.history.stats('This session', self.session_start)
+        minutes = None
+        if self.twitch_connected_at is not None:
+            minutes = int((time.monotonic() - self.twitch_connected_at) // 60)
+        self.now_page.set_numbers(stats.confirmed, stats.requesters, minutes)
+
+    # ================================================================== windows
+
+    def show_dashboard(self):
+        for window in (self.mini_window, self.micro_window):
+            if window is not None and window.isVisible():
+                window.hide()
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def open_listen(self):
+        if self.listen_window is None:
+            self.listen_window = ListenWindow(self)
+            self.listen_window.closed.connect(lambda: QTimer.singleShot(0, self._update_occlusion))
+            self.listen_window.geometryChanged.connect(self._update_occlusion)
+            self.listen_window.signals.set('twitch', *self.light_states()[0])
+            self.listen_window.signals.set('delivery', *self._delivery_signal())
+        screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        if not self.listen_window.isVisible():
+            self.listen_window.setGeometry(screen)
+        self.listen_window.show()
+        QTimer.singleShot(0, self._update_occlusion)
+        self.listen_window.raise_()
+        self.listen_window.activateWindow()
+        if self.details:
+            self.update_details(self.details)
+
+    def _compact(self, which):
+        if which == 'mini':
+            if self.mini_window is None:
+                self.mini_window = MiniWindow(self)
+                self.mini_window.expand.connect(self.show_dashboard)
+                self.mini_window.smaller.connect(self.open_micro)
+            return self.mini_window
+        if self.micro_window is None:
+            self.micro_window = MicroWindow(self)
+            self.micro_window.expand.connect(self.show_dashboard)
+        return self.micro_window
+
+    def open_mini(self):
+        if self.micro_window is not None:
+            self.micro_window.hide()
+        self._compact('mini').open()
+        self.hide()
+        if self.details:
+            self.update_details(self.details)
+
+    def open_micro(self):
+        if self.mini_window is not None:
+            self.mini_window.hide()
+        self._compact('micro').open()
+        self.hide()
+        if self.details:
+            self.update_details(self.details)
+
+    def _refresh_compact(self):
+        for window in (self.mini_window, self.micro_window, self.listen_window):
+            if window is not None and window.isVisible():
+                window.refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        dark_title_bar(self, self.atmosphere.tokens.base)
+        if stylesheet(self.atmosphere.tokens) != getattr(self, '_css', None):
+            self._restyle()           # the album changed while every window was hidden
+
+    def _update_occlusion(self):
+        """A full-screen Listen window over the dashboard: the hidden cover stops drawing and decoding for it."""
+        lw = self.listen_window
+        covered = bool(lw is not None and lw.isVisible() and not self.isMinimized()
+                       and lw.frameGeometry().contains(self.frameGeometry()))
+        cover = self.now_page.hero.cover
+        if cover.suppressed != covered:
+            cover.suppressed = covered
+            self.session.views_changed()
+            self.field.set_occluded(covered)
+
+
+INSTANCE_NAME = 'Vatari.Spindle.instance'
+
+
+def _already_running(app) -> bool:
+    """True if another Spindle is running for this user (it is asked to come forward).
+
+    Two copies would run two chat sessions and two delivery workers on one
+    request database, answering every command twice (audit, Nov 24, 2026).
+    """
+    from PySide6.QtCore import QLockFile
+    from PySide6.QtNetwork import QLocalSocket
+    lock = QLockFile(str(data_dir() / 'spindle.lock'))
+    lock.setStaleLockTime(0)
+    if lock.tryLock(0):
+        app._spindle_lock = lock      # held for the life of the process
+        return False
+    socket = QLocalSocket()
+    socket.connectToServer(INSTANCE_NAME)
+    if socket.waitForConnected(500):
+        socket.write(b'show')
+        socket.waitForBytesWritten(500)
+        socket.disconnectFromServer()
+    return True
+
+
+def _listen_for_second_launch(window):
+    from PySide6.QtNetwork import QLocalServer
+    QLocalServer.removeServer(INSTANCE_NAME)
+    server = QLocalServer(window)
+    server.newConnection.connect(lambda: (server.nextPendingConnection(), window.show_dashboard()))
+    server.listen(INSTANCE_NAME)
+    window._instance_server = server
 
 
 def launch() -> int:
+    set_app_user_model_id()
     app = QApplication(sys.argv)
+    if _already_running(app):
+        return 0
     app.setStyle('Fusion')
-    app.setStyleSheet(CSS)
+    app.setQuitOnLastWindowClosed(False)
+    fonts.load_fonts()
+    app.setFont(fonts.font('body'))
+    app.setWindowIcon(brand.app_icon())
     window = SpindleWindow()
+    _listen_for_second_launch(window)
     window.show()
     return app.exec()

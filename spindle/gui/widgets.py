@@ -1,0 +1,555 @@
+"""Shared controls for every Spindle window, tinted by the album atmosphere."""
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel,
+                               QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+
+from . import anim, fonts, icons, theme
+from .anim import MOTION
+from .atmosphere import qcolor
+
+TEXT = theme.TEXT
+
+
+def tone_color(tk, tone: str) -> QColor:
+    return {
+        'text': qcolor(TEXT), 'muted': qcolor(tk.muted), 'faint': qcolor(tk.faint), 'accent': qcolor(tk.accent),
+        'ok': qcolor(tk.ok), 'wait': qcolor(tk.wait), 'bad': qcolor(tk.bad), 'hair': qcolor(tk.hair),
+    }.get(tone, qcolor(TEXT))
+
+
+def stylesheet(tk) -> str:
+    """Application stylesheet for one album's tokens. Fonts are set in code, never here."""
+    text = theme.css(TEXT)
+    muted = theme.css(tk.muted)
+    faint = theme.css(tk.faint)
+    accent = theme.css(tk.accent)
+    accent_soft = theme.css(tk.accent, 0.16)
+    accent_line = theme.css(tk.accent, 0.55)
+    hair = theme.css(TEXT, 0.10)
+    hair_strong = theme.css(TEXT, 0.18)
+    panel = theme.css(TEXT, 0.035)
+    panel_hover = theme.css(TEXT, 0.07)
+    base = theme.css(tk.base)
+    menu = theme.css(theme.over(TEXT + (0.06,), tk.base))
+    return f'''
+QWidget {{ color: {text}; }}
+QLabel {{ background: transparent; }}
+QLabel[tone="muted"] {{ color: {muted}; }}
+QLabel[tone="faint"] {{ color: {faint}; }}
+QLabel[tone="accent"] {{ color: {accent}; }}
+QLabel[tone="ok"] {{ color: {theme.css(tk.ok)}; }}
+QLabel[tone="wait"] {{ color: {theme.css(tk.wait)}; }}
+QLabel[tone="bad"] {{ color: {theme.css(tk.bad)}; }}
+QToolTip {{ background: {menu}; color: {text}; border: 1px solid {hair_strong}; padding: 6px 8px; border-radius: 6px; }}
+QPushButton {{ background: {panel}; border: 1px solid {hair_strong}; border-radius: 8px; padding: 7px 13px; color: {text}; }}
+QPushButton:hover {{ background: {panel_hover}; border-color: {theme.css(TEXT, 0.28)}; }}
+QPushButton:pressed {{ background: {theme.css(TEXT, 0.10)}; }}
+QPushButton:focus {{ border: 1px solid {accent}; }}
+QPushButton:disabled {{ color: {faint}; border-color: {hair}; background: transparent; }}
+QPushButton[kind="primary"] {{ background: {accent}; color: {base}; border: 1px solid {accent}; font-weight: 600; }}
+QPushButton[kind="primary"]:hover {{ background: {theme.css(tk.accent_hi)}; border-color: {theme.css(tk.accent_hi)}; }}
+QPushButton[kind="primary"]:focus {{ border: 1px solid {text}; }}
+QPushButton[kind="quiet"] {{ background: transparent; border: 1px solid transparent; }}
+QPushButton[kind="quiet"]:hover {{ background: {panel_hover}; border-color: {hair}; }}
+QPushButton[kind="quiet"]:focus {{ border: 1px solid {accent_line}; }}
+QPushButton[segment="true"] {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 6px 11px; color: {muted}; }}
+QPushButton[segment="true"]:hover {{ color: {text}; background: {panel}; }}
+QPushButton[segment="true"]:checked {{ background: {accent_soft}; border: 1px solid {accent_line}; color: {text}; }}
+QPushButton[segment="true"]:focus {{ border: 1px solid {accent}; }}
+QFrame[segments="true"] {{ background: {theme.css(tk.base, 0.45)}; border: 1px solid {hair}; border-radius: 8px; }}
+QPushButton[tab="true"] {{ background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 4px; color: {muted}; }}
+QPushButton[tab="true"]:hover {{ color: {text}; }}
+QPushButton[tab="true"]:checked {{ color: {text}; border-bottom: 2px solid {accent}; }}
+QPushButton[tab="true"]:focus {{ color: {text}; }}
+QPushButton[nav="true"] {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 8px 12px; text-align: left; color: {muted}; }}
+QPushButton[nav="true"]:hover {{ color: {text}; background: {panel}; }}
+QPushButton[nav="true"]:checked {{ color: {text}; background: {panel_hover}; border-color: {hair}; }}
+QLineEdit, QSpinBox {{ background: {theme.css(tk.base, 0.55)}; border: 1px solid {hair_strong}; border-radius: 8px; padding: 7px 10px; color: {text};
+    selection-background-color: {theme.css(tk.accent, 0.45)}; selection-color: {text}; }}
+QLineEdit:hover, QSpinBox:hover {{ border-color: {theme.css(TEXT, 0.26)}; }}
+QLineEdit:focus, QSpinBox:focus {{ border: 1px solid {accent}; }}
+QLineEdit[search="true"] {{ padding-left: 34px; }}
+QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
+QScrollArea, QAbstractScrollArea {{ background: transparent; border: none; }}
+QAbstractScrollArea > QWidget {{ background: transparent; }}
+QListView {{ background: transparent; border: none; outline: none; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {theme.css(TEXT, 0.16)}; border-radius: 3px; min-height: 36px; margin: 0 2px; }}
+QScrollBar::handle:vertical:hover {{ background: {theme.css(TEXT, 0.28)}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QScrollBar:horizontal {{ height: 0; }}
+QMenu {{ background: {menu}; border: 1px solid {hair_strong}; border-radius: 8px; padding: 5px; }}
+QMenu::item {{ padding: 7px 26px 7px 12px; border-radius: 5px; color: {text}; }}
+QMenu::item:selected {{ background: {panel_hover}; }}
+QMenu::item:disabled {{ color: {faint}; }}
+QMenu::separator {{ height: 1px; background: {hair}; margin: 4px 6px; }}
+QDialog {{ background: {base}; }}
+QFrame[panel="true"] {{ background: {panel}; border: 1px solid {hair}; border-radius: 12px; }}
+QFrame[rule="true"] {{ background: {hair}; border: none; max-height: 1px; min-height: 1px; }}
+QCheckBox {{ spacing: 9px; color: {text}; }}
+'''
+
+
+def text(value: str = '', role: str = 'body', tone: str | None = None, wrap: bool = False,
+         selectable: bool = False) -> QLabel:
+    label = QLabel(value)
+    label.setTextFormat(Qt.TextFormat.PlainText)    # names, titles and chat are never interpreted as HTML
+    label.setFont(fonts.font(role))
+    if tone:
+        label.setProperty('tone', tone)
+    if wrap:
+        label.setWordWrap(True)
+    if selectable:
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    return label
+
+
+def clear_scroll(scroll):
+    """Let the atmosphere show through a scroll area (Qt fills its contents by default)."""
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.viewport().setAutoFillBackground(False)
+    if scroll.widget() is not None:
+        scroll.widget().setAutoFillBackground(False)
+    return scroll
+
+
+def rule() -> QFrame:
+    line = QFrame()
+    line.setProperty('rule', True)
+    return line
+
+
+def button(label: str, kind: str = 'ghost', icon: str | None = None, tip: str = '') -> QPushButton:
+    b = QPushButton(label)
+    if kind != 'ghost':
+        b.setProperty('kind', kind)
+    b.setFont(fonts.font('body_strong' if kind == 'primary' else 'body'))
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    if icon:
+        b.setText(' ' + label)   # a little air between the icon and the words
+        color = QColor(18, 14, 22) if kind == 'primary' else qcolor(TEXT, 0.86)
+        b.setIcon(icons.icon(icon, color, 16))
+        b.setIconSize(QSize(16, 16))
+    if tip:
+        b.setToolTip(tip)
+    b.setAccessibleName(label or tip)
+    return b
+
+
+class IconButton(QPushButton):
+    """A square, quiet button with a painted icon and a spoken name."""
+
+    def __init__(self, icon_name: str, tip: str, size: int = 30, parent=None, checkable=False):
+        super().__init__(parent)
+        self.icon_name = icon_name
+        self.setProperty('kind', 'quiet')
+        self.setFixedSize(size, size)
+        self.setToolTip(tip)
+        self.setAccessibleName(tip)
+        self.setCheckable(checkable)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.accent = None
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        color = qcolor(TEXT, 0.92 if (self.underMouse() or self.isChecked()) else 0.70)
+        if self.isChecked() and self.accent is not None:
+            color = self.accent
+        if not self.isEnabled():
+            color = qcolor(TEXT, 0.3)
+        side = min(self.width(), self.height()) * 0.56
+        icons.paint(p, self.icon_name, QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side),
+                    color, 1.5)
+        p.end()
+
+
+class Segmented(QFrame):
+    """A small exclusive choice (Off, Subtle, Rich)."""
+
+    changed = Signal(str)
+
+    def __init__(self, choices, current: str, name: str, parent=None):
+        super().__init__(parent)
+        self.setProperty('segments', True)
+        self.setAccessibleName(name)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(3, 3, 3, 3)
+        row.setSpacing(2)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.buttons = {}
+        for value, label in choices:
+            b = QPushButton(label)
+            b.setProperty('segment', True)
+            b.setCheckable(True)
+            b.setFont(fonts.font('small'))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setAccessibleName(f'{name}: {label}')
+            self.group.addButton(b)
+            self.buttons[value] = b
+            row.addWidget(b)
+            b.toggled.connect(lambda on, v=value: on and self.changed.emit(v))
+        self.set(current)
+
+    def set(self, value: str):
+        b = self.buttons.get(value)
+        if b is not None and not b.isChecked():
+            b.blockSignals(True)
+            b.setChecked(True)
+            b.blockSignals(False)
+
+    def value(self) -> str:
+        for value, b in self.buttons.items():
+            if b.isChecked():
+                return value
+        return ''
+
+    def keyPressEvent(self, event):
+        keys = list(self.buttons)
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right) and keys:
+            i = keys.index(self.value()) if self.value() in keys else 0
+            i = (i + (1 if event.key() == Qt.Key.Key_Right else -1)) % len(keys)
+            self.buttons[keys[i]].setChecked(True)
+            self.buttons[keys[i]].setFocus()
+            return
+        super().keyPressEvent(event)
+
+
+class Switch(QCheckBox):
+    """An on/off switch. A QCheckBox underneath, so it reads and behaves like one."""
+
+    accent = QColor(242, 181, 140)
+
+    def __init__(self, label: str = '', parent=None):
+        super().__init__(label, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pos = 1.0 if self.isChecked() else 0.0
+        self.toggled.connect(self._animate)
+        self.setAccessibleName(label)
+
+    def sizeHint(self):
+        width = 44
+        if self.text():
+            width += 10 + self.fontMetrics().horizontalAdvance(self.text())
+        return QSize(width, 26)
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def _animate(self, on):
+        start = self._pos
+        MOTION.run(self, MOTION.ms(anim.FAST), lambda v: (setattr(self, '_pos', v), self.update()),
+                   start=start, end=1.0 if on else 0.0)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        track = QRectF(1, (self.height() - 22) / 2, 42, 22)
+        on_color = QColor(self.accent)
+        off_color = qcolor(TEXT, 0.14)
+        t = self._pos
+        color = QColor(int(off_color.red() + (on_color.red() - off_color.red()) * t),
+                       int(off_color.green() + (on_color.green() - off_color.green()) * t),
+                       int(off_color.blue() + (on_color.blue() - off_color.blue()) * t),
+                       int(off_color.alpha() + (255 - off_color.alpha()) * t))
+        p.setPen(QPen(qcolor(TEXT, 0.22 * (1 - t)), 1))
+        p.setBrush(color)
+        p.drawRoundedRect(track, 11, 11)
+        knob = 16
+        x = track.left() + 3 + (track.width() - knob - 6) * t
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(24, 18, 28) if t > 0.5 else qcolor(TEXT, 0.82))
+        p.drawEllipse(QRectF(x, track.top() + 3, knob, knob))
+        if self.hasFocus():
+            p.setPen(QPen(on_color, 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(track.adjusted(-2.5, -2.5, 2.5, 2.5), 13, 13)
+        if self.text():
+            p.setPen(qcolor(TEXT))
+            p.setFont(self.font())
+            p.drawText(QRectF(track.right() + 10, 0, self.width() - track.right() - 10, self.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
+        p.end()
+
+
+class Dot(QWidget):
+    """A status light. Breathes only while Twitch is reconnecting."""
+
+    COLORS = {'ok': 'ok', 'wait': 'wait', 'bad': 'bad', 'off': 'faint', 'accent': 'accent'}
+
+    def __init__(self, tokens, state='off', size=8, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.state = state
+        self.breathing = False
+        self._phase = 0.0
+        self._timer = QTimer(self, interval=60)
+        self._timer.timeout.connect(self._tick)
+        self.setFixedSize(size + 6, size + 6)
+        self.size_px = size
+
+    def set(self, state: str, breathing: bool = False):
+        changed = (state, breathing) != (self.state, self.breathing)
+        self.state = state
+        self.breathing = breathing and not MOTION.reduced
+        if self.breathing and self.isVisible():
+            self._timer.start()
+        else:
+            self._timer.stop()
+            self._phase = 0.0
+        if changed:
+            self.update()
+
+    def _tick(self):
+        self._phase = (self._phase + 60 / anim.BREATH) % 1.0
+        self.update()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.breathing:
+            self._timer.start()
+
+    def paintEvent(self, event):
+        import math
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = tone_color(self.tokens(), self.COLORS.get(self.state, 'faint'))
+        center = QPointF(self.width() / 2, self.height() / 2)
+        r = self.size_px / 2
+        if self.breathing:
+            k = 0.5 - 0.5 * math.cos(self._phase * 2 * math.pi)
+            halo = QColor(color)
+            halo.setAlphaF(0.35 * k)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(halo)
+            p.drawEllipse(center, r + 3 * k, r + 3 * k)
+            color.setAlphaF(0.55 + 0.45 * k)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(color)
+        p.drawEllipse(center, r, r)
+        p.end()
+
+
+class Signal_(QWidget):
+    """One signal: a light and a short sentence (optionally a link)."""
+
+    clicked = Signal()
+
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.dot = Dot(tokens)
+        self.label = text('', 'small', 'muted')
+        row.addWidget(self.dot)
+        row.addWidget(self.label)
+        self._link = False
+
+    def set(self, state: str, message: str, link: bool = False, breathing: bool = False):
+        self.dot.set(state, breathing)
+        self.label.setText(message)
+        self._link = link
+        tone = 'bad' if (link and state == 'bad') else 'muted'
+        if self.label.property('tone') != tone:      # re-polish only when the look changes
+            self.label.setProperty('tone', tone)
+            self.label.style().unpolish(self.label)
+            self.label.style().polish(self.label)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if link else Qt.CursorShape.ArrowCursor)
+        self.setAccessibleName(message)
+        self.setVisible(bool(message))
+
+    def mouseReleaseEvent(self, event):
+        if self._link and event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+class SignalLine(QWidget):
+    """Twitch, Apple Music, delivery and attention, quiet until something needs you."""
+
+    def __init__(self, tokens, keys=('twitch', 'apple', 'delivery', 'attention'), parent=None):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(18)
+        row.addStretch(1)
+        self.items = {}
+        for key in keys:
+            item = Signal_(tokens)
+            item.setVisible(False)
+            self.items[key] = item
+            row.addWidget(item)
+
+    def set(self, key, state, message, link=False, breathing=False):
+        if key in self.items:
+            self.items[key].set(state, message, link, breathing)
+
+
+def fmt_time(ms: float) -> str:
+    seconds = max(0, int(ms // 1000))
+    return f'{seconds // 60}:{seconds % 60:02d}'
+
+
+class Progress(QWidget):
+    """Where the song is. Truthful: estimated from Windows' own timeline report."""
+
+    def __init__(self, tokens, caption: bool = True, compact: bool = False, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.position_ms = 0
+        self.duration_ms = 0
+        self.updated = None
+        self.playing = False
+        self.caption = ''
+        self.show_caption = caption
+        self.compact = compact
+        self._timer = QTimer(self, interval=500)
+        self._timer.timeout.connect(self.update)
+        self.setMinimumHeight(10 if compact else 34)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def sizeHint(self):
+        return QSize(300, 10 if self.compact else 34)
+
+    def set_timeline(self, position_ms, duration_ms, updated, playing):
+        self.position_ms = position_ms or 0
+        self.duration_ms = duration_ms or 0
+        self.updated = updated
+        self.playing = bool(playing)
+        self._sync_timer()
+        self.update()
+
+    def clear(self):
+        self.set_timeline(0, 0, None, False)
+
+    def set_caption(self, caption: str):
+        if caption != self.caption:
+            self.caption = caption
+            self.update()
+
+    def _sync_timer(self):
+        if self.playing and self.duration_ms and self.isVisible():
+            self._timer.start()
+        else:
+            self._timer.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_timer()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def current(self) -> float:
+        position = float(self.position_ms)
+        if self.playing and self.updated:
+            position += max(0.0, time.time() - self.updated) * 1000
+        if self.duration_ms:
+            position = min(position, self.duration_ms)
+        return position
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tk = self.tokens()
+        y = 4 if not self.compact else self.height() / 2
+        w = self.width()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(qcolor(TEXT, 0.16))
+        p.drawRoundedRect(QRectF(0, y - 1.5, w, 3), 1.5, 1.5)
+        if self.duration_ms:
+            done = self.current() / self.duration_ms
+            p.setBrush(qcolor(tk.accent))
+            p.drawRoundedRect(QRectF(0, y - 1.5, max(3.0, w * done), 3), 1.5, 1.5)
+            if not self.compact:
+                p.setFont(fonts.font('number_small'))
+                p.setPen(qcolor(tk.muted))
+                p.drawText(QRectF(0, y + 8, 80, 18), Qt.AlignmentFlag.AlignLeft, fmt_time(self.current()))
+                p.drawText(QRectF(w - 80, y + 8, 80, 18), Qt.AlignmentFlag.AlignRight,
+                           '−' + fmt_time(self.duration_ms - self.current()))
+                self.setAccessibleName(f'Playback position {fmt_time(self.current())} of {fmt_time(self.duration_ms)}')
+        if self.show_caption and self.caption and not self.compact:
+            p.setFont(fonts.font('caption'))
+            metrics = p.fontMetrics()
+            width = metrics.horizontalAdvance(self.caption) + 18
+            x = (w - width) / 2
+            icons.paint(p, 'motion', QRectF(x, y + 9, 13, 13), qcolor(tk.faint), 1.3)
+            p.setPen(qcolor(tk.faint))
+            p.drawText(QRectF(x + 18, y + 8, width, 18), Qt.AlignmentFlag.AlignLeft, self.caption)
+        p.end()
+
+
+class Avatar(QWidget):
+    """A requester's initial in a small accent-ringed circle."""
+
+    def __init__(self, tokens, size=34, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.letter = ''
+        self.setFixedSize(size, size)
+
+    def set_letter(self, letter: str):
+        self.letter = (letter or '').strip()[:1].upper()
+        self.update()
+
+    def paintEvent(self, event):
+        if not self.letter:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tk = self.tokens()
+        r = QRectF(1, 1, self.width() - 2, self.height() - 2)
+        p.setPen(QPen(qcolor(tk.accent, 0.7), 1.2))
+        p.setBrush(qcolor(tk.base, 0.85))
+        p.drawEllipse(r)
+        p.setPen(qcolor(TEXT))
+        p.setFont(fonts.font('body_strong', self.height() * 0.38))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.letter)
+        p.end()
+
+
+class Panel(QFrame):
+    """The single raised surface level (no cards inside cards)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setProperty('panel', True)
+
+
+def vbox(widget=None, margins=(0, 0, 0, 0), spacing=8) -> QVBoxLayout:
+    box = QVBoxLayout(widget) if widget is not None else QVBoxLayout()
+    box.setContentsMargins(*margins)
+    box.setSpacing(spacing)
+    return box
+
+
+def hbox(widget=None, margins=(0, 0, 0, 0), spacing=8) -> QHBoxLayout:
+    box = QHBoxLayout(widget) if widget is not None else QHBoxLayout()
+    box.setContentsMargins(*margins)
+    box.setSpacing(spacing)
+    return box
+
+
+def elide(painter_or_metrics, value: str, width: float) -> str:
+    metrics = painter_or_metrics.fontMetrics() if hasattr(painter_or_metrics, 'fontMetrics') else painter_or_metrics
+    return metrics.elidedText(value, Qt.TextElideMode.ElideRight, int(max(0, width)))
+
+
+def rounded_path(rect: QRectF, radius: float) -> QPainterPath:
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+    return path

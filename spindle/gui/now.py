@@ -1,0 +1,497 @@
+"""The Now page: the current song as the room, with Up next on its thread."""
+from __future__ import annotations
+
+import html
+
+from datetime import datetime
+
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QShortcut
+from PySide6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
+                               QVBoxLayout, QWidget)
+
+from . import anim, fonts, icons
+from .anim import MOTION
+from .atmosphere import qcolor
+from .covers import CoverView, rounded
+from .theme import TEXT
+from .thread import ThreadView
+from .widgets import (Avatar, Panel, Progress, SignalLine, button, hbox, rule, text, tone_color, vbox)
+
+ACTIVITY_ICONS = {'request': 'chat', 'confirmed': 'check', 'playing': 'now', 'attention': 'retry',
+                  'twitch': 'twitch', 'settings': 'settings', 'info': 'activity'}
+
+
+def classify(message: str) -> str:
+    lower = message.lower()
+    if lower.startswith('received from @') or 'requested' in lower:
+        return 'request'
+    if 'confirmed' in lower or 'is next in apple music' in lower or 'added to' in lower:
+        return 'confirmed'
+    if 'nothing was added' in lower or 'needs a look' in lower or 'could not' in lower or 'error' in lower \
+            or 'turned off' in lower or 'failed' in lower:
+        return 'attention'
+    if 'twitch' in lower:
+        return 'twitch'
+    if 'started playing' in lower or 'now playing' in lower:
+        return 'playing'
+    if 'settings' in lower or 'enabled' in lower or 'disabled' in lower:
+        return 'settings'
+    return 'info'
+
+
+def friendly(message: str) -> str:
+    """Chat lines read as sentences; every other message is the backend's own wording."""
+    if message.startswith('Received from @') and ': ' in message:
+        who, said = message[len('Received from @'):].split(': ', 1)
+        if said.lower().startswith('!sr ') and len(said) > 4:
+            return f'@{who} requested “{said[4:].strip()}”'
+        return f'@{who} in chat: {said}'
+    return message
+
+
+class ActivityLine(QWidget):
+    """One line of the activity feed: time, a small icon, the backend's own sentence."""
+
+    def __init__(self, tokens, when: str, message: str, kind: str, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.when, self.message, self.kind = when, friendly(message), kind
+        self.setAccessibleName(f'{when} {message}')
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._fm = QFontMetrics(fonts.font('body'))
+        self.setMinimumHeight(24)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        text_w = max(80, width - 72)
+        lines = min(3, max(1, -(-self._fm.horizontalAdvance(self.message) // text_w)))
+        return lines * self._fm.lineSpacing() + 8
+
+    def sizeHint(self):
+        return QSize(400, self.heightForWidth(400))
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tk = self.tokens()
+        p.setFont(fonts.font('number_small'))
+        p.setPen(qcolor(tk.faint))
+        p.drawText(QRectF(0, 3, 46, 18), Qt.AlignmentFlag.AlignLeft, self.when)
+        color = tone_color(tk, {'attention': 'bad', 'confirmed': 'ok'}.get(self.kind, 'muted'))
+        icons.paint(p, ACTIVITY_ICONS.get(self.kind, 'activity'), QRectF(50, 4, 14, 14), color, 1.4)
+        p.setFont(fonts.font('body'))
+        p.setPen(qcolor(TEXT, 0.9))
+        p.drawText(QRectF(72, 1, self.width() - 72, self.height()), int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+                   self.message)
+        p.end()
+
+
+class TitleLabel(QLabel):
+    """The song title in serif display type, shrinking to fit at most two lines."""
+
+    def __init__(self, role='hero', max_px=54, min_px=30, parent=None):
+        super().__init__(parent)
+        self.role, self.max_px, self.min_px = role, max_px, min_px
+        self.setWordWrap(True)
+        self.setFont(fonts.font(role, max_px))
+        self.setTextFormat(Qt.TextFormat.PlainText)
+
+    def fit(self):
+        width = max(100, self.width())
+        size = self.max_px
+        while size > self.min_px:
+            fm = QFontMetrics(fonts.font(self.role, size))
+            rect = fm.boundingRect(QRect(0, 0, width, 2000), int(Qt.TextFlag.TextWordWrap), self.text())
+            if rect.height() <= fm.lineSpacing() * 2 + 2:
+                break
+            size -= 2
+        self.setFont(fonts.font(self.role, size))
+
+    def setText(self, value):
+        super().setText(value)
+        self.fit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit()
+
+
+class Attribution(QWidget):
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        row = hbox(self, spacing=12)
+        self.avatar = Avatar(tokens, 36)
+        row.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignTop)
+        col = vbox(spacing=1)
+        self.line = QLabel()
+        self.line.setTextFormat(Qt.TextFormat.RichText)
+        self.detail = text('', 'small', 'muted')
+        col.addWidget(self.line)
+        col.addWidget(self.detail)
+        row.addLayout(col, 1)
+        self.kind, self.who, self.sub = 'none', '', ''
+
+    def set(self, kind: str, who: str, detail: str):
+        self.kind, self.who, self.sub = kind, who, detail
+        self.render()
+
+    def render(self):
+        tk = self.tokens()
+        serif = fonts.font('attribution')
+        sans = fonts.font('handle', 17)
+        muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
+        accent = 'rgb({},{},{})'.format(*tk.accent[:3])
+        serif_css = f"font-family:'{serif.family()}'; font-style:italic; font-size:{serif.pixelSize()}px; color:{muted};"
+        sans_css = f"font-family:'{sans.family()}'; font-weight:600; font-size:{sans.pixelSize() - 1}px; color:{accent};"
+        if self.kind == 'viewer':
+            self.line.setText(f'<span style="{serif_css}">requested by </span>'
+                              f'<span style="{sans_css}">{html.escape(self.who)}</span>')
+            self.avatar.set_letter(self.who.lstrip('@'))
+            self.detail.setText(self.sub)
+        elif self.kind == 'you':
+            self.line.setText(f'<span style="{serif_css}">added by </span><span style="{sans_css}">you</span>')
+            self.avatar.set_letter('Y')
+            self.detail.setText('Requested in Spindle')
+        else:
+            self.line.setText(f'<span style="{serif_css}">from your own Apple Music</span>')
+            self.avatar.set_letter('')
+            self.detail.setText('Not a viewer request')
+        self.setAccessibleName(self.line.text() and (f'Requested by {self.who}' if self.kind == 'viewer'
+                                                     else 'Added by you' if self.kind == 'you'
+                                                     else 'Not a viewer request'))
+
+
+class Hero(QWidget):
+    """Cover on the left, the song in editorial type on the right."""
+
+    def __init__(self, ctx, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        tokens = ctx.tokens
+        self.cover = CoverView(ctx.session, ctx.atmosphere, parent=self)
+        self.block = QWidget(self)
+        col = vbox(self.block, spacing=6)
+        col.addStretch(1)
+        self.title = TitleLabel('hero', 56, 32)
+        self.artist = text('', 'artist', wrap=True)
+        self.album = text('', 'album', 'muted')
+        self.attribution = Attribution(tokens)
+        self.progress = Progress(tokens)
+        col.addWidget(self.title)
+        col.addSpacing(6)
+        col.addWidget(self.artist)
+        col.addWidget(self.album)
+        col.addSpacing(18)
+        col.addWidget(self.attribution)
+        col.addStretch(2)
+        col.addWidget(self.progress)
+        self.setMinimumHeight(300)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        w, h = self.width(), self.height()
+        side = int(min(h, w * 0.47, 470))
+        self.cover.setGeometry(0, (h - side) // 2, side, side)
+        gap = 40
+        bx = side + gap
+        self.block.setGeometry(bx, (h - side) // 2 + int(side * 0.04), max(160, w - bx), int(side * 0.92))
+        self.ctx.field_geometry_changed()
+
+    def cover_center_in(self, widget) -> QPointF:
+        rect = self.cover.geometry()
+        center = self.mapTo(widget, rect.center())
+        return QPointF(center)
+
+    def cover_radius(self) -> float:
+        return self.cover._cover_rect().width() / 2
+
+
+class Flight(QWidget):
+    """A waiting request's cover flying into the hero as its song starts (520 ms)."""
+
+    def __init__(self, parent, image: QImage, start: QRectF, end: QRectF, radius_end: float):
+        super().__init__(parent)
+        self.image, self.start, self.end, self.radius_end = image, start, end, radius_end
+        self.t = 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(parent.rect())
+        self.show()
+        self.raise_()
+        MOTION.run(self, anim.BASE, self._step, on_done=self.deleteLater)
+
+    def _step(self, t):
+        self.t = t
+        self.update()
+
+    def paintEvent(self, event):
+        t = self.t
+        r = QRectF(self.start.x() + (self.end.x() - self.start.x()) * t,
+                   self.start.y() + (self.end.y() - self.start.y()) * t,
+                   self.start.width() + (self.end.width() - self.start.width()) * t,
+                   self.start.height() + (self.end.height() - self.start.height()) * t)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setOpacity(1.0 - max(0.0, t - 0.85) / 0.15)
+        p.setClipPath(rounded(r, 6 + (self.radius_end - 6) * t))
+        p.drawImage(r, self.image)
+        p.end()
+
+
+class CommandField(QLineEdit):
+    """Request a song (the existing local request) or run an existing action."""
+
+    def __init__(self, actions: dict, parent=None):
+        super().__init__(parent)
+        self.actions = actions
+        self.setProperty('search', True)
+        self.setFont(fonts.font('body'))
+        self.setPlaceholderText('Request a song or type a command')
+        self.setAccessibleName('Request a song or type a command')
+        self.setMinimumWidth(320)
+        self.setMaximumWidth(460)
+        self.setClearButtonEnabled(True)
+        completer = QCompleter(sorted(actions), self)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.popup().setFont(fonts.font('body'))
+        self.setCompleter(completer)
+        completer.activated.connect(self._run_action)
+
+    def _run_action(self, name):
+        action = self.actions.get(name)
+        if action:
+            # The completer also forwards its Enter key to this field: without this,
+            # returnPressed would run the same action a second time.
+            self._just_ran = True
+            QTimer.singleShot(0, self._settle)
+            action()
+
+    def _settle(self):
+        self._just_ran = False
+        self.clear()
+
+    def run_or_none(self) -> bool:
+        if getattr(self, '_just_ran', False):
+            return True
+        action = self.actions.get(self.text().strip())
+        if action:
+            self.clear()
+            action()
+            return True
+        return False
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        icons.paint(p, 'search', QRectF(11, (self.height() - 16) / 2, 16, 16), qcolor(TEXT, 0.55), 1.5)
+        if not self.text() and not self.hasFocus():
+            p.setFont(fonts.font('caption'))
+            hint = 'Ctrl K'
+            fm = p.fontMetrics()
+            w = fm.horizontalAdvance(hint) + 12
+            r = QRectF(self.width() - w - 10, (self.height() - 20) / 2, w, 20)
+            p.setPen(qcolor(TEXT, 0.18))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r, 4, 4)
+            p.setPen(qcolor(TEXT, 0.5))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, hint)
+        p.end()
+
+
+class Notice(Panel):
+    """The first-launch artwork notice. Nothing is looked up until it has been answered."""
+
+    accepted = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        row = hbox(self, (16, 14, 16, 14), 14)
+        shield = QLabel()
+        shield.setFixedSize(20, 20)
+        shield.setPixmap(icons.icon('shield', qcolor(TEXT, 0.8), 20).pixmap(20, 20))
+        row.addWidget(shield, 0, Qt.AlignmentFlag.AlignTop)
+        col = vbox(spacing=8)
+        col.addWidget(text('Animated covers', 'body_strong'))
+        col.addWidget(text(
+            "To find an album's motion cover, Spindle sends the current song's artist and album name to "
+            'artwork.m8tec.top, an independent artwork service that isn’t run by Apple or Spindle (and, if it has '
+            "no answer, to Apple's iTunes catalog). Covers for requests in the list come from Apple by song ID. "
+            "Your Twitch account, viewers' names, Apple ID, queue and history are never sent. Videos are kept on "
+            'this PC. You can change this any time in Settings, Appearance and artwork.', 'small', 'muted', wrap=True))
+        buttons = hbox(spacing=8)
+        self.allow = button('Use animated covers', 'primary')
+        self.still = button('Keep still covers')
+        buttons.addWidget(self.allow)
+        buttons.addWidget(self.still)
+        buttons.addStretch(1)
+        col.addLayout(buttons)
+        row.addLayout(col, 1)
+        self.allow.clicked.connect(lambda: self.accepted.emit(True))
+        self.still.clicked.connect(lambda: self.accepted.emit(False))
+
+
+class NowPage(QWidget):
+    def __init__(self, ctx, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        tokens = ctx.tokens
+        page = vbox(self, (40, 24, 36, 24), 14)
+        top = hbox(spacing=16)
+        self.command = CommandField(ctx.actions)
+        top.addWidget(self.command)
+        self.request_button = button('Request', 'primary')
+        self.request_button.setVisible(False)
+        top.addWidget(self.request_button)
+        top.addStretch(1)
+        self.signals = SignalLine(tokens)
+        top.addWidget(self.signals)
+        page.addLayout(top)
+        outer = hbox(spacing=40)
+        page.addLayout(outer, 1)
+        left = vbox(spacing=18)
+        self.feedback = text('', 'small', 'muted', wrap=True)
+        self.feedback.setVisible(False)
+        left.addWidget(self.feedback)
+        self.notice = Notice()
+        self.notice.setVisible(False)
+        left.addWidget(self.notice)
+        self.hero = Hero(ctx)
+        left.addWidget(self.hero, 5)
+        left.addSpacing(8)
+        left.addWidget(rule())
+        bottom = hbox(spacing=40)
+        activity_col = vbox(spacing=10)
+        head = hbox()
+        head.addWidget(text('Activity', 'section'))
+        head.addStretch(1)
+        activity_col.addLayout(head)
+        self.activity_box = vbox(spacing=6)
+        activity_col.addLayout(self.activity_box)
+        activity_col.addStretch(1)
+        bottom.addLayout(activity_col, 3)
+        tonight = vbox(spacing=10)
+        tonight.addWidget(text('Tonight', 'section'))
+        self.numbers = []
+        for caption in ('songs delivered and confirmed', 'viewers requested songs', 'minutes since chat connected'):
+            row = hbox(spacing=14)
+            n = text('0', 'number')
+            n.setMinimumWidth(48)
+            c = text(caption, 'small', 'muted')
+            row.addWidget(n)
+            row.addWidget(c, 1)
+            tonight.addLayout(row)
+            self.numbers.append((n, c))
+        tonight.addStretch(1)
+        bottom.addLayout(tonight, 2)
+        left.addLayout(bottom, 2)
+        outer.addLayout(left, 1)
+
+        right = vbox(spacing=6)
+        right.addSpacing(10)
+        right.addWidget(text('Up next', 'section'))
+        self.summary = text('', 'small', 'muted', wrap=True)
+        right.addWidget(self.summary)
+        right.addSpacing(10)
+        self.thread = ThreadView(tokens, ctx.thumbs)
+        right.addWidget(self.thread, 1)
+        self.empty = QWidget()
+        empty_col = vbox(self.empty, (30, 20, 0, 20), 6)
+        empty_col.addWidget(text('No requests waiting', 'song'))
+        empty_col.addWidget(text('Viewers can type !sr followed by a song and artist in chat. Requests appear here '
+                                 'in the order they play.', 'small', 'muted', wrap=True))
+        empty_col.addStretch(1)
+        right.addWidget(self.empty, 1)
+        self.earlier_title = text('Earlier tonight', 'small', 'faint')
+        right.addWidget(self.earlier_title)
+        self.earlier = ThreadView(tokens, ctx.thumbs, past=True)
+        self.earlier.setFixedHeight(0)
+        right.addWidget(self.earlier)
+        right_wrap = QWidget()
+        right_wrap.setLayout(right)
+        right_wrap.setMinimumWidth(340)
+        right_wrap.setMaximumWidth(420)
+        outer.addWidget(right_wrap, 0)
+        self.shortcut = QShortcut(QKeySequence('Ctrl+K'), self, activated=self._focus_command)
+
+    def _focus_command(self):
+        self.command.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.command.selectAll()
+
+    # ------------------------------------------------------------- updates from the window
+
+    def set_song(self, track, attribution):
+        if track is None:
+            self.hero.title.setText('Nothing playing')
+            self.hero.artist.setText('Play something in Apple Music and it appears here.')
+            self.hero.album.setText('')
+            self.hero.attribution.setVisible(False)
+            self.hero.progress.clear()
+            self.hero.progress.setVisible(False)
+            return
+        self.hero.progress.setVisible(True)
+        self.hero.title.setText(track.title)
+        self.hero.artist.setText(track.artist or 'Unknown artist')
+        self.hero.album.setText(track.album or '')
+        self.hero.attribution.setVisible(True)
+        self.hero.attribution.set(attribution.kind, attribution.who, attribution.detail)
+
+    def set_requests(self, views, earlier):
+        self.thread.set_views(views)
+        has = bool(views)
+        self.thread.setVisible(has)
+        self.empty.setVisible(not has)
+        counts = {}
+        for v in views:
+            counts[v.key] = counts.get(v.key, 0) + 1
+        parts = []
+        if counts.get('next'):
+            parts.append(f"{counts['next']} next in Apple Music")
+        line = counts.get('line', 0) + counts.get('placing', 0) + counts.get('checking', 0) + counts.get('off', 0)
+        if line:
+            parts.append(f"{line} in Spindle's line")
+        if counts.get('look'):
+            parts.append(f"{counts['look']} {'needs' if counts['look'] == 1 else 'need'} a look")
+        self.summary.setText(', '.join(parts) if parts else 'Nothing waiting')
+        shown = earlier[:3]
+        self.earlier.set_views(shown)
+        self.earlier.setFixedHeight(54 * len(shown))
+        self.earlier_title.setVisible(bool(shown))
+
+    def set_activity(self, entries):
+        while self.activity_box.count():
+            item = self.activity_box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        if not entries:
+            self.activity_box.addWidget(text('What Spindle does tonight appears here.', 'small', 'muted'))
+            return
+        for when, message, kind in entries[:4]:
+            self.activity_box.addWidget(ActivityLine(self.ctx.tokens, when, message, kind))
+
+    def set_numbers(self, confirmed, requesters, minutes):
+        values = (confirmed, requesters, minutes)
+        for (n, c), value in zip(self.numbers, values):
+            n.setText('—' if value is None else str(value))
+        self.numbers[2][1].setText('minutes since chat connected' if minutes is not None else 'Twitch chat not connected')
+
+    def fly_from_thread(self, view, image: QImage):
+        """Promote the waiting request's cover into the hero (only for an exact match)."""
+        model = self.thread.model_
+        row = next((i for i, v in enumerate(model.views) if v.id == view.id), None)
+        if row is None or image is None or MOTION.reduced or not self.isVisible():
+            return
+        rect = self.thread.visualRect(model.index(row))
+        side = self.thread.delegate._thumb_side()
+        start_local = QRectF(rect.left() + 34, rect.top() + 12, side, side)
+        top = self.window()
+        start = QRectF(self.thread.viewport().mapTo(top, start_local.topLeft().toPoint()), start_local.size())
+        cover_rect = self.hero.cover._cover_rect()
+        end = QRectF(self.hero.cover.mapTo(top, cover_rect.topLeft().toPoint()), cover_rect.size())
+        Flight(top, image, start, end, cover_rect.width() * self.hero.cover.radius_ratio)

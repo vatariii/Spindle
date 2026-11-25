@@ -28,11 +28,38 @@ def split_artist_album(artist: str, album: str) -> tuple[str, str]:
     return artist, album
 
 
+MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024
+THUMBNAIL_TRIES = 3
+
+
+async def read_thumbnail(props) -> bytes | None:
+    """Read the session's cover image (bounded). Read-only; never raises."""
+    try:
+        if not props.thumbnail:
+            return None
+        from winsdk.windows.storage.streams import Buffer, InputStreamOptions
+        stream = await props.thumbnail.open_read_async()
+        size = int(stream.size)
+        if size <= 0 or size > MAX_THUMBNAIL_BYTES:
+            return None
+        buf = Buffer(size)
+        await stream.read_async(buf, size, InputStreamOptions.READ_AHEAD)
+        return bytes(memoryview(buf))[:buf.length] or None
+    except Exception:
+        return None
+
+
 class AppleMusicMonitor:
-    def __init__(self, on_track, on_status):
+    def __init__(self, on_track, on_status, on_details=None):
         self.on_track = on_track
         self.on_status = on_status
+        # Optional, presentation only: playback position and the cover image.
+        # It never affects on_track or what the engine sees.
+        self.on_details = on_details
         self.running = False
+        self._details_key = None
+        self._thumbnail_tries = 0
+        self._none_reported = False
 
     async def run(self):
         self.running = True
@@ -74,9 +101,57 @@ class AppleMusicMonitor:
                 if current != previous:
                     self.on_track(current)
                     previous = current
+                if self.on_details is not None:
+                    await self._report_details(current, props if matches else None,
+                                               timeline if matches else None)
             except Exception as exc:
                 self.on_status(f'Could not read Apple Music playback: {exc}')
             await asyncio.sleep(2)
+
+    async def _report_details(self, current, props, timeline):
+        if current is None or props is None:
+            if not self._none_reported:
+                self._none_reported = True
+                self._details_key = None
+                self._emit_details(None)
+            return
+        self._none_reported = False
+        key = (current.title, current.artist, current.album)
+        thumbnail = None
+        if key != self._details_key:
+            self._details_key = key
+            self._thumbnail_tries = 0
+        if self._thumbnail_tries < THUMBNAIL_TRIES:
+            # Players often deliver the cover a moment after the title.
+            self._thumbnail_tries += 1
+            thumbnail = await read_thumbnail(props)
+            if thumbnail:
+                self._thumbnail_tries = THUMBNAIL_TRIES
+        updated = None
+        try:
+            updated = timeline.last_updated_time.timestamp()
+        except Exception:
+            pass
+        album_artist = ''
+        try:
+            album_artist = (props.album_artist or '').split(' — ')[0].split(' – ')[0].strip()
+        except Exception:
+            pass
+        self._emit_details({
+            'key': key,
+            'album_artist': album_artist,
+            'position_ms': int(timeline.position.total_seconds() * 1000) if timeline else 0,
+            'duration_ms': int(timeline.end_time.total_seconds() * 1000) if timeline else 0,
+            'updated': updated,
+            'playing': current.playing,
+            'thumbnail': thumbnail,
+        })
+
+    def _emit_details(self, details):
+        try:
+            self.on_details(details)
+        except Exception:
+            pass  # a presentation error must never disturb playback reading
 
     def stop(self):
         self.running = False

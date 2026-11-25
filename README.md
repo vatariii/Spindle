@@ -40,7 +40,13 @@ For development, use `python -m pip install -r requirements-dev.txt` and `python
 
 ## Privacy and security
 
-No Twitch tokens or credentials belong in your repository, in settings JSON, or in chat messages. Tokens are stored through your operating system's credential manager. All catalog queries go to Apple's public search endpoint; Twitch account and chat operations go to Twitch. Song requests and queue metadata stay on your computer. Spindle doesn't download music or rebroadcast audio.
+No Twitch tokens or credentials belong in your repository, in settings JSON, or in chat messages. Tokens are stored through your operating system's credential manager. Catalog queries go to Apple's public search endpoint; Twitch account and chat operations go to Twitch. Song requests and queue metadata stay on your computer. Spindle doesn't download music or rebroadcast audio.
+
+Animated album covers (0.7.0) are optional and asked about the first time. When they are on, Spindle sends the playing song's artist and album name to artwork.m8tec.top, an independent artwork service that isn't run by Apple or Spindle, and, when that service has no answer, to Apple's public iTunes catalog. Covers for requests in the list come from Apple's catalog by song ID. Your Twitch account, viewers' names, Apple ID, queue and listening history are never sent. The videos come from Apple's servers and are cached under `%LOCALAPPDATA%\Spindle\MotionCache`, within a size limit you can change or clear in Settings.
+
+## Resonance interface (0.7.0)
+
+The 0.7.0 interface lets the playing album set the mood of the window. Each cover gives four to six colours that drift slowly behind the dashboard and the full-window Listen view; the movement is drawn on the GPU where one is available and pauses whenever the window is hidden, minimized or covered. Settings, Appearance and artwork offers Off, Static, Subtle, Cinematic and Fluid separately for the dashboard and Listen, and Reduce motion (which follows Windows by default) stops all movement. Studio shows each request's journey from chat to Playing Next, the mini and micro players stay out of the way of games (they never take focus), and the album's official animated cover plays when Apple has one. Delivery itself is unchanged from 0.6.0-alpha.1.
 
 ## Roadmap
 

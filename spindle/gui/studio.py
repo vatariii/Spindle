@@ -1,0 +1,680 @@
+"""Studio: managing requests, with an inspector that shows each request's real journey."""
+from __future__ import annotations
+
+import html
+
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QPainter, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QMenu, QPushButton,
+                               QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
+
+from . import fonts, icons
+from .atmosphere import qcolor
+from .covers import CoverView, placeholder, rounded
+from .data import duration_text
+from .theme import TEXT
+from .thread import ACTION_LABELS, STATUS_TONE, VIEW_ROLE, RequestModel, spoken
+from .widgets import Panel, Progress, SignalLine, button, hbox, rule, text, tone_color, vbox
+
+COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230))
+STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
+
+
+def _columns(width):
+    fixed = sum(w for _, w in COLUMNS if w > 0)
+    song = max(160, width - fixed - 24)
+    x = 12
+    out = []
+    for name, w in COLUMNS:
+        w = song if w < 0 else w
+        out.append((name, x, w))
+        x += w
+    return out
+
+
+class TableHeader(QWidget):
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.setFixedHeight(28)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setFont(fonts.font('caption'))
+        p.setPen(qcolor(self.tokens().faint))
+        for name, x, w in _columns(self.width()):
+            p.drawText(QRectF(x, 0, w, self.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+        p.setPen(QPen(qcolor(TEXT, 0.08), 1))
+        p.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
+        p.end()
+
+
+class RowDelegate(QStyledItemDelegate):
+    def __init__(self, view, tokens, thumbs):
+        super().__init__(view)
+        self.view, self.tokens, self.thumbs = view, tokens, thumbs
+
+    def sizeHint(self, option, index):
+        return QSize(max(400, self.view.viewport().width()), 56)
+
+    def paint(self, p, option, index):
+        v = index.data(VIEW_ROLE)
+        tk = self.tokens()
+        r = QRectF(option.rect)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selected:
+            p.fillRect(r, qcolor(TEXT, 0.06))
+            p.fillRect(QRectF(r.left(), r.top(), 2, r.height()), qcolor(tk.accent))
+        elif hovered:
+            p.fillRect(r, qcolor(TEXT, 0.035))
+        if option.state & QStyle.StateFlag.State_HasFocus and self.view.hasFocus():
+            p.setPen(QPen(qcolor(tk.focus), 1.2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(r.adjusted(1, 1, -1, -1))
+        p.setPen(QPen(qcolor(TEXT, 0.06), 1))
+        p.drawLine(r.bottomLeft(), r.bottomRight())
+        cols = {name: (x, w) for name, x, w in _columns(int(r.width()))}
+        mid = r.top() + r.height() / 2
+        p.setFont(fonts.font('number_small'))
+        p.setPen(qcolor(tk.faint))
+        x, w = cols['#']
+        if v.position:
+            p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, str(v.position))
+        x, w = cols['Song']
+        thumb = QRectF(x, mid - 18, 36, 36)
+        image = self.thumbs.image(v.track_id) if self.thumbs else None
+        if image is not None:
+            p.save()
+            p.setClipPath(rounded(thumb, 5))
+            p.drawImage(thumb, image)
+            p.restore()
+        else:
+            placeholder(p, thumb, tk, v.title, 5)
+        tx = x + 48
+        p.setFont(fonts.font('song', 14))
+        p.setPen(qcolor(TEXT))
+        fm = p.fontMetrics()
+        p.drawText(QRectF(tx, r.top() + 9, w - 56, 20), Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(v.title, Qt.TextElideMode.ElideRight, int(w - 56)))
+        p.setFont(fonts.font('small'))
+        p.setPen(qcolor(tk.muted))
+        fm = p.fontMetrics()
+        p.drawText(QRectF(tx, r.top() + 30, w - 56, 18), Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(v.artist, Qt.TextElideMode.ElideRight, int(w - 56)))
+        x, w = cols['Requested by']
+        p.setFont(fonts.font('handle'))
+        p.setPen(qcolor(tk.accent))
+        p.drawText(QRectF(x, r.top(), w - 8, r.height()), Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(v.who or '—', Qt.TextElideMode.ElideRight, int(w - 8)))
+        x, w = cols['Length']
+        p.setFont(fonts.font('number_small', 13))
+        p.setPen(qcolor(tk.muted))
+        p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, duration_text(v.duration_ms))
+        x, w = cols['Status']
+        tone = tone_color(tk, STATUS_TONE.get(v.key, 'muted'))
+        label = v.label
+        if v.key == 'line' and 'goes in when ' in label:
+            label = 'Waits for ' + label.split('goes in when ', 1)[1].replace(' starts playing', ' to start')
+        icon = STATUS_ICON.get(v.key)
+        offset = 0
+        if icon:
+            icons.paint(p, icon, QRectF(x, mid - 7, 14, 14), tone, 1.5)
+            offset = 20
+        p.setFont(fonts.font('small'))
+        p.setPen(tone)
+        p.drawText(QRectF(x + offset, r.top(), w - offset - 8, r.height()), Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, int(w - offset - 8)))
+        p.restore()
+
+
+class RequestTable(QListView):
+    selected = Signal(object)
+    action = Signal(int, str)
+
+    def __init__(self, tokens, thumbs, parent=None):
+        super().__init__(parent)
+        self.model_ = RequestModel(self)
+        self.setModel(self.model_)
+        self.setItemDelegate(RowDelegate(self, tokens, thumbs))
+        self.setMouseTracking(True)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setAccessibleName('Requests')
+        if thumbs is not None:
+            thumbs.ready.connect(self.viewport().update)
+        self.selectionModel().currentChanged.connect(
+            lambda cur, _p: self.selected.emit(cur.data(VIEW_ROLE) if cur.isValid() else None))
+
+    def set_views(self, views):
+        current = self.currentIndex().data(VIEW_ROLE) if self.currentIndex().isValid() else None
+        self.model_.set_views(views)
+        ids = [v.id for v in views]
+        if current is not None and current.id in ids:
+            row = ids.index(current.id)
+        elif views:
+            row = 0
+        else:
+            self.selected.emit(None)
+            return
+        self.setCurrentIndex(self.model_.index(row))
+        # The same row can have a new state (placing -> next): always refresh the inspector.
+        self.selected.emit(views[row])
+
+    def contextMenuEvent(self, event):
+        index = self.indexAt(event.pos())
+        v = index.data(VIEW_ROLE) if index.isValid() else None
+        if v is None:
+            return
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        for name in ('open', 'wake', 'check', 'played', 'remove'):
+            if name in v.actions:
+                act = menu.addAction(icons.icon(ACTION_LABELS[name][0], qcolor(TEXT, 0.86), 16), ACTION_LABELS[name][1])
+                act.triggered.connect(lambda _=False, n=name: self.action.emit(v.id, n))
+        menu.exec(event.globalPos())
+
+
+class ChatModel(QAbstractListModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.entries = []
+
+    def set_entries(self, entries):
+        self.beginResetModel()
+        self.entries = list(entries)
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.entries)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        e = self.entries[index.row()]
+        if role == VIEW_ROLE:
+            return e
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole):
+            return f"{e['when']} @{e['who']}: {e['message']}" + (f". Spindle replied: {e['reply']}" if e.get('reply') else '')
+        return None
+
+
+class ChatDelegate(QStyledItemDelegate):
+    def __init__(self, view, tokens):
+        super().__init__(view)
+        self.view, self.tokens = view, tokens
+
+    def sizeHint(self, option, index):
+        e = index.data(VIEW_ROLE)
+        return QSize(300, 50 if e.get('reply') else 32)
+
+    def paint(self, p, option, index):
+        e = index.data(VIEW_ROLE)
+        tk = self.tokens()
+        r = QRectF(option.rect)
+        p.save()
+        p.setFont(fonts.font('number_small'))
+        p.setPen(qcolor(tk.faint))
+        p.drawText(QRectF(r.left(), r.top() + 6, 46, 18), Qt.AlignmentFlag.AlignLeft, e['when'])
+        x = r.left() + 52
+        p.setFont(fonts.font('handle'))
+        p.setPen(qcolor(tk.accent))
+        handle = '@' + e['who']
+        hw = p.fontMetrics().horizontalAdvance(handle + ' ')
+        p.drawText(QRectF(x, r.top() + 6, hw, 18), Qt.AlignmentFlag.AlignLeft, handle)
+        p.setFont(fonts.font('body'))
+        p.setPen(qcolor(TEXT, 0.9))
+        p.drawText(QRectF(x + hw, r.top() + 6, r.width() - hw - 60, 18), Qt.AlignmentFlag.AlignLeft,
+                   p.fontMetrics().elidedText(e['message'], Qt.TextElideMode.ElideRight, int(r.width() - hw - 60)))
+        if e.get('reply'):
+            p.setFont(fonts.font('small'))
+            p.setPen(qcolor(tk.muted))
+            p.drawText(QRectF(x, r.top() + 26, r.width() - 60, 18), Qt.AlignmentFlag.AlignLeft,
+                       p.fontMetrics().elidedText(e['reply'], Qt.TextElideMode.ElideRight, int(r.width() - 60)))
+        p.setPen(QPen(qcolor(TEXT, 0.06), 1))
+        p.drawLine(r.bottomLeft(), r.bottomRight())
+        p.restore()
+
+
+class ChatView(QListView):
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        self.model_ = ChatModel(self)
+        self.setModel(self.model_)
+        self.setItemDelegate(ChatDelegate(self, tokens))
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.setAccessibleName('Live chat')
+
+
+class Journey(QWidget):
+    """Request journey: only steps that really happened are marked done."""
+
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.steps = []          # (state: done|current|bad|todo, title, detail, when)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+
+    def _title_lines(self, title, state):
+        from PySide6.QtGui import QFontMetrics
+        fm = QFontMetrics(fonts.font('body_strong' if state in ('current', 'bad') else 'body'))
+        return 2 if fm.horizontalAdvance(title) > max(120, self.width() - 100) else 1
+
+    def set_steps(self, steps):
+        self.steps = steps
+        self.setMinimumHeight(sum((46 if d else 30) + 18 * (self._title_lines(t, s) - 1) for s, t, d, _ in steps))
+        self.setAccessibleName('Request journey: ' + '; '.join(
+            f"{t}{' (done)' if s == 'done' else ' (now)' if s in ('current', 'bad') else ''}" for s, t, _, _ in steps))
+        self.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.set_steps(self.steps)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tk = self.tokens()
+        y = 0
+        for state, title, detail, when in self.steps:
+            cy = y + 10
+            color = {'done': qcolor(tk.ok), 'current': qcolor(TEXT, 0.85), 'bad': qcolor(tk.bad)}.get(state, qcolor(TEXT, 0.35))
+            if state == 'done':
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(color)
+                p.drawEllipse(QRectF(2, cy - 6, 12, 12))
+            elif state == 'bad':
+                p.setPen(QPen(color, 1.4))
+                p.setBrush(qcolor(tk.bad, 0.2))
+                p.save()
+                p.translate(8, cy)
+                p.rotate(45)
+                p.drawRect(QRectF(-4.5, -4.5, 9, 9))
+                p.restore()
+            else:
+                p.setPen(QPen(color, 1.5))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QRectF(2.5, cy - 5.5, 11, 11))
+            p.setFont(fonts.font('body_strong' if state in ('current', 'bad') else 'body'))
+            p.setPen(qcolor(TEXT) if state != 'todo' else qcolor(tk.faint))
+            lines = self._title_lines(title, state)
+            p.drawText(QRectF(26, y + 1, self.width() - 100, 20 * lines),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), title)
+            if when:
+                p.setFont(fonts.font('number_small'))
+                p.setPen(qcolor(tk.faint))
+                p.drawText(QRectF(self.width() - 70, y, 70, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, when)
+            y += 22 + 18 * (lines - 1)
+            if detail:
+                p.setFont(fonts.font('small'))
+                p.setPen(qcolor(tk.muted) if state != 'bad' else qcolor(tk.bad))
+                p.drawText(QRectF(26, y - 2, self.width() - 30, 18), Qt.AlignmentFlag.AlignLeft,
+                           p.fontMetrics().elidedText(detail, Qt.TextElideMode.ElideRight, self.width() - 30))
+                y += 16
+            y += 8
+        p.end()
+
+
+def journey_steps(v, background: bool):
+    if v is None:
+        return []
+    received = ('done', 'Received in Twitch chat' if v.who.startswith('@') else 'Requested in Spindle', '', v.created)
+    matched = ('done', "Matched in Apple's catalog", 'Exact title and artist', '')
+    placed_title = 'Placed with Play Next and confirmed in Playing Next' if background else 'Added to Up Next and confirmed'
+    if v.key == 'removed':
+        return [received, matched, ('done', 'Removed from Spindle', v.detail, '')]
+    if v.key == 'played':
+        return [received, matched, ('done', placed_title if v.phase == 'verified' else 'In Apple Music', '', ''),
+                ('done', 'Played', '', '')]
+    waiting = {
+        'line': ('current', f"Waiting in Spindle's line, position {v.position}", v.label, 'now'),
+        'off': ('current', 'Waiting: automatic requests are off', 'Turn them on in Settings, Delivery.', 'now'),
+        'placing': ('current', 'Being placed with Play Next' if background else 'Being added to Apple Music', '', 'now'),
+        'checking': ('current', 'Sent to Apple Music, confirming', 'Spindle reads Playing Next and never sends it twice.', 'now'),
+        'look': ('bad', 'Needs a look', v.detail or 'Nothing was added. Check Playing Next, then mark it played or remove it.', 'now'),
+    }
+    if v.key == 'next':
+        return [received, matched, ('done', placed_title, '', ''), ('todo', 'Played', '', '')]
+    return [received, matched, waiting.get(v.key, waiting['line']), ('todo', placed_title, '', ''), ('todo', 'Played', '', '')]
+
+
+class Inspector(Panel):
+    action = Signal(int, str)
+
+    def __init__(self, ctx, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        tokens = ctx.tokens
+        self.view = None
+        col = vbox(self, (22, 22, 22, 20), 12)
+        head = hbox(spacing=16)
+        self.thumb = QLabel()
+        self.thumb.setFixedSize(96, 96)
+        head.addWidget(self.thumb, 0, Qt.AlignmentFlag.AlignTop)
+        info = vbox(spacing=2)
+        self.title = text('', 'inspector', wrap=True)
+        self.artist = text('', 'body')
+        self.album = text('', 'album_small', 'muted')
+        self.who = QLabel()
+        self.who.setFont(fonts.font('small'))
+        self.who.setTextFormat(Qt.TextFormat.RichText)
+        for w in (self.title, self.artist, self.album):
+            info.addWidget(w)
+        info.addSpacing(4)
+        info.addWidget(self.who)
+        head.addLayout(info, 1)
+        col.addLayout(head)
+        self.chat = text('', 'small', 'muted', wrap=True)
+        col.addWidget(self.chat)
+        col.addSpacing(4)
+        self.journey_title = text('Request journey', 'body_strong')
+        col.addWidget(self.journey_title)
+        self.journey = Journey(tokens)
+        col.addWidget(self.journey)
+        col.addStretch(1)
+        self.buttons = {}
+        grid = hbox(spacing=8)
+        for name, label, icon in (('open', 'Open in Apple Music', 'open'), ('wake', 'Wake delivery', 'retry'),
+                                  ('check', 'Check Playing Next', 'retry'), ('played', 'Mark played', 'check')):
+            b = button(label, icon=icon, tip=ACTION_LABELS[name][1])
+            b.clicked.connect(lambda _=False, n=name: self._act(n))
+            self.buttons[name] = b
+            grid.addWidget(b)
+        grid.addStretch(1)
+        col.addLayout(grid)
+        row2 = hbox(spacing=8)
+        remove = button('Remove from Spindle', icon='close', tip=ACTION_LABELS['remove'][1])
+        remove.clicked.connect(lambda: self._act('remove'))
+        self.buttons['remove'] = remove
+        row2.addWidget(remove)
+        row2.addStretch(1)
+        col.addLayout(row2)
+        self.note = text('', 'caption', 'faint', wrap=True)
+        col.addWidget(self.note)
+        self.empty = text('Select a request to see its journey and actions.', 'small', 'muted', wrap=True)
+        col.addWidget(self.empty)
+        self.show_view(None)
+
+    def _act(self, name):
+        if self.view is not None:
+            self.action.emit(self.view.id, name)
+
+    def show_view(self, v):
+        self.view = v
+        has = v is not None
+        for w in (self.thumb, self.title, self.artist, self.album, self.who, self.chat, self.journey_title,
+                  self.journey, self.note):
+            w.setVisible(has)
+        self.empty.setVisible(not has)
+        for name, b in self.buttons.items():
+            b.setVisible(has and name in v.actions)
+        if not has:
+            return
+        tk = self.ctx.tokens()
+        self.title.setText(v.title)
+        self.artist.setText(v.artist)
+        self.album.setText(v.album)
+        self.album.setVisible(bool(v.album))
+        accent = 'rgb({},{},{})'.format(*tk.accent[:3])
+        if v.who.startswith('@'):
+            when = f' at {v.created}' if v.created else ''
+            self.who.setText(f'Requested by <span style="color:{accent}; font-weight:600">{html.escape(v.who)}</span>{when}')
+        elif v.who == 'you':
+            self.who.setText('Added by you in Spindle')
+        else:
+            self.who.setText('')
+        message = self.ctx.chat_message_for(v)
+        self.chat.setText(f'Chat message: {message}' if message else '')
+        self.chat.setVisible(bool(message))
+        self.journey.set_steps(journey_steps(v, self.ctx.background_line()))
+        image = self.ctx.thumbs.image(v.track_id) if self.ctx.thumbs else None
+        self._paint_thumb(image, v)
+        if v.key == 'next':
+            self.note.setText("Removing it here doesn't take it out of Apple Music's Playing Next.")
+        elif v.key in ('line', 'off', 'look'):
+            self.note.setText("Removing it here doesn't touch Apple Music. It hasn't been sent there yet."
+                              if v.key != 'look' else "Nothing was added to Apple Music for this request.")
+        elif v.key in ('placing', 'checking'):
+            self.note.setText('Spindle confirms what Apple Music shows before marking it; it never sends it twice.')
+        else:
+            self.note.setText('')
+
+    def _paint_thumb(self, image, v):
+        from PySide6.QtGui import QPixmap
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(int(96 * dpr), int(96 * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        r = QRectF(0, 0, 96, 96)
+        if image is not None:
+            p.setClipPath(rounded(r, 8))
+            p.drawImage(r, image)
+        else:
+            placeholder(p, r, self.ctx.tokens(), v.title, 8)
+        p.end()
+        self.thumb.setPixmap(pm)
+
+
+class StudioPage(QWidget):
+    TABS = (('next', 'Up next'), ('look', 'Needs a look'), ('played', 'Played'), ('removed', 'Removed'), ('chat', 'Chat'))
+
+    def __init__(self, ctx, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        tokens = ctx.tokens
+        outer = hbox(self, (40, 24, 36, 24), 28)
+        left = vbox(spacing=12)
+        head = hbox(spacing=16)
+        self.mini_cover = CoverView(ctx.session, ctx.atmosphere, motion=False, shadow=False, radius=0.1)
+        self.mini_cover.setFixedSize(54, 54)
+        head.addWidget(self.mini_cover)
+        song = vbox(spacing=0)
+        self.song = text('Nothing playing', 'song', None)
+        self.song.setFont(fonts.font('song', 17))
+        self.song_sub = QLabel()
+        self.song_sub.setFont(fonts.font('small'))
+        self.song_sub.setTextFormat(Qt.TextFormat.RichText)
+        song.addWidget(self.song)
+        song.addWidget(self.song_sub)
+        head.addLayout(song)
+        self.progress = Progress(tokens, caption=False, compact=True)
+        self.progress.setMaximumWidth(240)
+        head.addSpacing(18)
+        head.addWidget(self.progress)
+        head.addStretch(1)
+        self.signals = SignalLine(tokens, keys=('twitch', 'delivery', 'requests'))
+        head.addWidget(self.signals)
+        left.addLayout(head)
+        left.addSpacing(6)
+        tabs = hbox(spacing=22)
+        self.tab_group = QButtonGroup(self)
+        self.tab_buttons = {}
+        for key, label in self.TABS:
+            b = QPushButton(label)
+            b.setProperty('tab', True)
+            b.setCheckable(True)
+            b.setFont(fonts.font('body'))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.tab_group.addButton(b)
+            self.tab_buttons[key] = b
+            tabs.addWidget(b)
+            b.toggled.connect(lambda on, k=key: on and self._tab(k))
+        tabs.addStretch(1)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('Find a request or a viewer')
+        self.search.setAccessibleName('Find a request or a viewer')
+        self.search.setFont(fonts.font('body'))
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(230)
+        self.search.setMaximumWidth(300)
+        self.search.textChanged.connect(lambda _t: self.refresh())
+        self.search.addAction(icons.icon('search', qcolor(TEXT, 0.55), 16), QLineEdit.ActionPosition.LeadingPosition)
+        tabs.addWidget(self.search)
+        left.addLayout(tabs)
+        self.stack = QStackedWidget()
+        table_page = QWidget()
+        tcol = vbox(table_page, spacing=0)
+        tcol.addWidget(TableHeader(tokens))
+        self.table = RequestTable(tokens, ctx.thumbs)
+        tcol.addWidget(self.table, 1)
+        self.empty = text('', 'small', 'muted', wrap=True)
+        self.empty.setContentsMargins(12, 18, 12, 18)
+        tcol.addWidget(self.empty)
+        self.foot = text('', 'small', 'faint', wrap=True)
+        self.foot.setContentsMargins(12, 10, 12, 0)
+        tcol.addWidget(self.foot)
+        self.stack.addWidget(table_page)
+        self.chat_full = ChatView(tokens)
+        self.stack.addWidget(self.chat_full)
+        left.addWidget(self.stack, 3)
+        lower = hbox(spacing=28)
+        chat_col = vbox(spacing=8)
+        ch = hbox()
+        ch.addWidget(text('Live chat', 'body_strong'))
+        ch.addStretch(1)
+        self.chat_hint = text('requests and Spindle’s replies', 'caption', 'faint')
+        ch.addWidget(self.chat_hint)
+        chat_col.addLayout(ch)
+        self.chat = ChatView(tokens)
+        chat_col.addWidget(self.chat, 1)
+        lower.addLayout(chat_col, 1)
+        delivery_col = vbox(spacing=8)
+        dh = hbox()
+        dh.addWidget(text('Delivery', 'body_strong'))
+        dh.addStretch(1)
+        self.mode = text('', 'caption', 'faint')
+        dh.addWidget(self.mode)
+        delivery_col.addLayout(dh)
+        self.steps_box = vbox(spacing=4)
+        delivery_col.addLayout(self.steps_box)
+        delivery_col.addSpacing(6)
+        self.rules = vbox(spacing=3)
+        delivery_col.addLayout(self.rules)
+        delivery_col.addStretch(1)
+        diag = hbox(spacing=8)
+        self.inspect_button = button('Inspect Apple Music', icon='inspect',
+                                     tip='Save a read-only, privacy-redacted report of Apple Music controls. '
+                                         'Nothing is uploaded automatically.')
+        self.records_button = button('Open attempt records', icon='folder',
+                                     tip='Open the folder with delivery attempt records and inspection reports.')
+        diag.addWidget(self.inspect_button)
+        diag.addWidget(self.records_button)
+        diag.addStretch(1)
+        delivery_col.addLayout(diag)
+        lower.addLayout(delivery_col, 1)
+        left.addLayout(lower, 2)
+        outer.addLayout(left, 1)
+        self.inspector = Inspector(ctx)
+        self.inspector.setMinimumWidth(360)
+        self.inspector.setMaximumWidth(440)
+        outer.addWidget(self.inspector)
+        self.table.selected.connect(self.inspector.show_view)
+        self.current_tab = 'next'
+        self.tab_buttons['next'].setChecked(True)
+
+    def _tab(self, key):
+        self.current_tab = key
+        self.stack.setCurrentIndex(1 if key == 'chat' else 0)
+        self.refresh()
+
+    def show_tab(self, key):
+        self.tab_buttons[key].setChecked(True)
+
+    def refresh(self):
+        ctx = self.ctx
+        query = self.search.text().strip().lower()
+
+        def matches(v):
+            return not query or query in v.title.lower() or query in v.artist.lower() or query in v.viewer.lower() \
+                or query in v.who.lower()
+        active = ctx.request_views()
+        past = ctx.past_views()
+        sets = {
+            'next': [v for v in active if v.key != 'look'],
+            'look': [v for v in active if v.key == 'look'],
+            'played': [v for v in past if v.key == 'played'],
+            'removed': [v for v in past if v.key == 'removed'],
+        }
+        chat = ctx.chat_entries()
+        for key, label in self.TABS:
+            n = len(chat) if key == 'chat' else len(sets[key])
+            self.tab_buttons[key].setText(f'{label}   {n}' if n else label)
+        if self.current_tab == 'chat':
+            entries = [e for e in chat if not query or query in e['who'].lower() or query in e['message'].lower()]
+            self.chat_full.model_.set_entries(entries)
+        else:
+            views = [v for v in sets[self.current_tab] if matches(v)]
+            self.table.set_views(views)
+            self.table.setVisible(bool(views))
+            empty = {'next': 'No requests waiting. Viewers can use !sr in chat, or request a song from Now.',
+                     'look': 'Nothing needs a look.',
+                     'played': 'Played requests appear here.',
+                     'removed': 'Requests removed from Spindle appear here.'}[self.current_tab]
+            self.empty.setText(('No requests match “%s”.' % self.search.text()) if query and sets[self.current_tab] else empty)
+            self.empty.setVisible(not views)
+            if self.current_tab == 'next' and views:
+                self.foot.setText('Spindle places one request at a time with Play Next, so songs play in this order '
+                                  'right after the current one.' if ctx.background_line() else
+                                  'Requests go to Apple Music in this order.')
+            else:
+                self.foot.setText('')
+        self.chat.model_.set_entries(chat[:20])
+        self._refresh_delivery()
+
+    def _refresh_delivery(self):
+        ctx = self.ctx
+        self.mode.setText(ctx.delivery_mode_text())
+        while self.steps_box.count():
+            item = self.steps_box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        steps = ctx.delivery_steps()[:5]
+        if not steps:
+            self.steps_box.addWidget(text('Delivery steps for the latest request appear here.', 'small', 'muted', wrap=True))
+        for when, message, kind in steps:
+            row = QWidget()
+            line = hbox(row, spacing=10)
+            dot = QLabel('●')
+            dot.setFont(fonts.font('caption'))
+            dot.setProperty('tone', 'bad' if kind == 'attention' else 'ok' if kind == 'confirmed' else 'muted')
+            line.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+            msg = text(message, 'small', None, wrap=True)
+            line.addWidget(msg, 1)
+            t = text(when, 'number_small', 'faint')
+            line.addWidget(t, 0, Qt.AlignmentFlag.AlignTop)
+            self.steps_box.addWidget(row)
+        while self.rules.count():
+            item = self.rules.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        for name, value in ctx.rules_summary():
+            row = QWidget()
+            line = hbox(row)
+            line.addWidget(text(name, 'small', 'muted'))
+            line.addStretch(1)
+            line.addWidget(text(value, 'small'))
+            self.rules.addWidget(row)
+
+    def set_song(self, track, attribution):
+        if track is None:
+            self.song.setText('Nothing playing')
+            self.song_sub.setText('')
+            return
+        self.song.setText(track.title)
+        tk = self.ctx.tokens()
+        accent = 'rgb({},{},{})'.format(*tk.accent[:3])
+        muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
+        who = attribution.who if attribution.kind == 'viewer' else ('you' if attribution.kind == 'you' else '')
+        extra = f' for <span style="color:{accent}; font-weight:600">{html.escape(who)}</span>' if who else ''
+        self.song_sub.setText(f'<span style="color:{muted}">{html.escape(track.artist or "")}</span>{extra}')

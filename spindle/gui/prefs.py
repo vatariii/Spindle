@@ -1,0 +1,73 @@
+"""Appearance and window preferences, stored in ui.json beside settings.json.
+
+Kept separate from the core Settings so the redesign never changes request,
+delivery or moderation settings or their defaults. Missing keys take the
+defaults below; explicit choices, once saved, are never reset on upgrade.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from ..settings import data_dir
+
+CHOICES = {
+    'motion_quality': ('smart', 'balanced', 'maximum'),
+    'motion_when_paused': ('freeze', 'loop'),
+    'atmosphere': ('off', 'static', 'subtle', 'cinematic', 'fluid'),
+    'listen_atmosphere': ('off', 'static', 'subtle', 'cinematic', 'fluid'),
+    'listen_layout': ('editorial', 'centered'),
+    'reduce_motion': ('system', 'on', 'off'),
+}
+
+
+@dataclass
+class UiPrefs:
+    animated_artwork: bool = True
+    motion_quality: str = 'smart'
+    motion_when_paused: str = 'freeze'
+    atmosphere: str = 'cinematic'          # dashboard and other pages
+    listen_atmosphere: str = 'fluid'       # the full-window Listen view
+    listen_layout: str = 'editorial'
+    reduce_motion: str = 'system'
+    compact_animation: bool = True
+    artwork_notice_seen: bool = False
+    motion_cache_mb: int = 1024
+    mini_on_top: bool = True
+    micro_on_top: bool = True
+    geometry: dict = field(default_factory=dict)   # window name -> [x, y, w, h, screen name]
+
+    @classmethod
+    def load(cls, directory: Path | None = None) -> 'UiPrefs':
+        path = (directory or data_dir()) / 'ui.json'
+        prefs = cls()
+        try:
+            raw = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return prefs
+        if not isinstance(raw, dict):
+            return prefs
+        if raw.get('atmosphere') == 'rich':
+            raw['atmosphere'] = 'cinematic'   # 0.7.0-alpha.1 called the default look "rich"
+        for name, default in asdict(prefs).items():
+            if name not in raw:
+                continue
+            value = raw[name]
+            if name in CHOICES and value not in CHOICES[name]:
+                continue
+            if isinstance(default, bool) and not isinstance(value, bool):
+                continue
+            if isinstance(default, int) and not isinstance(default, bool) and not isinstance(value, int):
+                continue
+            if isinstance(default, dict) and not isinstance(value, dict):
+                continue
+            setattr(prefs, name, value)
+        prefs.motion_cache_mb = max(128, min(int(prefs.motion_cache_mb), 8192))
+        return prefs
+
+    def save(self, directory: Path | None = None):
+        path = (directory or data_dir()) / 'ui.json'
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(asdict(self), indent=2), encoding='utf-8')
+        tmp.replace(path)
