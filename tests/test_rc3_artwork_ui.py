@@ -267,3 +267,22 @@ def test_listen_and_the_compact_players_refresh_once_for_a_burst_of_updates(qapp
     assert window.listen_window.title.text() == 'Another' or 'Another' in window.listen_window.title.toolTip()
     window.listen_window.close()
     pump(qapp, 0.2)
+
+
+
+def test_ffmpeg_plans_cover_decoding_for_a_few_cores(qapp):
+    """FFmpeg sizes its decoder from the core count: 16 frame threads for one cover video on this
+    PC (with Qt's 3 playback threads, half the app's threads). Cover videos are at most about
+    800 px at 24 fps; a few cores are plenty."""
+    import ctypes
+    import glob
+    import os
+    import sys
+    import PySide6
+    from spindle.gui import artwork
+    if sys.platform != 'win32' or not glob.glob(os.path.join(os.path.dirname(PySide6.__file__), 'avutil-*.dll')):
+        pytest.skip("Qt's bundled FFmpeg is a Windows DLL")
+    assert artwork.limit_decoder_threads() is True
+    lib = ctypes.CDLL(sorted(glob.glob(os.path.join(os.path.dirname(PySide6.__file__), 'avutil-*.dll')))[-1])
+    lib.av_cpu_count.restype = ctypes.c_int
+    assert lib.av_cpu_count() == artwork.DECODER_CPUS <= 4

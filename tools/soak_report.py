@@ -56,8 +56,13 @@ def analyse(rows, summary, warmup):
         'working_set_slope_mb_per_h': round(slope(hours, working), 2),
         'private_rise_mb': round(private[-1] - private[0], 1) if private else None,
         'handles_min': min(handles), 'handles_max': max(handles), 'handles_warm_avg': round(warm_handles, 1),
-        'handles_max_dev': round(max(abs(h - warm_handles) for h in handles), 1),
+        # The band is a leak check: active minutes against the (active) warm-up. Idle minutes are
+        # reported apart, because a paused cover stops its decoder threads and their handles.
+        'handles_max_dev': round(max(abs(r['handles'] - warm_handles) for r in active), 1),
+        'handles_max_dev_all_minutes': round(max(abs(h - warm_handles) for h in handles), 1),
+        'handles_idle_min': min((r['handles'] for r in idle), default=None),
         'handles_slope_per_h': round(slope(hours, handles), 2),
+        'handles_active_slope_per_h': round(slope([r['minute'] / 60 for r in active], [r['handles'] for r in active]), 2),
         'threads_min': min(threads), 'threads_max': max(threads),
         'threads_raw_max': max(threads_raw),
         'threads_instrumentation': max((r.get('threads_instrumentation', 0) for r in after), default=0),
@@ -87,6 +92,28 @@ def analyse(rows, summary, warmup):
         'qt': summary.get('qt'), 'network_blocked': summary.get('network_blocked'),
         'minutes_run': summary.get('minutes_run'), 'stopped_early': summary.get('stopped_early'),
     }
+    if after and 'private_mean_mb' in after[0]:
+        # Each minute's mean of 12 samples (every 5 s). The once-a-minute point sample swings by
+        # 100 MB or more depending on whether a cover video is decoding at that instant.
+        means = [r['private_mean_mb'] for r in after]
+        span_h = hours[-1] - hours[0] if len(hours) > 1 else 0
+        mean_slope = slope(hours, means)
+        result['private_mean_slope_mb_per_h'] = round(mean_slope, 2)
+        result['private_mean_fitted_rise_mb'] = round(mean_slope * span_h, 1)
+        result['private_low_slope_mb_per_h'] = round(slope(hours, [r['private_low_mb'] for r in after]), 2)
+        result['private_high_slope_mb_per_h'] = round(slope(hours, [r['private_high_mb'] for r in after]), 2)
+        first = [r['private_mean_mb'] for r in after if r['minute'] < after[0]['minute'] + 30]
+        last = [r['private_mean_mb'] for r in after if r['minute'] > after[-1]['minute'] - 30]
+        result['private_mean_first_30_min_mb'] = round(statistics.fmean(first), 1)
+        result['private_mean_last_30_min_mb'] = round(statistics.fmean(last), 1)
+        result['private_mean_window_rise_mb'] = round(statistics.fmean(last) - statistics.fmean(first), 1)
+        result['private_idle_levels_mb'] = [(round(r['minute']), r['private_mean_mb']) for r in idle]
+        if len(idle) >= 3:
+            result['private_idle_slope_mb_per_h'] = round(slope([r['minute'] / 60 for r in idle],
+                                                                [r['private_mean_mb'] for r in idle]), 2)
+        added_rows = [r['history_rows'] for r in after]
+        if added_rows and added_rows[-1] > added_rows[0]:
+            result['private_mean_kb_per_request'] = round(slope(added_rows, means) * 1024, 1)
     if after and 'heap_alloc_mb' in after[0]:
         result['heap_alloc_slope_mb_per_h'] = round(slope(hours, [r['heap_alloc_mb'] for r in after]), 2)
         result['heap_commit_slope_mb_per_h'] = round(slope(hours, [r['heap_commit_mb'] for r in after]), 2)
@@ -104,7 +131,9 @@ def chart(rows, warmup, title, path: Path, budget_mb=None):
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPen
     app = QGuiApplication.instance() or QGuiApplication([])
-    panels = [('Private memory (orange) and working set (grey), MB', [('private_mb', '#c2410c'), ('working_set_mb', '#64748b')]),
+    memory = ('Private memory, MB: mean of each minute (dark red) and the once-a-minute sample (orange)',
+              [('private_mb', '#fdba74'), ('private_mean_mb', '#991b1b')]) if 'private_mean_mb' in rows[0] else         ('Private memory (orange) and working set (grey), MB', [('private_mb', '#c2410c'), ('working_set_mb', '#64748b')])
+    panels = [memory,
               ('Handles', [('handles', '#1d4ed8')]), ('Threads', [('threads', '#047857')]),
               ('UI timer lateness per minute (ms): 95th percentile (violet) and maximum (pink)',
                [('late_p95_ms', '#7c3aed'), ('late_max_ms', '#db2777')])]

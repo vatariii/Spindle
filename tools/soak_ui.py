@@ -129,6 +129,50 @@ def thread_count():
     return n
 
 
+def thread_names():
+    """What the threads are, for the composition of the thread count: Python's names, Qt's thread
+    descriptions, otherwise the module each thread started in (FFmpeg's decoder threads, Windows')."""
+    import collections
+    ids = []
+    snap = ctypes.c_void_p(_k32.CreateToolhelp32Snapshot(0x4, 0))
+    entry = _TE32()
+    entry.dwSize = ctypes.sizeof(entry)
+    pid = os.getpid()
+    ok = _k32.Thread32First(snap, ctypes.byref(entry))
+    while ok:
+        if entry.th32OwnerProcessID == pid:
+            ids.append(entry.th32ThreadID)
+        ok = _k32.Thread32Next(snap, ctypes.byref(entry))
+    _k32.CloseHandle(snap)
+    python = {t.native_id: t.name for t in threading.enumerate()}
+    k32, ntdll = ctypes.windll.kernel32, ctypes.windll.ntdll
+    k32.OpenThread.restype = ctypes.c_void_p
+    names = collections.Counter()
+    for tid in ids:
+        name = python.get(tid)
+        if name is None:
+            handle = k32.OpenThread(0x0800 | 0x0040, False, tid)
+            if handle:
+                desc = ctypes.c_wchar_p()
+                if k32.GetThreadDescription(ctypes.c_void_p(handle), ctypes.byref(desc)) >= 0 and desc.value:
+                    name = desc.value
+                if desc:
+                    k32.LocalFree(desc)
+                if not name:
+                    start = ctypes.c_void_p()
+                    ntdll.NtQueryInformationThread(ctypes.c_void_p(handle), 9, ctypes.byref(start),
+                                                   ctypes.sizeof(start), None)
+                    module = ctypes.c_void_p()
+                    buffer = ctypes.create_unicode_buffer(260)
+                    if start.value and k32.GetModuleHandleExW(0x4 | 0x2, ctypes.c_void_p(start.value),
+                                                              ctypes.byref(module)):
+                        k32.GetModuleFileNameW(module, buffer, 260)
+                    name = '[' + (os.path.basename(buffer.value) or 'unknown') + ']'
+                k32.CloseHandle(ctypes.c_void_p(handle))
+        names[name or '[unknown]'] += 1
+    return dict(names.most_common())
+
+
 def handle_count():
     n = ctypes.c_ulong()
     _k32.GetProcessHandleCount(ctypes.c_void_p(_k32.GetCurrentProcess()), ctypes.byref(n))
@@ -813,7 +857,12 @@ def main():
         instrumentation_threads.add(threading.get_native_id())
         cpu_mark = (time.process_time(), time.perf_counter())
         next_sample = start + 60
+        next_memory = start + 5
+        memory_minute = []      # private MB every 5 s: a point sample per minute is mostly noise
         while not metrics_stop.wait(0.5):
+            if time.monotonic() >= next_memory:
+                next_memory += 5
+                memory_minute.append(memory_mb()[0])
             if time.monotonic() < next_sample:
                 continue
             next_sample += 60
@@ -821,9 +870,14 @@ def main():
             cpu = 100 * (c - cpu_mark[0]) / max(1e-6, w - cpu_mark[1])
             cpu_mark = (c, w)
             private, working = memory_mb()
+            minute_memory, memory_minute = memory_minute or [private], []
             allocated, committed = heap_mb()
             threads_now = thread_count()
             instrumentation = len(instrumentation_threads)
+            try:
+                composition = thread_names() if threads_now >= 38 else None
+            except Exception as error:
+                composition = {'error': str(error)[:120]}
             with lateness_lock:
                 late = list(lateness)
                 lateness.clear()
@@ -843,11 +897,15 @@ def main():
             row = {
                 'minute': round((time.monotonic() - start) / 60, 2), 'workload': workload, 'phase': ui_view['phase'],
                 'private_mb': round(private, 1), 'working_set_mb': round(working, 1),
+                'private_mean_mb': round(sum(minute_memory) / len(minute_memory), 1),
+                'private_low_mb': round(min(minute_memory), 1), 'private_high_mb': round(max(minute_memory), 1),
+                'private_points': len(minute_memory),
                 'heap_alloc_mb': round(allocated, 1), 'heap_commit_mb': round(committed, 1),
                 'cpu_one_core_pct': round(cpu, 2), 'cpu_all_cores_pct': round(cpu / 32, 3),
                 'handles': handle_count(), 'threads': threads_now,
                 'threads_instrumentation': instrumentation,
                 'threads_app': threads_now - instrumentation,
+                'thread_names': composition,
                 'late_p50_ms': pct(late, 50), 'late_p95_ms': pct(late, 95), 'late_max_ms': max(late) if late else 0,
                 'late_samples': len(late),
                 'motion_cache_mb': round(cache_bytes / 1048576, 1), 'motion_cache_entries': cache_entries,

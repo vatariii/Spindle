@@ -38,6 +38,36 @@ RELEASE_HIDDEN_MS = 30_000
 # (An empty value cannot be set on Windows, so a list of empty names is used.)
 HW_DECODING_ENV = 'QT_FFMPEG_DECODING_HW_DEVICE_TYPES'
 SOFTWARE_DECODING = ','
+# FFmpeg sizes its decoder from the number of cores: 16 frame threads for one cover video on a
+# 32-thread CPU, plus Qt's own 3 playback threads. Cover videos are at most about 800 px at
+# 24 fps, which a few cores decode easily, and fewer frame threads also hold fewer buffers.
+DECODER_CPUS = 4
+_decoder_cpus_set = False
+
+
+def limit_decoder_threads(cpus: int = DECODER_CPUS) -> bool:
+    """Ask Qt's bundled FFmpeg to plan decoding for a few cores (libavutil's av_cpu_force_count).
+
+    Process-wide and read when a decoder opens, so it is called before the first player is made.
+    Returns False when the library or the function is not there; nothing changes then.
+    """
+    global _decoder_cpus_set
+    if _decoder_cpus_set:
+        return True
+    try:
+        import ctypes
+        import glob
+        import PySide6
+        for path in sorted(glob.glob(os.path.join(os.path.dirname(PySide6.__file__), 'avutil-*.dll')), reverse=True):
+            force = ctypes.CDLL(path).av_cpu_force_count     # the DLL Qt's FFmpeg plugin loads
+            force.argtypes = [ctypes.c_int]
+            force.restype = None
+            force(int(cpus))
+            _decoder_cpus_set = True
+            return True
+    except (OSError, AttributeError, ImportError):
+        pass
+    return False
 
 SMART_TIERS = (('tiny', 360), ('small', 486), ('medium', 768), ('balanced', 1080))
 TIER_ORDER = {'tiny': 0, 'small': 1, 'medium': 2, 'balanced': 3, 'maximum': 4}
@@ -354,6 +384,7 @@ class ArtworkSession(QObject):
         if self._player is not None:
             return
         os.environ.setdefault(HW_DECODING_ENV, SOFTWARE_DECODING)
+        limit_decoder_threads()
         from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
         self._player = QMediaPlayer(self)
         self._sink = QVideoSink(self)
