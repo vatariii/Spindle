@@ -85,10 +85,11 @@ def test_request_actions_reach_the_original_handlers(window, monkeypatch):
     assert calls == [('open', SONG.url), ('send', rid), ('resolve', rid, 'played'), ('resolve', rid, 'removed')] * 3
 
 
-def test_removing_or_marking_played_changes_only_the_store_record(window):
+def test_removing_or_marking_played_changes_only_the_store_record(qapp, window):
     rid = add(window, SONG)
     window._request_action(rid, 'remove')
     assert window.store.active() == []
+    pump(qapp, 0.2)                          # the queue is redrawn in the next pass (RC3: bursts share one)
     assert window.now_page.thread.model_.views == []
 
 

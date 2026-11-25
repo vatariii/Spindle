@@ -414,3 +414,22 @@ def test_the_settings_page_is_styled_in_parts_of_a_few_milliseconds(qapp, window
         return type(w).__name__ in ('QScrollArea', 'QWidget', 'QScrollBar', 'Group')
     assert all(colourless(w) for w in fixed), sorted({(type(w).__name__, w.objectName()) for w in fixed if not colourless(w)})
     assert max(len(part.findChildren(QWidget)) for part in parts) <= 30
+
+
+def test_marking_several_requests_redraws_the_queue_once(qapp, window, monkeypatch):
+    """Marking five requests played in one go redrew the whole queue after each (12.5 ms each
+    with their store writes: 151 ms in the soak). The redraws now share one pass."""
+    ids = []
+    for n in range(5):
+        rid = window.store.add(Track(f'Mark {n}', 'Artist', '', 1, str(700 + n)), f'm{n}', f'm{n}', cooldown_seconds=0)[0]
+        ids.append(rid)
+    pump(qapp, 0.3)
+    calls = []
+    real = type(window).refresh_queue
+    monkeypatch.setattr(type(window), 'refresh_queue', lambda self: (calls.append(1), real(self)))
+    for rid in ids:
+        window._request_action(rid, 'played')
+    assert calls == []                                   # nothing redrawn inside the burst
+    pump(qapp, 0.3)
+    assert len(calls) == 1
+    assert not any(v.id in ids for v in window._views)   # the redraw shows all five gone

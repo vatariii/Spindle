@@ -736,7 +736,7 @@ class SpindleWindow(QMainWindow):
                 self.delivery_log.insert(0, (datetime.now().strftime('%H:%M:%S'), message, classify(message)))
                 del self.delivery_log[40:]
         if request_id is not None:
-            self.refresh_queue()
+            self._queue_redraw.start()      # status lines come in bursts: one redraw per pass
         self._update_signals()
         self._update_numbers()
 
@@ -792,7 +792,7 @@ class SpindleWindow(QMainWindow):
     def resolve(self, request_id, action):
         if self.store.change(request_id, action):
             self.log(f'Request #{request_id} marked {action}.')
-            self.refresh_queue()
+            self._queue_redraw.start()      # several marked together are redrawn once
 
     def save_diagnostics(self):
         """Collect controls in a background COM worker; leave Apple Music alone."""
