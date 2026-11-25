@@ -93,6 +93,11 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
                      else 'In Apple Music Up Next, confirmed')
             short = 'In Apple Music'
             detail = ''
+        elif r.status == 'pending' and r.delivery_phase == 'set_aside':
+            key = 'look'
+            label = 'Needs a look: Apple Music could not take this request. Nothing was added; retry it or remove it'
+            short = 'Needs a look'
+            detail = detail or r.last_reason
         elif r.delivery_phase == 'quarantined':
             key = 'look'
             label = 'Needs a look: check Playing Next, then mark it played or remove it'

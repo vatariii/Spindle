@@ -869,6 +869,7 @@ class SpindleWindow(QMainWindow):
         self.settings_page.flush()      # a settings edit still waiting to save is kept
         self.monitor.stop()
         self.auto_queue.stop()
+        self.native_queue.shutdown()    # calls that never started are cancelled, never sent
         if self.twitch: self.twitch.stop()
         for window in (self.listen_window, self.mini_window, self.micro_window):
             if window is not None:

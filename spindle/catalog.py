@@ -15,9 +15,63 @@ class CatalogError(RuntimeError):
     pass
 
 
+class CatalogUnavailable(CatalogError):
+    """Apple's catalog did not answer (offline, rate-limited or failing), as opposed to no match."""
+
+
+# Longest !sr text Spindle searches for, and the longest song link it reads.
+MAX_REQUEST_CHARS = 160
+MAX_LINK_CHARS = 2048
+
+
+# Latin letters with no Unicode decomposition. The original rule dropped them
+# ("Mø" became "m"); they now fold to their plain spelling, like accents do.
+_LATIN_FOLD = str.maketrans({'ø': 'o', 'æ': 'ae', 'œ': 'oe', 'ł': 'l', 'đ': 'd', 'ð': 'd', 'þ': 'th',
+                             'ı': 'i', 'ħ': 'h', 'ŋ': 'n', 'ŧ': 't', 'ĸ': 'k'})
+
+
+def _folds_accents(base: str) -> bool:
+    """Accents are ignored on Latin and Greek letters, as Spindle always did for Latin.
+
+    In other scripts a mark changes the letter (ば is not は, й is not и), so it is kept.
+    """
+    return unicodedata.name(base, '').startswith(('LATIN', 'GREEK'))
+
+
 def norm(text: str) -> str:
-    s = ''.join(c for c in unicodedata.normalize('NFKD', text.lower()) if not unicodedata.combining(c))
-    return ' '.join(re.findall(r'[a-z0-9]+', s))
+    """Song identity key: lower-case words of letters and digits in any script.
+
+    For ASCII text the result is identical to the original a-z/0-9 rule. Case,
+    full-width forms and Latin or Greek accents are folded; punctuation and
+    symbols separate words. Text with no letters or digits gives ''.
+    """
+    out, base = [], ''
+    for ch in unicodedata.normalize('NFKD', str(text or '').casefold()):
+        if unicodedata.combining(ch):
+            if base and not _folds_accents(base) and unicodedata.category(base)[0] in 'LN':
+                out.append(ch)
+            continue
+        base = ch
+        out.append(ch)
+    folded = unicodedata.normalize('NFC', ''.join(out)).translate(_LATIN_FOLD)
+    words, word = [], []
+    for ch in folded:
+        # Spacing modifier letters (ʻ ʼ ˈ …) separate words, as punctuation does:
+        # "Hawaiʻi" stays "hawai i", the same as the original rule.
+        if unicodedata.category(ch)[0] in 'LNM' and not 'ʰ' <= ch <= '˿':
+            word.append(ch)
+        elif word:
+            words.append(''.join(word))
+            word = []
+    if word:
+        words.append(''.join(word))
+    return ' '.join(words)
+
+
+def same_song(title_a: str, artist_a: str, title_b: str, artist_b: str) -> bool:
+    """Identical title and artist keys. An empty key never matches anything."""
+    ta, aa, tb, ab = norm(title_a), norm(artist_a), norm(title_b), norm(artist_b)
+    return bool(ta and aa and ta == tb and aa == ab)
 
 
 def track_from_api(item: dict) -> Track:
@@ -89,8 +143,7 @@ def prefer_standard_edition(chosen: Track, candidates: list[Track], query: str) 
     if not alternate(chosen):
         return chosen
     for track in candidates:
-        if (norm(track.title) == norm(chosen.title) and norm(track.artist) == norm(chosen.artist)
-                and not alternate(track)):
+        if same_song(track.title, track.artist, chosen.title, chosen.artist) and not alternate(track):
             return track
     return chosen
 
@@ -108,8 +161,7 @@ def prefer_variant(chosen: Track, candidates: list[Track], prefer_clean: bool) -
     if chosen.explicitness in (want, 'notExplicit'):
         return chosen
     for track in candidates:
-        if (track.explicitness == want and norm(track.title) == norm(chosen.title)
-                and norm(track.artist) == norm(chosen.artist)):
+        if track.explicitness == want and same_song(track.title, track.artist, chosen.title, chosen.artist):
             return track
     return chosen
 
@@ -148,7 +200,7 @@ def relevance(query: str, track: Track) -> float:
                     SequenceMatcher(None, q, title + ' ' + artist).ratio(),
                     SequenceMatcher(None, q, artist + ' ' + title).ratio())
     score = .67 * coverage + .33 * title_fit
-    if qt and set(title.split()).issubset(qt):
+    if qt and title and set(title.split()).issubset(qt):
         score += .12
     # Alternate versions rank lower unless the request asks for them: by name
     # ("live", "a cappella"), or by naming a guest artist credited on that
@@ -168,6 +220,31 @@ def relevance(query: str, track: Track) -> float:
     return score
 
 
+def title_evidence(query: str, track: Track) -> bool:
+    """The request names this song, not only its artist.
+
+    The track needs a non-empty title and artist, and the request must name a
+    word of the title that is not also a word of the artist ("the killers" does
+    not name "The Man"). Also accepted: the title written as consecutive words
+    ("mmm bop" for "MMMBop"), the whole title in scripts written without spaces,
+    and, for a song titled with the artist's own words, all of those words.
+    """
+    title = _unify_spellings(norm(track.title))
+    artist, q = norm(track.artist), _unify_spellings(norm(query))
+    if not title or not artist or not q:
+        return False
+    words, title_words, artist_words = q.split(), set(title.split()), set(artist.split())
+    distinct = title_words - artist_words
+    if not distinct:
+        return title_words <= set(words)
+    if distinct & set(words):
+        return True
+    compact = title.replace(' ', '')
+    if any(''.join(words[i:j]) == compact for i in range(len(words)) for j in range(i + 2, len(words) + 1)):
+        return True
+    return not re.search(r'[a-z]', title) and title in q
+
+
 class Catalog:
     def __init__(self, country='US', fetch=None):
         self.country = country
@@ -180,10 +257,12 @@ class Catalog:
             with urlopen(req, timeout=10) as r:
                 return json.loads(r.read().decode('utf-8'))
         except Exception as exc:
-            raise CatalogError('Apple catalog search is unavailable. Try again shortly.') from exc
+            raise CatalogUnavailable('Apple catalog search is unavailable. Try again shortly.') from exc
 
     def search(self, query: str) -> list[Track]:
-        query = query.strip()[:160]
+        query = query.strip()
+        # A song link is read in full (tracking parameters can make it long); text is capped.
+        query = query[:MAX_LINK_CHARS] if is_song_url(query) else query[:MAX_REQUEST_CHARS]
         if not query:
             raise CatalogError('Use !sr followed by a song and artist.')
         if is_song_url(query):
@@ -215,12 +294,12 @@ class Catalog:
     def _best_scored(self, query: str, tracks: list[Track]) -> Track:
         top = tracks[0]
         best_score = relevance(query, top)
-        if best_score < .73:
+        if best_score < .73 or not title_evidence(query, top):
             raise CatalogError('I could not confidently match that song. Add the artist or use an Apple Music song link.')
         if len(tracks) > 1:
             second = tracks[1]
-            if relevance(query, second) >= best_score - .035 and (
-                norm(second.title) != norm(top.title) or norm(second.artist) != norm(top.artist)
+            if relevance(query, second) >= best_score - .035 and not same_song(
+                second.title, second.artist, top.title, top.artist
             ):
                 raise CatalogError('Several songs matched. Please include the artist and title or use a direct song link.')
         return top

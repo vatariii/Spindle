@@ -18,10 +18,19 @@ import websockets
 
 SCOPES = 'user:read:chat user:write:chat'
 KEYRING_SERVICE = 'Spindle Twitch'
+# Reconnect waits after a dropped connection: 5 s, doubling to at most 2 minutes,
+# back to 5 s once a connection is welcomed again.
+RECONNECT_FIRST_SECONDS = 5
+RECONNECT_MAX_SECONDS = 120
+_TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
 
 
 class TwitchError(RuntimeError):
     pass
+
+
+class TwitchAuthError(TwitchError):
+    """The Twitch login was revoked, expired or lacks permission: reconnecting cannot fix it."""
 
 
 class TwitchClient:
@@ -57,7 +66,13 @@ class TwitchClient:
                 message = response.json().get('message', '')
             except ValueError:
                 message = ''
-            raise TwitchError(f'Twitch returned HTTP {response.status_code}: {message or response.text[:100]}')
+            text = f'Twitch returned HTTP {response.status_code}: {message or response.text[:100]}'
+            pending = any(word in text.lower() for word in ('authorization_pending', 'slow_down'))
+            if response.status_code in (401, 403) or (
+                    response.status_code == 400 and url.startswith(_TOKEN_URL) and not pending):
+                # Revoked, expired or missing permission: only a new login helps.
+                raise TwitchAuthError(text)
+            raise TwitchError(text)
         return response.json()
 
     @staticmethod
@@ -212,9 +227,16 @@ class TwitchClient:
         else:
             self.on_message(f'Replied to @{sender_name}: {response}')
 
+    async def _pause(self, seconds):
+        """Wait before reconnecting; returns early once stop() is called."""
+        end = time.monotonic() + seconds
+        while self.running and time.monotonic() < end:
+            await asyncio.sleep(min(0.25, max(0.0, end - time.monotonic())))
+
     async def _listen(self):
         connection_url = 'wss://eventsub.wss.twitch.tv/ws'
         reuse_subscription = False
+        delay = RECONNECT_FIRST_SECONDS
         while self.running:
             try:
                 async with websockets.connect(connection_url, ping_interval=20, ping_timeout=20) as ws:
@@ -236,6 +258,7 @@ class TwitchClient:
                                     'transport': {'method': 'websocket', 'session_id': session_id},
                                 })
                             reuse_subscription = False
+                            delay = RECONNECT_FIRST_SECONDS
                             self.on_status(f'Connected to Twitch chat as @{self.user_name}')
                         elif msg_type == 'notification' and metadata.get('subscription_type') == 'channel.chat.message':
                             if not self._first_seen(metadata.get('message_id')):
@@ -251,16 +274,24 @@ class TwitchClient:
                                 break
                             raise TwitchError('Twitch sent an invalid reconnect URL.')
                         elif msg_type == 'revocation':
-                            raise TwitchError('Twitch chat permission was revoked. Reconnect your account.')
+                            raise TwitchAuthError('Twitch chat permission was revoked.')
                     if reconnecting:
                         continue
                     connection_url = 'wss://eventsub.wss.twitch.tv/ws'
+            except TwitchAuthError:
+                # Retrying cannot fix a revoked or invalid login: stop and ask for a
+                # new one. The interface offers Reconnect Twitch, which signs in again.
+                self.on_status('Twitch connection failed: the Twitch login was revoked or has expired. '
+                               'Click Reconnect Twitch to sign in again.')
+                self.running = False
+                return
             except Exception as exc:
-                self.on_status(f'Twitch disconnected: {str(exc)[:180]}')
+                self.on_status(f'Twitch disconnected: {str(exc)[:160]} Reconnecting in {delay} s.')
                 connection_url = 'wss://eventsub.wss.twitch.tv/ws'
                 reuse_subscription = False
             if self.running:
-                await asyncio.sleep(5)
+                await self._pause(delay)
+                delay = min(delay * 2, RECONNECT_MAX_SECONDS)
 
     async def run(self):
         self.running = True

@@ -39,6 +39,10 @@ class AmbiguousSelection(RuntimeError):
     """Two equally ranked candidates; no automatic choice is made."""
 
 
+class QueryTooLong(ValueError):
+    """The title and artist cannot be searched in Apple Music (missing, or too long)."""
+
+
 def norm(text) -> str:
     value = unicodedata.normalize('NFKC', str(text or '')).translate(_QUOTES)
     return ' '.join(value.casefold().split())
@@ -90,7 +94,8 @@ def labels_match(labels: list[str], title: str, artist: str) -> bool:
 def search_query(title: str, artist: str) -> str:
     query = f'{title.strip()} {artist.strip()}'
     if not title.strip() or not artist.strip() or len(query) > MAX_QUERY_CHARS:
-        raise ValueError('Song title and artist are required and must be short enough to search.')
+        raise QueryTooLong(f'The song title and artist are needed and together must be at most {MAX_QUERY_CHARS} '
+                           'characters for Spindle to search Apple Music; this request cannot be searched.')
     return query
 
 

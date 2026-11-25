@@ -91,6 +91,10 @@ class PreAddAbort(RuntimeError):
         self.interference = interference
 
 
+class NoExactMatch(PreAddAbort):
+    """Apple Music's search never showed the exact recording; nothing was added."""
+
+
 @dataclass
 class Attempt:
     track: Track
@@ -199,7 +203,13 @@ class Uia2Backend:
             record['position'] = position
             result = self._run(attempt, gate)
         except PreAddAbort as exc:
-            result = Delivery(False, str(exc), interference=exc.interference)
+            result = Delivery(False, str(exc), interference=exc.interference,
+                              permanent=isinstance(exc, NoExactMatch) and not exc.interference)
+            self._record_state(attempt, record)
+        except m.QueryTooLong as exc:
+            result = self._failure(attempt, str(exc))
+            if not result.uncertain:
+                result = Delivery(False, result.reason, permanent=True)
             self._record_state(attempt, record)
         except (UnsupportedState, ValueError, m.QueueLayoutError, m.AmbiguousSelection) as exc:
             result = self._failure(attempt, str(exc))
@@ -228,7 +238,7 @@ class Uia2Backend:
                 if not result.interference and not streamer:
                     result = Delivery(result.verified, result.reason + ' Apple Music was un-minimized during '
                                       'the attempt; background delivery was paused.', result.uncertain, True,
-                                      result.add_attempted, result.warnings)
+                                      result.add_attempted, result.warnings, permanent=False)
         if focus_summary:
             warnings = tuple(focus_summary.get('warnings', ()))
             interference = bool(focus_summary.get('interference')) or result.interference
@@ -236,7 +246,8 @@ class Uia2Backend:
             if focus_summary.get('interference') and not result.interference:
                 reason += ' Apple Music took focus during the attempt; background delivery was paused.'
             result = Delivery(result.verified, reason, result.uncertain, interference,
-                              result.add_attempted, warnings)
+                              result.add_attempted, warnings,
+                              permanent=result.permanent and not interference and not result.uncertain)
         record.update(finished_utc=utc(), verified=result.verified, uncertain=result.uncertain,
                       add_attempted=result.add_attempted, interference=result.interference,
                       reason=result.reason)
@@ -812,6 +823,10 @@ class Uia2Backend:
         scrolled = False
         transient = ('Expected full requested results page', 'Main search ListView not uniquely visible',
                      'Search-result section identity unverified')
+        # "No exact match" is permanent only if the results page loaded and never
+        # showed the requested recording in the wanted variant. A page that never
+        # loaded, or a matching row that never became clickable, is transient.
+        page_loaded = wanted_seen = False
         while True:
             self.check(a)
             try:
@@ -821,6 +836,8 @@ class Uia2Backend:
                     raise
                 a.record['last_wait_reason'] = str(exc)
             else:
+                page_loaded = True
+                wanted_seen = wanted_seen or any(c.get('variant') == a.wanted for c in candidates)
                 a.record['candidates'] = [{k: c[k] for k in ('variant', 'visible', 'more_eligible', 'top', 'left')}
                                           for c in candidates]
                 chosen = m.choose_candidate(candidates, a.wanted)
@@ -840,7 +857,11 @@ class Uia2Backend:
                     self.sleep(0.8)
                     continue
             if time.monotonic() >= deadline:
-                raise PreAddAbort(
+                if not page_loaded or wanted_seen:
+                    raise PreAddAbort(
+                        'Apple Music search results did not finish loading, or the song could not be selected '
+                        'yet, so nothing was added. Spindle will try again.')
+                raise NoExactMatch(
                     f'Apple Music search did not show an exact {m.variant_label(a.wanted)} match for this song, '
                     'so nothing was added. Remixes, live recordings and other versions are never substituted.')
             self.sleep(0.5)

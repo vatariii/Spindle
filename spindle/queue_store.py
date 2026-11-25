@@ -11,6 +11,12 @@ safe to recover after crashes and timeouts:
 * ``verified``      -- the song was observed in Apple Music Playing Next.
 * ``quarantined``   -- repeated read-only checks could not resolve an
                        uncertain Add; the streamer is asked to check.
+* ``set_aside``     -- (on a *pending* row) nothing was ever added, and
+                       Apple Music could not take it after repeated tries
+                       (no exact match in its search, or too long to search).
+                       It keeps its place, viewer slot and duplicate
+                       protection but no longer blocks the line; the
+                       streamer can retry it or remove it.
 """
 import json
 import sqlite3
@@ -81,6 +87,37 @@ class QueueStore:
             rows = self.conn.execute("SELECT * FROM song_requests WHERE status='pending' ORDER BY id ASC").fetchall()
             return [self._request(row) for row in rows]
 
+    def deliverable(self) -> list[Request]:
+        """Pending requests the delivery worker may take, oldest first (not set aside)."""
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT * FROM song_requests WHERE status='pending' AND delivery_phase<>'set_aside' "
+                "ORDER BY id ASC"
+            ).fetchall()
+            return [self._request(row) for row in rows]
+
+    def set_aside(self, request_id: int, reason: str) -> bool:
+        """Stop automatic attempts for a pending request that was never sent."""
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET delivery_phase='set_aside', attempt_token='', last_reason=?, "
+                "updated_at=? WHERE id=? AND status='pending'",
+                (str(reason)[:500], utcnow().isoformat(), request_id),
+            )
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def return_to_line(self, request_id: int) -> bool:
+        """Retry a set-aside request; it goes back to its original place in line."""
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET delivery_phase='', updated_at=? "
+                "WHERE id=? AND status='pending' AND delivery_phase='set_aside'",
+                (utcnow().isoformat(), request_id),
+            )
+            self.conn.commit()
+            return cur.rowcount > 0
+
     def verifying(self) -> list[Request]:
         """Requests whose insert outcome may already have affected Apple Music.
 
@@ -110,7 +147,7 @@ class QueueStore:
             cur = self.conn.execute(
                 "UPDATE song_requests SET status='verifying', delivery_phase='claimed', "
                 "attempt_token=?, delivery_backend=?, before_snapshot='', updated_at=? "
-                "WHERE id=? AND status='pending'",
+                "WHERE id=? AND status='pending' AND delivery_phase<>'set_aside'",
                 (token, backend, utcnow().isoformat(), request_id),
             )
             self.conn.commit()
@@ -212,6 +249,30 @@ class QueueStore:
             self.conn.commit()
             return cur.rowcount > 0
 
+    def _check_limits(self, pending, viewer_id, max_queue, max_per_viewer, cooldown_seconds):
+        """Numeric request limits for viewers and moderators (never the broadcaster)."""
+        if len(pending) >= max_queue:
+            raise QueueError('The request queue is full right now.')
+        if sum(p.viewer_id == viewer_id for p in pending) >= max_per_viewer:
+            raise QueueError(f'You already have {max_per_viewer} pending requests.')
+        if cooldown_seconds:
+            last = self.conn.execute(
+                'SELECT created_at FROM song_requests WHERE viewer_id=? ORDER BY id DESC LIMIT 1',
+                (viewer_id,)
+            ).fetchone()
+            if last:
+                elapsed = (utcnow() - datetime.fromisoformat(last['created_at'])).total_seconds()
+                if elapsed < cooldown_seconds:
+                    raise QueueError(f'Please wait {int(cooldown_seconds - elapsed) + 1}s before requesting again.')
+
+    def check_admission(self, viewer_id: str, max_queue=30, max_per_viewer=2, cooldown_seconds=90,
+                        *, is_broadcaster: bool = False) -> None:
+        """The limits add() would apply, checked before a catalog search. add() checks them again."""
+        if is_broadcaster:
+            return
+        with self.lock:
+            self._check_limits(self.active(), viewer_id, max_queue, max_per_viewer, cooldown_seconds)
+
     def add(self, track: Track, viewer_id: str, viewer_name: str,
             max_queue=30, max_per_viewer=2, cooldown_seconds=90,
             *, is_broadcaster: bool = False) -> tuple[int, int]:
@@ -227,19 +288,8 @@ class QueueStore:
                 raise QueueError('The request queue is full right now.')
             if any(p.track_id == track.track_id for p in pending):
                 raise QueueError('That song is already in the request queue.')
-            if not is_broadcaster and sum(
-                p.viewer_id == viewer_id for p in pending
-            ) >= max_per_viewer:
-                raise QueueError(f'You already have {max_per_viewer} pending requests.')
-            if cooldown_seconds and not is_broadcaster:
-                last = self.conn.execute(
-                    'SELECT created_at FROM song_requests WHERE viewer_id=? ORDER BY id DESC LIMIT 1',
-                    (viewer_id,)
-                ).fetchone()
-                if last:
-                    elapsed = (utcnow() - datetime.fromisoformat(last['created_at'])).total_seconds()
-                    if elapsed < cooldown_seconds:
-                        raise QueueError(f'Please wait {int(cooldown_seconds - elapsed) + 1}s before requesting again.')
+            if not is_broadcaster:
+                self._check_limits(pending, viewer_id, max_queue, max_per_viewer, cooldown_seconds)
             cursor = self.conn.execute('''INSERT INTO song_requests
                 (title,artist,album,duration_ms,track_id,url,viewer_id,viewer_name,status,created_at,
                  explicitness,clean_requested)
@@ -259,6 +309,14 @@ class QueueStore:
                 "AND status IN ('pending','verifying','queued')",
                 (status, request_id),
             )
+            self.conn.commit()
+            return cursor.rowcount > 0
+
+    def remove_pending(self, request_id: int) -> bool:
+        """Remove a request only while nothing has been sent to Apple Music for it."""
+        with self.lock:
+            cursor = self.conn.execute(
+                "UPDATE song_requests SET status='removed' WHERE id=? AND status='pending'", (request_id,))
             self.conn.commit()
             return cursor.rowcount > 0
 

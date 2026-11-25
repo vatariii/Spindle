@@ -91,41 +91,120 @@ class CoreSettingsForm(QObject):
 
     def load(self, settings):
         self.settings = settings
+        self._show(settings, only_changed=False)
+
+    def _show(self, settings, only_changed: bool):
         widgets = (self.client, self.max_queue, self.per_viewer, self.cooldown, self.duration) + self.switches()
+        wanted = self._values_of(settings)
+        current = self._values()
         for w in widgets:
             w.blockSignals(True)
-        self.client.setText(settings.twitch_client_id)
-        self.max_queue.setValue(settings.max_queue)
-        self.per_viewer.setValue(settings.max_per_viewer)
-        self.cooldown.setValue(settings.cooldown_seconds)
-        self.duration.setValue(settings.max_duration_minutes)
-        self.enabled.setChecked(settings.requests_enabled)
-        self.native_queue_enabled.setChecked(settings.native_queue_enabled)
-        self.protect_foreground.setChecked(settings.protect_foreground)
-        self.allow_focus_handoff.setChecked(settings.allow_focus_handoff and not settings.protect_foreground)
-        self.background_alpha.setChecked(settings.background_delivery_alpha)
+        setters = {
+            'twitch_client_id': self.client.setText, 'max_queue': self.max_queue.setValue,
+            'max_per_viewer': self.per_viewer.setValue, 'cooldown_seconds': self.cooldown.setValue,
+            'max_duration_minutes': self.duration.setValue, 'requests_enabled': self.enabled.setChecked,
+            'native_queue_enabled': self.native_queue_enabled.setChecked,
+            'protect_foreground': self.protect_foreground.setChecked,
+            'background_delivery_alpha': self.background_alpha.setChecked,
+            'allow_focus_handoff': self.allow_focus_handoff.setChecked,
+        }
+        for key, setter in setters.items():
+            if not only_changed or current[key] != wanted[key]:
+                setter(wanted[key])
         for w in widgets:
             w.blockSignals(False)
             if isinstance(w, Switch):
                 w._pos = 1.0 if w.isChecked() else 0.0
                 w.update()
+        self._loaded = self._values()
+
+    @staticmethod
+    def _values_of(settings) -> dict:
+        return {
+            'twitch_client_id': settings.twitch_client_id, 'max_queue': settings.max_queue,
+            'max_per_viewer': settings.max_per_viewer, 'cooldown_seconds': settings.cooldown_seconds,
+            'max_duration_minutes': settings.max_duration_minutes, 'requests_enabled': settings.requests_enabled,
+            'native_queue_enabled': settings.native_queue_enabled, 'protect_foreground': settings.protect_foreground,
+            'background_delivery_alpha': settings.background_delivery_alpha,
+            'allow_focus_handoff': settings.allow_focus_handoff and not settings.protect_foreground,
+        }
+
+    def _values(self) -> dict:
+        return {
+            'twitch_client_id': self.client.text().strip(), 'max_queue': self.max_queue.value(),
+            'max_per_viewer': self.per_viewer.value(), 'cooldown_seconds': self.cooldown.value(),
+            'max_duration_minutes': self.duration.value(), 'requests_enabled': self.enabled.isChecked(),
+            'native_queue_enabled': self.native_queue_enabled.isChecked(),
+            'protect_foreground': self.protect_foreground.isChecked(),
+            'background_delivery_alpha': self.background_alpha.isChecked(),
+            'allow_focus_handoff': self.allow_focus_handoff.isChecked(),
+        }
+
+    def edited_values(self) -> dict:
+        """Only the fields changed in the form since it last showed the settings.
+
+        A change made elsewhere meanwhile (a moderator's !sr on/off, background
+        delivery pausing itself) is therefore never overwritten by a stale form.
+        """
+        loaded = getattr(self, '_loaded', None)
+        values = self._values()
+        if loaded is None:
+            return values
+        return {k: v for k, v in values.items() if v != loaded[k]}
 
     def apply_to(self, settings):
-        """Copy the form into settings exactly as the original dialog's accept() did (without saving)."""
-        settings.twitch_client_id = self.client.text().strip()
-        settings.max_queue = self.max_queue.value()
-        settings.max_per_viewer = self.per_viewer.value()
-        settings.cooldown_seconds = self.cooldown.value()
-        settings.max_duration_minutes = self.duration.value()
-        settings.requests_enabled = self.enabled.isChecked()
-        settings.native_queue_enabled = self.native_queue_enabled.isChecked()
-        settings.protect_foreground = self.protect_foreground.isChecked()
-        settings.background_delivery_alpha = self.background_alpha.isChecked()
-        settings.allow_focus_handoff = (
-            self.allow_focus_handoff.isChecked()
-            and not settings.protect_foreground
-            and not settings.background_delivery_alpha
-        )
+        """Copy the edited fields into settings as the original dialog's accept() did (without saving)."""
+        edited = self.edited_values()
+        for key, value in edited.items():
+            if key != 'allow_focus_handoff':
+                setattr(settings, key, value)
+        if edited.keys() & {'allow_focus_handoff', 'protect_foreground', 'background_delivery_alpha'}:
+            settings.allow_focus_handoff = (
+                self.allow_focus_handoff.isChecked()
+                and not settings.protect_foreground
+                and not settings.background_delivery_alpha
+            )
+
+    def sync_external(self, settings):
+        """Show changes made elsewhere while keeping fields the user is still editing."""
+        self.settings = settings
+        loaded = getattr(self, '_loaded', None)
+        if loaded is None:
+            self._show(settings, only_changed=False)
+            return
+        edited = self.edited_values()
+        wanted = self._values_of(settings)
+        changed = {k for k, v in wanted.items() if k not in edited and v != loaded[k]}
+        if not changed:
+            return
+        keep = dict(self._values())
+        self._show(settings, only_changed=True)          # updates every differing widget
+        for key in edited:                               # ...then restores the user's edits
+            self._restore(key, keep[key])
+        self._loaded = {**loaded, **{k: wanted[k] for k in changed}}
+
+    def _restore(self, key, value):
+        widget = {'twitch_client_id': self.client, 'max_queue': self.max_queue, 'max_per_viewer': self.per_viewer,
+                  'cooldown_seconds': self.cooldown, 'max_duration_minutes': self.duration,
+                  'requests_enabled': self.enabled, 'native_queue_enabled': self.native_queue_enabled,
+                  'protect_foreground': self.protect_foreground, 'background_delivery_alpha': self.background_alpha,
+                  'allow_focus_handoff': self.allow_focus_handoff}[key]
+        widget.blockSignals(True)
+        if key == 'twitch_client_id':
+            widget.setText(value)
+        elif isinstance(value, bool):
+            widget.setChecked(value)
+            if isinstance(widget, Switch):
+                widget._pos = 1.0 if value else 0.0
+                widget.update()
+        else:
+            widget.setValue(value)
+        widget.blockSignals(False)
+
+    def mark_saved(self, settings):
+        """After a save: show any change made elsewhere and make the saved values the new baseline."""
+        self.settings = settings
+        self._show(settings, only_changed=True)
 
     def differs_from(self, settings) -> bool:
         from copy import copy

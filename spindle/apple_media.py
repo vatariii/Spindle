@@ -3,6 +3,7 @@
 No claim of ability to modify Apple Music Up Next. No Windows focus stealing.
 """
 import asyncio
+import time
 from .models import Track
 
 ARTIST_ALBUM_SEPARATORS = (' — ', ' – ')
@@ -31,6 +32,33 @@ def split_artist_album(artist: str, album: str) -> tuple[str, str]:
 MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024
 THUMBNAIL_TRIES = 3
 THUMBNAIL_TIMEOUT = 3.0     # seconds; a stalled read must never hold up song detection
+MEDIA_TIMEOUT = 5.0         # seconds Windows gets to answer a media-session call
+POLL_SECONDS = 2.0
+MANAGER_RETRY_SECONDS = 10.0
+
+
+class MediaTimeout(TimeoutError):
+    """Windows did not answer a media-session call in time; the call was cancelled."""
+
+
+async def bounded(operation, seconds: float):
+    """Await a Windows async operation for at most `seconds`.
+
+    On timeout the operation is cancelled (IAsyncInfo.Cancel) and MediaTimeout is
+    raised. No thread is involved, so a hung call strands nothing.
+    """
+    async def wait():
+        return await operation
+    try:
+        return await asyncio.wait_for(wait(), seconds)
+    except asyncio.TimeoutError:
+        cancel = getattr(operation, 'cancel', None)
+        if callable(cancel):
+            try:
+                cancel()
+            except Exception:
+                pass
+        raise MediaTimeout(f'Windows did not answer within {seconds:g} s') from None
 
 
 async def read_thumbnail(props) -> bytes | None:
@@ -68,6 +96,23 @@ class AppleMusicMonitor:
         self._details_key = None
         self._thumbnail_tries = 0
         self._none_reported = False
+        self._last_error = None
+
+    def _report_error(self, message: str):
+        """Report a problem once; a different problem is always reported."""
+        if message != self._last_error:
+            self._last_error = message
+            self.on_status(message)
+
+    def _recovered(self):
+        if self._last_error is not None:
+            self._last_error = None
+            self.on_status('Apple Music playback reading recovered.')
+
+    async def _pause(self, seconds):
+        end = time.monotonic() + seconds
+        while self.running and time.monotonic() < end:
+            await asyncio.sleep(min(0.25, max(0.0, end - time.monotonic())))
 
     async def run(self):
         self.running = True
@@ -79,11 +124,17 @@ class AppleMusicMonitor:
         except ImportError:
             self.on_status('Windows media dependency unavailable. Install requirements on Windows.')
             return
-        try:
-            manager = await Manager.request_async()
-        except Exception as exc:
-            self.on_status(f'Windows media session unavailable: {exc}')
+        manager = None
+        while self.running and manager is None:
+            try:
+                manager = await bounded(Manager.request_async(), MEDIA_TIMEOUT)
+            except Exception as exc:
+                # Retry instead of giving up for the rest of the session.
+                self._report_error(f'Windows media session unavailable: {exc}')
+                await self._pause(MANAGER_RETRY_SECONDS)
+        if manager is None:
             return
+        self._last_error = None
         self.on_status('Watching Apple Music playback')
         previous = object()
         while self.running:
@@ -94,7 +145,7 @@ class AppleMusicMonitor:
                            and 'music' in s.source_app_user_model_id.lower()]
                 if matches:
                     session = matches[0]
-                    props = await session.try_get_media_properties_async()
+                    props = await bounded(session.try_get_media_properties_async(), MEDIA_TIMEOUT)
                     info = session.get_playback_info()
                     timeline = session.get_timeline_properties()
                     artist, album = split_artist_album(props.artist, props.album_title)
@@ -106,6 +157,7 @@ class AppleMusicMonitor:
                     )
                     if not current.title:
                         current = None
+                self._recovered()
                 if current != previous:
                     self.on_track(current)
                     previous = current
@@ -113,8 +165,8 @@ class AppleMusicMonitor:
                     await self._report_details(current, props if matches else None,
                                                timeline if matches else None)
             except Exception as exc:
-                self.on_status(f'Could not read Apple Music playback: {exc}')
-            await asyncio.sleep(2)
+                self._report_error(f'Could not read Apple Music playback: {exc}')
+            await self._pause(POLL_SECONDS)
 
     async def _report_details(self, current, props, timeline):
         if current is None or props is None:

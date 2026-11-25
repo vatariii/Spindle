@@ -17,6 +17,16 @@ _UNSET = object()
 
 QUARANTINE_AFTER_CHECKS = 6
 
+# A request that Apple Music cannot take (Delivery.permanent: no exact match in
+# its search, or too long to search) is set aside after this many such
+# failures, so it stops blocking the requests behind it. Three, at least a
+# minute apart, rules out a search that was slow once or a brief network
+# problem, while the line waits only about two minutes. Other failures
+# (focus protection, interference, Apple Music closed, accessibility errors,
+# timeouts) never count and keep the normal retry policy.
+PERMANENT_FAILURE_LIMIT = 3
+PERMANENT_RETRY_SECONDS = 60.0
+
 
 class AutoQueueService:
     # Without song information from Windows there is no song change to wait
@@ -49,6 +59,7 @@ class AutoQueueService:
         self.thread = None
         self.next_retry = {}
         self.failure_count = {}
+        self.permanent_failures = {}
         self._last_error = {}
 
     def start(self):
@@ -64,6 +75,11 @@ class AutoQueueService:
         if request_id is not None:
             self.next_retry.pop(request_id, None)
             self.failure_count.pop(request_id, None)
+            self.permanent_failures.pop(request_id, None)
+            # Retry from Spindle: a set-aside request goes back to its place in line.
+            return_to_line = getattr(self.store, 'return_to_line', None)
+            if callable(return_to_line) and return_to_line(request_id):
+                self.on_change()
         self.wake_event.set()
 
     def stop(self):
@@ -101,6 +117,10 @@ class AutoQueueService:
         """Observed interference: stop using the alpha path until re-enabled."""
         if not self.alpha_tripped:
             self.alpha_tripped = True
+            # Stop background calls at once, before the interface processes the
+            # pause; the streamer's Settings choice turns it back on (reset_alpha).
+            if hasattr(self.native_queue, 'background_alpha'):
+                self.native_queue.background_alpha = False
             self.on_status(
                 'Background delivery paused: ' + str(reason)[:200]
                 + ' Requests are still saved. To turn it back on, tick Background delivery in '
@@ -163,6 +183,15 @@ class AutoQueueService:
         except Exception as exc:
             from .native_queue import Delivery
             result = Delivery(False, type(exc).__name__)
+        if getattr(result, 'interference', False):
+            # Apple Music came to the front during the check: the same rule as an
+            # attempt. Pause background delivery; the request stays verification-only,
+            # and the check is not counted as evidence that the song is absent.
+            self._trip(result.reason)
+            self.next_retry[request_id] = time.monotonic() + 30
+            self.on_change()
+            self._wait(3)
+            return
         if result.verified:
             if self.store.mark_queued(request_id):
                 self.on_status(
@@ -205,7 +234,7 @@ class AutoQueueService:
             self._reconcile(verifying[0])
             return
 
-        pending = self.store.pending()
+        pending = self.store.deliverable()
         if not pending:
             self._wait(2)
             return
@@ -393,6 +422,7 @@ class AutoQueueService:
                 delivery = Delivery(False, 'Apple Music did not respond before Add to Queue, so nothing '
                                     'was added. ' + delivery.reason)
             elif not released:
+                # add_in_flight was committed: verification-only, never permanent.
                 delivery = Delivery(False, delivery.reason, uncertain=True,
                                     interference=delivery.interference,
                                     add_attempted=delivery.add_attempted, warnings=delivery.warnings)
@@ -432,6 +462,10 @@ class AutoQueueService:
             released = self.store.release_unsubmitted(request_id)
         if released:
             self.on_change()
+        if getattr(delivery, 'permanent', False) and not delivery.interference:
+            if not self._count_permanent(request_id, track, delivery):
+                self._wait(3)
+            return
         self._quiet_status(
             request_id, delivery.reason,
             f'Automatic queue request #{request_id} pending; '
@@ -439,3 +473,30 @@ class AutoQueueService:
         )
         self._backoff(request_id)
         self._wait(3)
+
+    def _count_permanent(self, request_id, track, delivery) -> bool:
+        """Count a failure Apple Music cannot recover from; set the request aside at the limit."""
+        count = self.permanent_failures.get(request_id, 0) + 1
+        self.permanent_failures[request_id] = count
+        if count < PERMANENT_FAILURE_LIMIT:
+            self._quiet_status(
+                request_id, delivery.reason,
+                f'Request #{request_id} could not be placed ({count} of {PERMANENT_FAILURE_LIMIT} tries); '
+                'Spindle tries again in a minute.',
+            )
+            self._backoff(request_id, minimum=PERMANENT_RETRY_SECONDS)
+            return False
+        if self.store.set_aside(request_id, delivery.reason):
+            reason = str(delivery.reason).strip()[:200]
+            if reason and not reason.endswith(('.', '!', '?')):
+                reason += '.'
+            self.on_status(
+                f'Request #{request_id} ({track.title} — {track.artist}) was set aside after '
+                f'{PERMANENT_FAILURE_LIMIT} tries. {reason} Nothing was added to Apple Music, and the '
+                'next request goes ahead. Retry it in Spindle or remove it.'
+            )
+            self.on_change()
+        for table in (self.next_retry, self.failure_count, self.permanent_failures, self._last_error):
+            table.pop(request_id, None)
+        self.wake()
+        return True

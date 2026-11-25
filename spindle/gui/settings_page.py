@@ -252,6 +252,7 @@ class SettingsPage(QWidget):
         self.saved_note = text('Changes are saved automatically.', 'caption', 'faint')
         self.saved_note.setContentsMargins(12, 14, 0, 0)
         nav.insertWidget(nav.count() - 1, self.saved_note)     # under the section list, above the stretch
+        self._unsaved = False
         self._save_timer = QTimer(self, singleShot=True, interval=700)
         self._save_timer.timeout.connect(self._save)
         self._note_timer = QTimer(self, singleShot=True, interval=2500)
@@ -280,9 +281,10 @@ class SettingsPage(QWidget):
     def _save(self):
         """Save the core settings exactly as the dialog's Save did, then apply them."""
         self._save_timer.stop()
-        if not self.form.differs_from(self.ctx.settings):
+        if not self.form.differs_from(self.ctx.settings) and not self._unsaved:
             return
         self.form.apply_to(self.ctx.settings)
+        self.form.mark_saved(self.ctx.settings)
         try:
             self.ctx.settings.save()
         except OSError:
@@ -290,17 +292,25 @@ class SettingsPage(QWidget):
             try:
                 self.ctx.settings.save()
             except OSError:
-                self.saved_note.setText('Could not save to disk; your changes apply until Spindle closes.')
+                # Applied now, written later: Spindle tries again shortly and on close.
+                self._unsaved = True
+                QTimer.singleShot(5000, self._retry_save)
+                self.saved_note.setText('Could not save to disk yet; Spindle will try again.')
                 self._note_timer.start()
                 self.saved.emit()     # apply them anyway, as the dialog's Save would have
                 return
+        self._unsaved = False
         self.saved_note.setText('Saved')
         self._note_timer.start()
         self.saved.emit()
 
     def flush(self):
-        """Save an edit that is still waiting for its short delay."""
-        if self._save_timer.isActive():
+        """Save an edit that is still waiting for its short delay (or one that failed to save)."""
+        if self._save_timer.isActive() or self._unsaved:
+            self._save()
+
+    def _retry_save(self):
+        if self._unsaved:
             self._save()
 
     @property
@@ -308,13 +318,15 @@ class SettingsPage(QWidget):
         return self._save_timer.isActive()
 
     def reload(self):
-        self._save_timer.stop()
-        self.form.load(self.ctx.settings)
+        """Show settings changed elsewhere; an edit still waiting to save is kept and saved as usual."""
+        if self.pending:
+            self.form.sync_external(self.ctx.settings)
+        else:
+            self.form.load(self.ctx.settings)
 
     def sync_from_settings(self):
-        """Show a change made elsewhere (a moderator's !sr on/off), unless an edit is waiting to save."""
-        if not self.pending:
-            self.form.load(self.ctx.settings)
+        """Show a change made elsewhere (a moderator's !sr on/off), keeping any edit waiting to save."""
+        self.reload()
 
     def hideEvent(self, event):
         self.flush()

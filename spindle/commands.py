@@ -1,12 +1,26 @@
 """Pure Twitch command logic. All responses distinguish request queue from Apple Music."""
 import re
+import time
 from dataclasses import replace
 from threading import RLock
-from .catalog import Catalog, CatalogError, norm, split_clean_request, is_song_url
+from .catalog import (Catalog, CatalogError, CatalogUnavailable, MAX_LINK_CHARS, MAX_REQUEST_CHARS, norm,
+                      split_clean_request, is_song_url)
 from .models import Track
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
 from .native_queue import NativeQueueBridge, played_track_match
+from .uia2.matching import MAX_QUERY_CHARS
+
+
+# After a viewer's search finds nothing, that viewer waits this long before
+# searching again (others are unaffected; the broadcaster never waits). A
+# successful request never starts it, so request limits are unchanged.
+SEARCH_RETRY_SECONDS = 10
+# After Apple's catalog fails to answer, viewers' searches pause this long so
+# an outage or rate limit is not hammered by every waiting viewer.
+CATALOG_PAUSE_SECONDS = 15
+# !remove N refers to the list that person last saw with !queue, kept this long.
+LISTING_KEEP_SECONDS = 30 * 60
 
 
 class CommandEngine:
@@ -20,7 +34,12 @@ class CommandEngine:
         self._lock = RLock()
         self.native_queue = native_queue
         self.on_status = on_status or (lambda message: None)
+        # The last song seen *playing*. Kept across pauses and moments with no
+        # song so that A -> paused -> B still counts as a change to B.
         self._previous_playing_key = None
+        self._failed_search = {}            # viewer id -> time of their last search that found nothing
+        self._catalog_paused_until = 0.0
+        self._listings = {}                 # user id -> (time, request ids in their last !queue order)
         # When the desktop app runs, the background worker handles delivery.
         # Keep direct native delivery for existing headless integration tests.
         self.deferred_native_delivery = False
@@ -30,9 +49,11 @@ class CommandEngine:
         # Clear successfully queued songs only on a *new* playing-track transition.
         with self._lock:
             previous = self._previous_playing_key
-            key = (norm(current.title), norm(current.artist)) if current and current.playing else None
+            key = ((norm(current.title), norm(current.artist))
+                   if current and current.playing and norm(current.title) else None)
             self._current = current
-            self._previous_playing_key = key
+            if key is not None:
+                self._previous_playing_key = key
         if previous and key and previous != key:
             # A track can start playing before Windows exposes its queued
             # row. Count the playback transition as completion even when
@@ -66,6 +87,12 @@ class CommandEngine:
 
         if command == '!queue':
             active = self.store.active()
+            now = time.monotonic()
+            with self._lock:
+                if len(self._listings) > 200:
+                    self._listings = {k: v for k, v in self._listings.items()
+                                      if now - v[0] < LISTING_KEEP_SECONDS}
+                self._listings[user_id] = (now, [p.id for p in active])
             if not active:
                 return 'No song requests in Spindle right now.'
             excerpt = ' | '.join(f'{i+1}. {p.title} — {p.artist}' for i,p in enumerate(active[:3]))
@@ -86,15 +113,31 @@ class CommandEngine:
                 query, clean_requested = split_clean_request(arg)
                 if not query:
                     return 'Usage: !sr AMEN Beyoncé (add "(clean)" for the clean version).'
-                if clean_requested:
-                    track = self.catalog.best(query, prefer_clean=True)
-                else:
-                    track = self.catalog.best(query)
+                if is_song_url(query) and len(query) > MAX_LINK_CHARS:
+                    return 'That link is too long to be an Apple Music song link.'
+                if not is_song_url(query) and len(query) > MAX_REQUEST_CHARS:
+                    return (f'That request is too long. Use the song title and artist (up to {MAX_REQUEST_CHARS} '
+                            'characters) or paste an Apple Music song link.')
+                if not is_broadcaster:
+                    # Limits first: a request that would be refused costs no catalog search.
+                    self.store.check_admission(
+                        user_id, max_queue=self.settings.max_queue, max_per_viewer=self.settings.max_per_viewer,
+                        cooldown_seconds=self.settings.cooldown_seconds)
+                    held = self._search_hold(user_id)
+                    if held:
+                        return held
+                track = self._lookup(query, clean_requested, user_id, is_broadcaster)
                 # A direct link to a clean recording is an explicit choice too.
                 if clean_requested or track.explicitness == 'cleaned' and is_song_url(query):
                     track = replace(track, clean_requested=True)
                 if track.duration_ms > self.settings.max_duration_minutes * 60_000 and track.duration_ms > 0:
                     return f'{track.title} is longer than the {self.settings.max_duration_minutes}-minute request limit.'
+                if (self.settings.effective_background_alpha
+                        and len(f'{track.title.strip()} {track.artist.strip()}') > MAX_QUERY_CHARS):
+                    # Background delivery searches Apple Music for the title and artist,
+                    # which it cannot do past this length; the request would never go in.
+                    return (f'{track.title} — {track.artist} has a title and artist too long for Spindle to search '
+                            'in Apple Music, so it cannot be requested while background delivery is on.')
                 request_id, position = self.store.add(track, user_id, user_name,
                     max_queue=self.settings.max_queue, max_per_viewer=self.settings.max_per_viewer,
                     cooldown_seconds=self.settings.cooldown_seconds,
@@ -133,12 +176,61 @@ class CommandEngine:
             try:
                 position = int(arg)
             except ValueError:
-                return 'Usage: !remove 2 (position in the pending queue)'
-            queue = self.store.pending()
-            if not 1 <= position <= len(queue):
-                return 'That request position does not exist.'
-            self.store.change(queue[position-1].id, 'removed')
+                return 'Usage: !remove 2 (the number shown by !queue)'
+            active = self.store.active()          # the same list and numbers as !queue
+            with self._lock:
+                listing = self._listings.get(user_id)
+            if listing and time.monotonic() - listing[0] < LISTING_KEEP_SECONDS:
+                # The number means the request this person saw at that place in their
+                # last !queue, even if the list has moved since; never a different one.
+                shown = listing[1]
+                if not 1 <= position <= len(shown):
+                    return 'That request position does not exist.'
+                target = next((p for p in active if p.id == shown[position - 1]), None)
+                if target is None:
+                    return (f'Request {position} from your last !queue is no longer waiting (it was played or '
+                            'removed). Check !queue again.')
+            else:
+                # No recent !queue from this person: the numbers Spindle shows now.
+                if not 1 <= position <= len(active):
+                    return 'That request position does not exist.'
+                target = active[position - 1]
+            if target.status != 'pending':
+                return (f'Request {position} ({target.title}) has already been sent to Apple Music, so it was '
+                        'not removed. The streamer can remove it in Spindle.')
+            if not self.store.remove_pending(target.id):
+                return 'That request changed just now. Check !queue again.'
             self.on_change()
-            return f'Removed pending request #{position}.'
+            return f'Removed request {position}: {target.title} — {target.artist}.'
 
         return None
+
+    def _search_hold(self, user_id: str) -> str | None:
+        """A reason to refuse a viewer's search without calling the catalog, or None."""
+        now = time.monotonic()
+        with self._lock:
+            if now < self._catalog_paused_until:
+                return "Apple's catalog is not responding right now. Try again in a moment."
+            failed = self._failed_search.get(user_id)
+            if failed is not None and now - failed < SEARCH_RETRY_SECONDS:
+                return f'Please wait {int(SEARCH_RETRY_SECONDS - (now - failed)) + 1}s before searching again.'
+        return None
+
+    def _lookup(self, query: str, clean_requested: bool, user_id: str, is_broadcaster: bool):
+        try:
+            if clean_requested:
+                return self.catalog.best(query, prefer_clean=True)
+            return self.catalog.best(query)
+        except CatalogUnavailable:
+            with self._lock:
+                self._catalog_paused_until = time.monotonic() + CATALOG_PAUSE_SECONDS
+            raise
+        except CatalogError:
+            if not is_broadcaster:
+                now = time.monotonic()
+                with self._lock:
+                    if len(self._failed_search) > 500:     # bounded: forget searches long past
+                        self._failed_search = {k: v for k, v in self._failed_search.items()
+                                               if now - v < SEARCH_RETRY_SECONDS}
+                    self._failed_search[user_id] = now
+            raise

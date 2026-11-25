@@ -1,8 +1,17 @@
 """Plain preferences in JSON; tokens are stored in Windows Credential Manager by keyring."""
 import json
 import os
+import tempfile
+import threading
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+# One writer at a time within Spindle (chat commands and the interface save from
+# different threads). Each save writes its own temporary file, then replaces
+# settings.json in one step, so a reader never sees a half-written file.
+_SAVE_LOCK = threading.Lock()
+_REPLACE_TRIES = 5
 
 
 def data_dir() -> Path:
@@ -74,6 +83,27 @@ class Settings:
 
     def save(self, directory: Path | None = None):
         path = (directory or data_dir()) / 'settings.json'
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(asdict(self), indent=2), encoding='utf-8')
-        tmp.replace(path)
+        with _SAVE_LOCK:
+            text = json.dumps(asdict(self), indent=2)
+            fd, tmp = tempfile.mkstemp(prefix='settings.', suffix='.tmp', dir=path.parent)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                for attempt in range(_REPLACE_TRIES):
+                    try:
+                        os.replace(tmp, path)
+                        return
+                    except PermissionError:
+                        # Windows: another program (a virus scanner, a backup tool) may
+                        # hold settings.json for a moment.
+                        if attempt == _REPLACE_TRIES - 1:
+                            raise
+                        time.sleep(0.05 * (attempt + 1))
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass

@@ -13,7 +13,7 @@ Spindle is an early-preview Windows companion for Twitch streamers who listen in
 - **`!queue`** — preview Spindle requests and the count verified in Apple Music.
 - **`!unrequest`** — a viewer can cancel their most recent pending request.
 - **`!sr on` / `!sr off`** — moderator-only request toggle.
-- **`!remove 2`** — moderator-only removal by pending queue position.
+- **`!remove 2`** — moderator-only removal by the number `!queue` shows. Only a request that has not been sent to Apple Music yet can be removed from chat; if the list changed since the last `!queue`, Spindle asks for a fresh `!queue` instead of removing a different request.
 - **Desktop queue tools** — manual request input, open the song link, **Queue** button for pending requests (including older ones), mark a request played, or remove it.
 - **Safety controls** — queue size, duplicate rejection, per-viewer cap, cooldown, max duration, and moderator-only commands.
 - **Private by default** — SQLite queue and preferences are stored in `%LOCALAPPDATA%\Spindle`; Twitch OAuth tokens live in Windows Credential Manager through `keyring`.
@@ -46,7 +46,7 @@ Animated album covers (0.7.0) are optional and asked about the first time. When 
 
 ## Resonance interface (0.7.0)
 
-The 0.7.0 interface lets the playing album set the mood of the window. Each cover gives four to six colours that drift slowly behind the dashboard and the full-window Listen view; the movement is drawn on the GPU where one is available and pauses whenever the window is hidden, minimized or covered. Settings, Appearance and artwork offers Off, Static, Subtle, Cinematic and Fluid separately for the dashboard and Listen, and Reduce motion (which follows Windows by default) stops all movement. Studio shows each request's journey from chat to Playing Next, the mini and micro players stay out of the way of games (they never take focus), and the album's official animated cover plays when Apple has one. Delivery itself is unchanged from 0.6.0-alpha.1.
+The 0.7.0 interface lets the playing album set the mood of the window. Each cover gives four to six colours that drift slowly behind the dashboard and the full-window Listen view; the movement is drawn on the GPU where one is available and pauses whenever the window is hidden, minimized or covered. Settings, Appearance and artwork offers Off, Static, Subtle, Cinematic and Fluid separately for the dashboard and Listen, and Reduce motion (which follows Windows by default) stops all movement. Studio shows each request's journey from chat to Playing Next, the mini and micro players stay out of the way of games (they never take focus), and the album's official animated cover plays when Apple has one. 0.7.0rc2 hardens delivery without changing how it works: titles in every script (Japanese, Korean, Cyrillic, Greek and others) are matched exactly; a request Apple Music cannot take (no exact match in its search, or a title and artist too long to search) is set aside as Needs a look after three tries at least a minute apart, so later requests go ahead in order; request limits are checked before Spindle searches Apple's catalog; and Twitch reconnects back off to two minutes and stop, asking you to sign in again, when the login was revoked.
 
 ## Roadmap
 

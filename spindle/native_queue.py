@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from concurrent.futures import Future, TimeoutError as FutureTimeout
+from concurrent.futures import CancelledError, Future, TimeoutError as FutureTimeout
 from .catalog import norm
 from .models import Track
 
@@ -30,6 +30,10 @@ class ForegroundProtectionError(NativeQueueError):
     pass
 
 
+class SongNotFound(NativeQueueError):
+    """Apple Music's search showed no exact title-and-artist match; nothing was added."""
+
+
 @dataclass(frozen=True)
 class Delivery:
     verified: bool
@@ -39,6 +43,21 @@ class Delivery:
     interference: bool = False  # Apple Music took foreground, focus or capture.
     add_attempted: bool = False  # Add to Queue was invoked during this attempt.
     warnings: tuple = ()  # Recorded WinEvent warnings; never suppressed.
+    # Nothing was added, and retrying cannot help: Apple Music's search showed no
+    # exact match, or the title and artist are too long to search. Counted toward
+    # setting a request aside (auto_queue.PERMANENT_FAILURE_LIMIT); never set
+    # together with uncertain or interference.
+    permanent: bool = False
+
+
+def _settle(future: Future, value) -> None:
+    """Complete a future once. A cancelled or already completed future is left as it is."""
+    if future.done():
+        return
+    try:
+        future.set_result(value)
+    except Exception:       # InvalidStateError: completed or cancelled meanwhile
+        pass
 
 
 def strict_track_match(title: str, artist: str, track: Track) -> bool:
@@ -82,7 +101,7 @@ def queue_track_match(title: str, artist_label: str, track: Track) -> bool:
     This is NOT the same as loosening song-search artist matching: only
     an exact artist followed by Apple's album separator is accepted.
     """
-    if norm(title) != norm(track.title) or not norm(track.title):
+    if norm(title) != norm(track.title) or not norm(track.title) or not norm(track.artist):
         return False
     if norm(artist_label) == norm(track.artist):
         return True
@@ -1078,7 +1097,7 @@ class WindowsQueueUIA:
                 track,
             )
         if not matched:
-            raise NativeQueueError(
+            raise SongNotFound(
                 'No exact title-and-artist match appeared in Apple Music full '
                 'Songs results, including its all-songs and album search.'
             )
@@ -1315,7 +1334,7 @@ class WindowsQueueUIA:
                 # The menu action may have reached Music before an exception.
                 # Never convert this uncertain outcome into another Add.
                 return Delivery(False, message, uncertain=True)
-            raise NativeQueueError(message) from exc
+            raise (SongNotFound if isinstance(exc, SongNotFound) else NativeQueueError)(message) from exc
         finally:
             self._finish_window()
 
@@ -1357,6 +1376,7 @@ class NativeQueueBridge:
         self.background_alpha = False
         self.background_factory = background_factory
         self._background = None
+        self._closed = False
 
     def background_bridge(self):
         with self.lock:
@@ -1398,7 +1418,12 @@ class NativeQueueBridge:
         try:
             while True:
                 track, first_request, future = self.tasks.get()
-                if future.cancelled():
+                if future is None:
+                    return                      # shutdown()
+                # From here the caller can no longer cancel: a timeout now means
+                # the call may have reached Apple Music. A task cancelled while it
+                # waited is skipped, so nothing was sent for it.
+                if not future.set_running_or_notify_cancel():
                     continue
                 is_probe = track is None
                 try:
@@ -1420,36 +1445,56 @@ class NativeQueueBridge:
                                 self.allow_focus_handoff and not self.protect_foreground
                             )
                         result = backend.deliver(track, first_request=first_request)
-                    if not future.cancelled():
-                        future.set_result(result)
+                    _settle(future, result)
                 except Exception as exc:
-                    if not future.cancelled():
-                        if is_probe:
-                            future.set_result({
-                                "schema": 1, "read_only": True,
-                                "error": f"{type(exc).__name__}: {str(exc)[:240]}",
-                            })
-                        else:
-                            future.set_result(Delivery(False, str(exc)[:260]))
+                    if is_probe:
+                        _settle(future, {
+                            "schema": 1, "read_only": True,
+                            "error": f"{type(exc).__name__}: {str(exc)[:240]}",
+                        })
+                    else:
+                        _settle(future, Delivery(False, str(exc)[:260], permanent=isinstance(exc, SongNotFound)))
         finally:
             if context:
                 context.__exit__(None, None, None)
+
+    def _submit(self, track, mode):
+        """Queue one call for the worker; None when Spindle is closing."""
+        with self.lock:
+            if self._closed:
+                return None
+            if not self.worker:
+                self.worker = threading.Thread(target=self._run, daemon=True, name='AppleMusicQueueUIA')
+                self.worker.start()
+            future = Future()
+            self.tasks.put((track, mode, future))
+            return future
+
+    def shutdown(self):
+        """Cancel calls that have not started and let the worker finish. Nothing new is accepted."""
+        with self.lock:
+            self._closed = True
+            pending = []
+            while True:
+                try:
+                    pending.append(self.tasks.get_nowait())
+                except queue.Empty:
+                    break
+            for _, _, future in pending:
+                if future is not None:
+                    future.cancel()
+            self.tasks.put((None, None, None))
 
     def diagnose(self) -> dict:
         """Return diagnostic details without modifying Apple Music or its queue."""
         if self.backend_factory is None and sys.platform != 'win32':
             return {"schema": 1, "read_only": True, "error": "Windows is required."}
-        with self.lock:
-            if not self.worker:
-                self.worker = threading.Thread(
-                    target=self._run, daemon=True, name='AppleMusicQueueUIA'
-                )
-                self.worker.start()
-        future = Future()
-        self.tasks.put((None, False, future))
+        future = self._submit(None, False)
+        if future is None:
+            return {"schema": 1, "read_only": True, "error": "Spindle is closing."}
         try:
             return future.result(timeout=max(35.0, self.timeout))
-        except FutureTimeout:
+        except (FutureTimeout, CancelledError):
             future.cancel()
             return {
                 "schema": 1, "read_only": True,
@@ -1462,33 +1507,31 @@ class NativeQueueBridge:
             return self.background_bridge().check_present(track)
         if self.backend_factory is None and sys.platform != 'win32':
             return Delivery(False, 'Windows is required.')
-        with self.lock:
-            if not self.worker:
-                self.worker = threading.Thread(
-                    target=self._run, daemon=True, name='AppleMusicQueueUIA',
-                )
-                self.worker.start()
-        future = Future()
-        self.tasks.put((track, '__verify_only__', future))
+        future = self._submit(track, '__verify_only__')
+        if future is None:
+            return Delivery(False, 'Spindle is closing; Playing Next was not checked.')
         try:
             return future.result(timeout=min(self.timeout, 20.0))
-        except FutureTimeout:
+        except (FutureTimeout, CancelledError):
             future.cancel()
             return Delivery(False, 'Could not verify Apple Music Playing Next.')
 
     def enqueue(self, track: Track, first_request: bool = False) -> Delivery:
         if self.backend_factory is None and sys.platform != 'win32':
             return Delivery(False, 'Native queue sync is only available on Windows.')
-        with self.lock:
-            if not self.worker:
-                self.worker = threading.Thread(target=self._run, daemon=True, name='AppleMusicQueueUIA')
-                self.worker.start()
-        future = Future()
-        self.tasks.put((track, first_request, future))
+        future = self._submit(track, first_request)
+        if future is None:
+            return Delivery(False, 'Spindle is closing; nothing was sent to Apple Music.')
         try:
             return future.result(timeout=self.timeout)
-        except FutureTimeout:
-            future.cancel()
+        except (FutureTimeout, CancelledError):
+            if future.cancel():
+                # Still waiting behind another call: it never started and never will.
+                return Delivery(False, 'Apple Music was busy with an earlier request, so nothing was sent; '
+                                'Spindle will try again.')
+            # Running (or finished at this instant): the Add may have reached Apple Music.
+            if future.done() and not future.cancelled():
+                return future.result()
             return Delivery(
                 False,
                 'Native queue verification timed out. The command may have reached '
