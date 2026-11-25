@@ -31,6 +31,7 @@ The process exits early when --stop exists.
 from __future__ import annotations
 
 import argparse
+import collections
 import ctypes
 import gc
 import heapq
@@ -271,6 +272,21 @@ def guard_exceptions(counters):
 
 # ------------------------------------------------------------------ main
 
+def late_context(late_ticks, timeline, slow_calls, start_perf):
+    """For each tick more than 55 ms late: the harness actions, feed events, full collections and slow
+    interface calls in the 400 ms before it (times in ms before the tick)."""
+    out = []
+    events = list(timeline)
+    for t, late in late_ticks:
+        if late <= 55:
+            continue
+        lo = t - 0.4
+        seen = [(round((t - et) * 1000), what) for et, what in events if lo <= et <= t]
+        calls = [(round((t - ct) * 1000), name, ms) for ct, name, ms in slow_calls if lo <= ct <= t]
+        out.append({'minute': round((t - start_perf) / 60, 2), 'late_ms': late, 'events': seen[-12:], 'slow_calls': calls})
+    return out[:200]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--workload', choices=('A', 'B'), required=True)
@@ -284,6 +300,7 @@ def main():
     ap.add_argument('--seed', type=int, default=7)
     ap.add_argument('--trace', action='store_true', help='memory tracing and object counts (a separate run)')
     ap.add_argument('--stalls', action='store_true', help='diagnostics only: sample the interface thread when late')
+    ap.add_argument('--stalls-ms', type=float, default=50, help='--stalls: how late counts as a stall')
     ap.add_argument('--dispatch', action='store_true', help='diagnostics only: time every Qt event dispatch')
     ap.add_argument('--timing', action='store_true', help='diagnostics only: time the main interface methods')
     ap.add_argument('--idle-every', type=float, default=30.0)
@@ -385,6 +402,32 @@ def main():
     fonts.load_fonts()
     app.setFont(fonts.font('body'))
     slow_calls = []
+    light_targets = [('SpindleWindow', n) for n in ('update_track', 'update_details', 'refresh_queue', '_restyle',
+                                                     '_palette_changed', '_refresh_compact_now', 'show_dashboard',
+                                                     'open_listen', '_page_selected', 'thumb_pixmap', 'log', 'on_status')]
+    if not args.timing:
+        # Light attribution, on in acceptance runs: a few interface methods, only calls over 12 ms
+        # are kept (a list append), so a failing minute can explain itself without a sampler.
+        import functools
+        from spindle.gui import atmosphere as _atmosphere, modes as _modes, now as _now
+
+        def light(cls, name, fn):
+            @functools.wraps(fn)
+            def wrapper(*a, **k):
+                began = time.perf_counter()
+                try:
+                    return fn(*a, **k)
+                finally:
+                    ms = (time.perf_counter() - began) * 1000
+                    if ms > 12 and len(slow_calls) < 20000:
+                        slow_calls.append((round(began, 4), f'{cls.__name__}.{name}', round(ms, 1)))
+            return wrapper
+        for cls, name in ([(ui.SpindleWindow, n) for _, n in light_targets]
+                          + [(_atmosphere.Field, '_rebuild'), (_modes.ListenWindow, 'refresh'),
+                             (_now.NowPage, 'set_requests')]):
+            fn = cls.__dict__.get(name)
+            if fn is not None:
+                setattr(cls, name, light(cls, name, fn))
     if args.timing:
         # Diagnostics only: wrap interface methods at class level (before the window is built,
         # so signal connections use the wrappers) and keep calls slower than 8 ms.
@@ -565,6 +608,8 @@ def main():
 
     def media_event(item):
         track, details = item
+        timeline.append((round(time.perf_counter(), 4), 'media: ' + ('no song' if track is None else
+                                                                     ('playing' if track.playing else 'paused'))))
         window.on_media(track)
         window.bus.details.emit(details)
 
@@ -618,7 +663,7 @@ def main():
             late = max(0, now - last_tick['t'] - 50)
             with lateness_lock:
                 lateness.append(late)
-            if args.dispatch and late > 40:
+            if late > 50 and len(late_ticks) < 5000:
                 late_ticks.append((round(time.perf_counter(), 4), late))
         last_tick['t'] = now
     probe = QTimer()
@@ -628,6 +673,7 @@ def main():
 
     # ---- scheduler (interface thread only)
     start = time.monotonic()
+    start_perf = time.perf_counter()
     end = start + args.minutes * 60
     events = []
     counter = {'seq': 0}
@@ -643,7 +689,21 @@ def main():
     state = {'idle': False, 'idle_since': None, 'current': None, 'filler': 0}
     designated = {}        # request id -> track id that fails until retried
     retry_due = set()
-    happened = []
+    timeline = collections.deque(maxlen=200000)     # (perf_counter, what): harness actions and feed events
+
+    class Happened(list):
+        def append(self, item):
+            timeline.append((round(time.perf_counter(), 4), item))
+            super().append(item)
+    happened = Happened()
+    gc_state = {'t': None}
+
+    def gc_watch(phase, info):
+        if phase == 'start':
+            gc_state['t'] = time.perf_counter()
+        elif gc_state['t'] is not None and info.get('generation') == 2:
+            timeline.append((round(gc_state['t'], 4), f"full gc {round((time.perf_counter() - gc_state['t']) * 1000, 1)} ms"))
+    gc.callbacks.append(gc_watch)
 
     def details_for(track, playing):
         return {'key': (track.title, track.artist, track.album), 'thumbnail': album_cover[track.album].read_bytes(),
@@ -949,6 +1009,7 @@ def main():
             return
         while events and events[0][0] <= now:
             _, _, fn = heapq.heappop(events)
+            timeline.append((round(time.perf_counter(), 4), getattr(fn, '__name__', 'event')))
             try:
                 fn()
             except Exception:
@@ -966,7 +1027,6 @@ def main():
     stall_stacks = {}
     stall_moments = []
     if args.stalls:
-        import collections
         import traceback
         beat = {'t': time.monotonic()}
         heartbeat = QTimer()
@@ -980,7 +1040,7 @@ def main():
             instrumentation_threads.add(threading.get_native_id())
             while True:
                 time.sleep(0.004)
-                if time.monotonic() - beat['t'] > 0.05:
+                if time.monotonic() - beat['t'] > args.stalls_ms / 1000:
                     frames = sys._current_frames()
                     frame = frames.get(main_id)
                     if frame is not None:
@@ -996,8 +1056,11 @@ def main():
                             top = traceback.extract_stack(other)[-4:]
                             others[names.get(ident, str(ident))] = ' <- '.join(
                                 f'{Path(f.filename).name}:{f.lineno} {f.name}' for f in reversed(top))
+                        main_stack = (' <- '.join(f'{Path(f.filename).name}:{f.lineno} {f.name}'
+                                                  for f in reversed(traceback.extract_stack(frame)[-7:]))
+                                      if frame is not None else '')
                         stall_moments.append((round((time.monotonic() - start) / 60, 3),
-                                              round((time.monotonic() - beat['t']) * 1000), others))
+                                              round((time.monotonic() - beat['t']) * 1000), others, main_stack))
         threading.Thread(target=watchdog, daemon=True).start()
 
     if args.dispatch:
@@ -1061,7 +1124,8 @@ def main():
                    'cache_budget_mb': budget_mb, 'seed_history_rows': 300,
                    'idle_every_minutes': args.idle_every, 'idle_minutes': args.idle_minutes,
                    'stall_stacks': dict(stall_stacks.most_common(25)) if stall_stacks else {},
-                   'slow_dispatches': slow_dispatches, 'stall_moments': stall_moments, 'slow_calls': slow_calls, 'late_ticks': late_ticks}
+                   'slow_dispatches': slow_dispatches, 'stall_moments': stall_moments, 'slow_calls': slow_calls,
+                   'late_ticks': late_ticks, 'late_tick_context': late_context(late_ticks, timeline, slow_calls, start_perf)}
     (out / 'summary.json').write_text(json.dumps(summary, indent=1), encoding='utf-8')
     os._exit(0)
 

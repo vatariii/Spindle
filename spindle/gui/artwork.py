@@ -30,6 +30,11 @@ from .system import reduce_motion
 FADE_MS = 460
 MAX_FPS = 30
 RELEASE_HIDDEN_MS = 30_000
+# Palette extraction is about 45 ms of Python on a worker thread, which shares the interpreter
+# with the interface. It starts once the song change's own interface work is done, so the two
+# never compete; the 1.4 s colour fade starts that much later. Rapid skips extract only the
+# cover that stays.
+EXTRACT_DELAY_MS = 300
 # Software decoding. Spindle copies every frame to the CPU to paint it, so GPU
 # decoding saves little for cover-sized video but loads the GPU driver. Measured on
 # Nov 24, 2026 (32-thread CPU, NVIDIA): a 486 px cover took 38 MB and 25 threads in
@@ -120,6 +125,8 @@ class ArtworkSession(QObject):
         self._notice_sent = False
         self._status = 'Still cover'
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='spindle-palette')
+        self._extract_timer = QTimer(self, singleShot=True, interval=EXTRACT_DELAY_MS)
+        self._extract_timer.timeout.connect(self._extract_now)
         self._fade = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=FADE_MS)
         self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.valueChanged.connect(lambda _v: self.frameChanged.emit())
@@ -298,10 +305,16 @@ class ArtworkSession(QObject):
         self._still_pending = False
         self.stillChanged.emit()
         if image is None:
+            self._extract_timer.stop()
             self._on_extracted(key, theme.NEUTRAL)
             return
+        self._extract_timer.start()
+
+    def _extract_now(self):
+        if self._still is None:
+            return
         try:
-            self._pool.submit(self._extract, key, QImage(image))
+            self._pool.submit(self._extract, self._still_key, QImage(self._still))
         except RuntimeError:
             pass   # shutting down
 
@@ -508,6 +521,7 @@ class ArtworkSession(QObject):
 
     def shutdown(self):
         self._release_timer.stop()
+        self._extract_timer.stop()
         if self._resolver is not None:
             self._resolver.stop(timeout=1.0)
             self._resolver = None

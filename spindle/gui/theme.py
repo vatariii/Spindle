@@ -257,20 +257,25 @@ NEUTRAL = Extracted(base=MIDNIGHT, field=(64, 46, 96), glow=APRICOT, accent=APRI
 
 
 def _kmeans(points, k=5, rounds=8):
+    """Plain k-means on 8-bit RGB. Integer arithmetic throughout, so the work below (written for
+    speed: it runs on a worker that shares the interpreter with the interface) gives exactly the
+    clusters of the straightforward version: the nearest centre, the first one on a tie."""
     ordered = sorted(points, key=lambda p: (luminance(p), p))
     centers = [ordered[min(len(ordered) - 1, int((i + 0.5) * len(ordered) / k))] for i in range(k)]
     assign = [0] * len(points)
     for _ in range(rounds):
         sums = [[0, 0, 0, 0] for _ in centers]
-        for idx, p in enumerate(points):
+        indexed = tuple(enumerate(centers))
+        for idx, (r, g, b) in enumerate(points):
             best, best_d = 0, None
-            for ci, c in enumerate(centers):
-                d = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2
+            for ci, (cr, cg, cb) in indexed:
+                dr, dg, db = r - cr, g - cg, b - cb
+                d = dr * dr + dg * dg + db * db
                 if best_d is None or d < best_d:
                     best, best_d = ci, d
             assign[idx] = best
             s = sums[best]
-            s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3] += 1
+            s[0] += r; s[1] += g; s[2] += b; s[3] += 1
         centers = [(round(s[0] / s[3]), round(s[1] / s[3]), round(s[2] / s[3])) if s[3] else centers[i]
                    for i, s in enumerate(sums)]
     counts = [0] * len(centers)

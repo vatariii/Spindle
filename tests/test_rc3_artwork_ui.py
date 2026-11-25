@@ -286,3 +286,66 @@ def test_ffmpeg_plans_cover_decoding_for_a_few_cores(qapp):
     lib = ctypes.CDLL(sorted(glob.glob(os.path.join(os.path.dirname(PySide6.__file__), 'avutil-*.dll')))[-1])
     lib.av_cpu_count.restype = ctypes.c_int
     assert lib.av_cpu_count() == artwork.DECODER_CPUS <= 4
+
+
+def test_palette_extraction_waits_for_the_song_change_to_settle(qapp, monkeypatch):
+    """Extraction is about 45 ms of Python on a worker that shares the interpreter with the
+    interface. Started at once it overlapped the song change's own interface work and made it
+    take about twice as long (62 ms stalls in the soak); started a moment later it does not, and
+    rapid skipping extracts only the cover that stays."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+    from spindle.gui import artwork
+    from spindle.gui.prefs import UiPrefs
+    session = artwork.ArtworkSession(UiPrefs(artwork_notice_seen=True, reduce_motion='off'), network=False)
+    submitted = []
+    real_submit = session._pool.submit
+    monkeypatch.setattr(session._pool, 'submit', lambda fn, *a: (submitted.append(time.monotonic()), real_submit(fn, *a)))
+    started = time.monotonic()
+    for n in range(4):                                     # four covers in quick succession
+        image = QImage(32, 32, QImage.Format.Format_RGB32)
+        image.fill(QColor.fromHsv(n * 80, 200, 200))
+        session._set_still(('s', n), image)
+        pump(qapp, 0.05)
+    pump(qapp, artwork.EXTRACT_DELAY_MS / 1000 + 0.4)
+    extractions = [t for t in submitted if t >= started]
+    assert len(extractions) == 1                           # only the cover that stayed
+    assert extractions[0] - started >= artwork.EXTRACT_DELAY_MS / 1000
+    assert 150 <= artwork.EXTRACT_DELAY_MS <= 400          # still well inside the 1.4 s colour fade
+    session.shutdown()
+
+
+def _kmeans_rc2(points, k=5, rounds=8):
+    from spindle.gui.theme import luminance
+    ordered = sorted(points, key=lambda p: (luminance(p), p))
+    centers = [ordered[min(len(ordered) - 1, int((i + 0.5) * len(ordered) / k))] for i in range(k)]
+    assign = [0] * len(points)
+    for _ in range(rounds):
+        sums = [[0, 0, 0, 0] for _ in centers]
+        for idx, p in enumerate(points):
+            best, best_d = 0, None
+            for ci, c in enumerate(centers):
+                d = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2
+                if best_d is None or d < best_d:
+                    best, best_d = ci, d
+            assign[idx] = best
+            s = sums[best]
+            s[0] += p[0]; s[1] += p[1]; s[2] += p[2]; s[3] += 1
+        centers = [(round(s[0] / s[3]), round(s[1] / s[3]), round(s[2] / s[3])) if s[3] else centers[i]
+                   for i, s in enumerate(sums)]
+    counts = [0] * len(centers)
+    for a in assign:
+        counts[a] += 1
+    return [(c, n) for c, n in zip(centers, counts) if n]
+
+
+def test_the_faster_colour_clustering_gives_exactly_the_same_clusters():
+    import random
+    from spindle.gui import theme
+    rng = random.Random(3)
+    cases = [[(rng.randrange(256), rng.randrange(256), rng.randrange(256)) for _ in range(n)] for n in (16, 300, 2304)]
+    cases.append([(10, 10, 10)] * 50 + [(250, 0, 0)] * 3)               # ties and empty clusters
+    cases.append([(rng.choice((0, 128, 255)),) * 3 for _ in range(500)])  # many equal distances
+    for points in cases:
+        for k in (3, 5, 8):
+            assert theme._kmeans(points, k) == _kmeans_rc2(points, k)
