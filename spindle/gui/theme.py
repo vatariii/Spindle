@@ -16,6 +16,7 @@ the album.
 from __future__ import annotations
 
 import math
+import sys
 
 import colorsys
 from dataclasses import dataclass, fields, replace
@@ -321,12 +322,17 @@ def pixels_from_qimage(image, size: int = 48, sharp: bool = False):
         return []
     mode = Qt.TransformationMode.FastTransformation if sharp else Qt.TransformationMode.SmoothTransformation
     small = image.scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio, mode).convertToFormat(QImage.Format.Format_ARGB32)
+    # Read the pixels in one go rather than one call each: this runs at every song change on a
+    # worker thread that shares the Python interpreter with the interface.
+    width, height, line = small.width(), small.height(), small.bytesPerLine()
+    data = bytes(small.constBits())
     out = []
-    for y in range(small.height()):
-        for x in range(small.width()):
-            c = small.pixelColor(x, y)
-            if c.alpha() > 200:
-                out.append((c.red(), c.green(), c.blue()))
+    for y in range(height):
+        row = data[y * line:y * line + width * 4]
+        if sys.byteorder == 'little':     # 0xAARRGGBB is stored as B, G, R, A
+            out.extend((r, g, b) for b, g, r, a in zip(row[0::4], row[1::4], row[2::4], row[3::4]) if a > 200)
+        else:
+            out.extend((r, g, b) for a, r, g, b in zip(row[0::4], row[1::4], row[2::4], row[3::4]) if a > 200)
     return out
 
 

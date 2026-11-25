@@ -1,0 +1,269 @@
+"""RC3: song changes without interface stalls, fewer redraws, and the segment heap in the package.
+
+The RC2 soak found a 95 ms stall on every song change (the whole application's
+stylesheet was rebuilt for the album's colours) and full-window repaints at the
+animation's full rate during each colour transition.
+"""
+import time
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from spindle.models import Track
+from tests.test_gui_shell import pump, window  # noqa: F401  (the shared window fixture)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def album_change(qapp, window, n):
+    """A song from another album, with a cover in a different colour, then let the transition settle."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QColor, QImage
+    image = QImage(64, 64, QImage.Format.Format_RGB32)
+    image.fill(QColor.fromHsv((n * 97) % 360, 200, 200))
+    data = QByteArray()
+    buffer = QBuffer(data)
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    image.save(buffer, 'PNG')
+    track = Track(f'Song {n}', 'Artist', f'Album {n}', 200000, playing=True)
+    window.update_track(track)
+    window.update_details({'key': (track.title, track.artist, track.album), 'thumbnail': bytes(data),
+                           'album_artist': '', 'position_ms': 0, 'duration_ms': 200000, 'updated': time.time(),
+                           'playing': True})
+    pump(qapp, 2.2)
+
+
+def test_an_album_change_never_rebuilds_the_application_stylesheet(qapp, window, monkeypatch):
+    calls = []
+    original = QApplication.setStyleSheet
+    monkeypatch.setattr(QApplication, 'setStyleSheet', lambda self, css: (calls.append(css), original(self, css)))
+    album_change(qapp, window, 1)
+    album_change(qapp, window, 2)
+    assert calls == []
+
+
+def test_what_is_on_screen_gets_the_albums_colours(qapp, window):
+    from spindle.gui import theme
+    album_change(qapp, window, 3)
+    accent = theme.css(window.atmosphere.tokens.accent)
+    assert accent in window.stack.currentWidget().styleSheet()
+    assert accent in window.rail.styleSheet()
+
+
+def test_hidden_pages_get_the_colours_when_they_are_shown(qapp, window):
+    from spindle.gui import theme
+    window.show_page('now')
+    pump(qapp, 0.3)
+    album_change(qapp, window, 4)
+    accent = theme.css(window.atmosphere.tokens.accent)
+    assert accent not in window.settings_page.styleSheet()          # not restyled while hidden
+    window.show_page('settings')
+    pump(qapp, 0.4)
+    assert accent in window.settings_page.styleSheet()
+
+
+def test_listen_and_the_compact_players_get_the_colours_when_opened(qapp, window):
+    from spindle.gui import theme
+    album_change(qapp, window, 5)
+    accent = theme.css(window.atmosphere.tokens.accent)
+    window.open_listen()
+    pump(qapp, 0.3)
+    assert accent in window.listen_window.styleSheet()
+    window.listen_window.close()
+    window.open_mini()
+    pump(qapp, 0.3)
+    assert accent in window.mini_window.styleSheet()
+    window.show_dashboard()
+    pump(qapp, 0.3)
+
+
+def test_an_album_change_while_listen_is_open_restyles_it_too(qapp, window):
+    from spindle.gui import theme
+    window.open_listen()
+    pump(qapp, 0.3)
+    album_change(qapp, window, 6)
+    assert theme.css(window.atmosphere.tokens.accent) in window.listen_window.styleSheet()
+    window.listen_window.close()
+
+
+def test_menus_and_dialogs_follow_the_album(qapp, window):
+    from spindle.gui import theme
+    album_change(qapp, window, 7)
+    accent = theme.css(window.atmosphere.tokens.accent)
+    from spindle.gui.dialogs import AboutDialog
+    dialog = AboutDialog(window)
+    window.style_dialog(dialog)
+    assert accent in dialog.styleSheet()
+    dialog.deleteLater()
+
+
+def test_colour_transitions_repaint_at_most_about_30_times_a_second(qapp, window, monkeypatch):
+    from spindle.gui import atmosphere
+    from spindle.gui.anim import MOTION
+    monkeypatch.setattr(MOTION, '_reduced', False, raising=False)
+    field = window.field
+    repaints = []
+    monkeypatch.setattr(field, 'update', lambda *a: repaints.append(time.monotonic()))
+    album_change(qapp, window, 8)                  # 1.4 s transition plus the rings pulse
+    span = (repaints[-1] - repaints[0]) if len(repaints) > 1 else 1
+    assert repaints, 'the transition still repaints'
+    assert len(repaints) / max(span, 0.5) <= atmosphere.TRANSITION_FPS * 1.25
+    assert atmosphere.TRANSITION_FPS <= 30
+
+
+def test_the_last_transition_frame_is_always_drawn(qapp, window, monkeypatch):
+    field = window.field
+    album_change(qapp, window, 9)
+    assert field._previous_overlay is None                           # settled: the old album is gone
+    assert not field._repaint_timer.isActive()
+
+
+def test_the_build_asks_windows_for_the_segment_heap():
+    manifest = (ROOT / 'tools' / 'spindle.manifest.xml').read_text(encoding='utf-8')
+    assert '<heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>' in manifest
+    script = (ROOT / 'tools' / 'build_candidate.py').read_text(encoding='utf-8')
+    assert '--manifest' in script and 'spindle.manifest.xml' in script
+
+
+def test_history_reuses_one_connection_and_reads_only_when_the_database_changed(tmp_path, monkeypatch):
+    """The interface read the request history on every refresh and log line, opening a new
+    database connection each time (a stall source on the interface thread)."""
+    import sqlite3
+    from spindle.gui import data as views
+    from spindle.queue_store import QueueStore
+    store = QueueStore(tmp_path / 'requests.db')
+    for n in range(5):
+        rid = store.add(Track(f'S{n}', 'A', '', 1, str(100 + n)), f'v{n}', f'v{n}', cooldown_seconds=0)[0]
+        store.change(rid, 'played')
+    opened = []
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, 'connect', lambda *a, **k: opened.append(a) or real_connect(*a, **k))
+    history = views.History(tmp_path / 'requests.db')
+    selects = []
+    first = history.recent(limit=50)
+    history._conn.set_trace_callback(lambda sql: selects.append(sql) if sql.lstrip().upper().startswith('SELECT') else None)
+    again = history.recent(limit=50)
+    stats = history.stats('This session', None)
+    stats_again = history.stats('This session', None)
+    assert len(first) == len(again) == 5 and stats.received == stats_again.received == 5
+    assert len(opened) == 1                                   # one connection, kept
+    assert len([s for s in selects if 'song_requests' in s]) == 3     # only the first stats call read rows
+    rid = store.add(Track('New', 'A', '', 1, '999'), 'w', 'w', cooldown_seconds=0)[0]
+    store.change(rid, 'played')
+    assert len(history.recent(limit=50)) == 6                 # a change in the database is seen at once
+    assert history.stats('This session', None).received == 6
+    history.close()
+    store.close()
+
+
+def test_background_python_work_hands_the_interpreter_back_to_the_interface_quickly(window):
+    """Palette extraction runs about 60 ms of Python on a worker thread at each song change.
+    At Python's default 5 ms switch interval every interface callback could wait up to 5 ms for
+    the interpreter, which doubled the worst UI timer lateness during song changes."""
+    import sys
+    from spindle import ui
+    assert ui.INTERFACE_SWITCH_INTERVAL < 0.001   # Windows waits in whole milliseconds: under 1 ms means at once
+    assert sys.getswitchinterval() <= ui.INTERFACE_SWITCH_INTERVAL + 1e-9
+
+
+def _pixels_one_by_one(image, size, sharp):
+    """The RC2 implementation: one pixelColor call per pixel."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    mode = Qt.TransformationMode.FastTransformation if sharp else Qt.TransformationMode.SmoothTransformation
+    small = image.scaled(size, size, Qt.AspectRatioMode.IgnoreAspectRatio, mode).convertToFormat(QImage.Format.Format_ARGB32)
+    out = []
+    for y in range(small.height()):
+        for x in range(small.width()):
+            c = small.pixelColor(x, y)
+            if c.alpha() > 200:
+                out.append((c.red(), c.green(), c.blue()))
+    return out
+
+
+@pytest.mark.parametrize('fmt', ['Format_RGB32', 'Format_ARGB32', 'Format_ARGB32_Premultiplied', 'Format_RGB888',
+                                 'Format_Grayscale8', 'Format_Indexed8'])
+def test_cover_pixels_are_read_in_bulk_with_exactly_the_same_result(qapp, fmt):
+    """Palette extraction read 5,184 pixels one call at a time (about 14 ms of Python per song change)."""
+    import random
+    from PySide6.QtGui import QColor, QImage, QPainter
+    from spindle.gui import theme
+    rng = random.Random(5)
+    src = QImage(137, 91, QImage.Format.Format_ARGB32)
+    for y in range(91):
+        for x in range(137):
+            src.setPixelColor(x, y, QColor(rng.randrange(256), rng.randrange(256), rng.randrange(256),
+                                           rng.choice((0, 120, 201, 255, 255))))
+    if fmt == 'Format_Indexed8':
+        image = src.convertToFormat(QImage.Format.Format_Indexed8)
+    else:
+        image = src.convertToFormat(getattr(QImage.Format, fmt))
+    for size, sharp in ((72, True), (48, False), (7, True)):
+        assert theme.pixels_from_qimage(image, size, sharp=sharp) == _pixels_one_by_one(image, size, sharp)
+    for cover in sorted((ROOT / 'tests' / 'fixtures').glob('*.png')) + sorted((ROOT / 'tests' / 'fixtures').glob('*.jpg')):
+        real = QImage(str(cover))
+        if not real.isNull():
+            assert theme.pixels_from_qimage(real, 72, sharp=True) == _pixels_one_by_one(real, 72, True)
+
+
+def test_the_cache_size_is_measured_off_the_interface_thread_and_shown(qapp, window, monkeypatch):
+    """Settings walked the motion cache folder on the interface thread at every artwork status
+    change while it was open (12-19 ms each in the soak)."""
+    import threading
+    threads = []
+    real = type(window).motion_cache_usage
+
+    def measured(self):
+        threads.append(threading.current_thread() is threading.main_thread())
+        return (3 * 1048576, 2)
+    monkeypatch.setattr(type(window), 'motion_cache_usage', measured)
+    window.show_page('settings')
+    pump(qapp, 0.5)
+    for _ in range(5):                                  # a burst of status changes: one walk at a time
+        window.settings_page._update_cache_label()
+    pump(qapp, 0.5)
+    assert threads and not any(threads)                 # never on the interface thread
+    assert len(threads) <= 3                            # the burst was coalesced
+    assert window.settings_page.cache_label.text() == '3 MB used by 2 albums'
+    monkeypatch.setattr(type(window), 'motion_cache_usage', real)
+    window.show_page('now')
+    pump(qapp, 0.3)
+
+
+def test_a_burst_of_queue_changes_from_chat_redraws_the_queue_once(qapp, window, monkeypatch):
+    """Each chat request or delivery step announces a queue change from its own thread. Five
+    arriving together redrew the whole queue five times in a row (about 50 ms in the soak)."""
+    import threading
+    calls = []
+    real = type(window).refresh_queue
+    monkeypatch.setattr(type(window), 'refresh_queue', lambda self: (calls.append(1), real(self)))
+    worker = threading.Thread(target=lambda: [window.bus.queue_changed.emit() for _ in range(5)])
+    worker.start()
+    worker.join()
+    pump(qapp, 0.3)
+    assert len(calls) == 1
+    window.bus.queue_changed.emit()                  # a later change is still shown
+    pump(qapp, 0.3)
+    assert len(calls) == 2
+
+
+def test_listen_and_the_compact_players_refresh_once_for_a_burst_of_updates(qapp, window, monkeypatch):
+    """A song change, queue redraws and status lines arriving together each refreshed Listen in
+    full (about 6.5 ms each in the soak); they now share one refresh."""
+    from spindle.gui.modes import ListenWindow
+    window.open_listen()
+    pump(qapp, 0.4)
+    calls = []
+    real = ListenWindow.refresh
+    monkeypatch.setattr(ListenWindow, 'refresh', lambda self: (calls.append(1), real(self)))
+    for _ in range(5):
+        window._refresh_compact()
+    pump(qapp, 0.3)
+    assert len(calls) == 1
+    window.update_track(Track('Another', 'Artist', 'Album X', 200000, playing=True))
+    pump(qapp, 0.3)
+    assert len(calls) == 2
+    assert window.listen_window.title.text() == 'Another' or 'Another' in window.listen_window.title.toolTip()
+    window.listen_window.close()
+    pump(qapp, 0.2)

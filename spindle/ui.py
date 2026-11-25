@@ -57,9 +57,21 @@ class Bus(QObject):
     background_paused = Signal(str)
 
 
+# Worker threads run Python too (palette extraction at each song change, chat, media updates).
+# A thread that needs the interpreter while a worker holds it waits one switch interval before
+# asking for it. On Windows that wait is counted in whole milliseconds and can stretch to the
+# 15.6 ms system timer tick, so with the default 5 ms (or 1 ms) each interface callback (every
+# paint, slot and timer) could wait about that long, and a window restore makes dozens of them.
+# Under 1 ms the wait rounds down to nothing and the interface gets the interpreter at once.
+# It costs nothing when no other thread is waiting.
+INTERFACE_SWITCH_INTERVAL = 0.0005
+
+
 class SpindleWindow(QMainWindow):
     def __init__(self, *, start_services: bool = True, prefs_dir: Path | None = None):
         super().__init__()
+        if sys.getswitchinterval() > INTERFACE_SWITCH_INTERVAL:
+            sys.setswitchinterval(INTERFACE_SWITCH_INTERVAL)
         self.setWindowTitle('Spindle')
         self.setWindowIcon(brand.app_icon())
         self.resize(1440, 900)
@@ -128,7 +140,15 @@ class SpindleWindow(QMainWindow):
         self.bus.status.connect(self.on_status)
         self.bus.track.connect(self.update_track)
         self.bus.details.connect(self.update_details)
-        self.bus.queue_changed.connect(self.refresh_queue)
+        # Chat and delivery announce each queue change from their own threads. Changes that arrive
+        # together are drawn once, in the next pass of the event loop, not once each.
+        self._queue_redraw = QTimer(self, singleShot=True, interval=0)
+        self._queue_redraw.timeout.connect(self.refresh_queue)
+        self.bus.queue_changed.connect(self._queue_redraw.start)
+        # Listen and the compact players follow the song, the queue and status lines; updates that
+        # arrive together refresh them once.
+        self._compact_redraw = QTimer(self, singleShot=True, interval=0)
+        self._compact_redraw.timeout.connect(self._refresh_compact_now)
         self.bus.chat.connect(self.log)
         self.bus.local_result.connect(self.local_done)
         self.bus.diagnostics_finished.connect(self.diagnostics_done)
@@ -208,7 +228,7 @@ class SpindleWindow(QMainWindow):
         self._build_tray()
 
     def _about(self):
-        dialog = AboutDialog(self)
+        dialog = self.style_dialog(AboutDialog(self))
         dialog.exec()
         dialog.deleteLater()
 
@@ -268,14 +288,22 @@ class SpindleWindow(QMainWindow):
             self._geometry_timer.timeout.connect(self.field.geometry_changed)
         self._geometry_timer.start()
 
+    _style_generation = 0
+
     def _restyle(self):
         app = QApplication.instance()
         css = stylesheet(self.atmosphere.tokens)
         visible = any(w is not None and w.isVisible() for w in
                       (self, self.listen_window, self.mini_window, self.micro_window))
-        if app is not None and css != getattr(self, '_css', None) and (visible or not getattr(self, '_css', None)):
-            self._css = css           # about 0.1 s of work: never repeated for an unchanged look
-            app.setStyleSheet(css)
+        if css != getattr(self, '_css', None) and (visible or not getattr(self, '_css', None)):
+            self._css = css
+            self._style_generation += 1
+            if app is not None and not app.styleSheet():
+                # Once, at start: the base for tooltips and anything not yet given album colours.
+                # Rebuilding the application stylesheet re-styles every widget of every page
+                # (about 95 ms); album colours go to what is on screen instead (a few ms).
+                app.setStyleSheet(css)
+            self._style_visible()
         from .gui.widgets import Switch
         from .gui.atmosphere import qcolor
         Switch.accent = qcolor(self.atmosphere.tokens.accent)
@@ -285,6 +313,29 @@ class SpindleWindow(QMainWindow):
         if self.isVisible():
             dark_title_bar(self, self.atmosphere.tokens.base)
         self.update()
+
+    def _style_container(self, widget):
+        """Give one page or window the current album colours, unless it already has them."""
+        css = getattr(self, '_css', None)
+        if widget is None or not css or getattr(widget, '_album_style', None) == self._style_generation:
+            return
+        widget._album_style = self._style_generation
+        widget.setStyleSheet(css)
+
+    def _style_visible(self):
+        """Album colours for what is on screen; hidden pages and windows get them when shown."""
+        self._style_container(self.rail)
+        self._style_container(self.stack.currentWidget())
+        for window in (self.listen_window, self.mini_window, self.micro_window):
+            if window is not None and window.isVisible():
+                self._style_container(window)
+
+    def style_dialog(self, dialog):
+        """Dialogs are separate windows: give them the album colours when they open."""
+        css = getattr(self, '_css', None)
+        if css:
+            dialog.setStyleSheet(css)
+        return dialog
 
     def _tokens_moved(self):
         # Accent-tinted painted items follow the transition; stylesheets update once it settles.
@@ -300,6 +351,7 @@ class SpindleWindow(QMainWindow):
             return
         self._finish_page_transition()
         self._refresh_page(key)
+        self._style_container(page)
         self.stack.setCurrentWidget(page)
         if not MOTION.reduced:
             effect = QGraphicsOpacityEffect(page)
@@ -514,7 +566,17 @@ class SpindleWindow(QMainWindow):
         except OSError:
             pass
 
+    def run_in_background(self, work) -> bool:
+        """Run file work on the artwork session's worker thread, away from the interface."""
+        try:
+            self.session._pool.submit(work)
+            return True
+        except RuntimeError:
+            return False     # shutting down
+
     def motion_cache_usage(self):
+        """Bytes and complete albums in the animated cover cache. Reads every file's size: call it
+        from a worker thread (run_in_background), never from the interface thread."""
         root = data_dir() / 'MotionCache' / 'videos'
         total, albums = 0, 0
         try:
@@ -807,7 +869,7 @@ class SpindleWindow(QMainWindow):
         QTimer.singleShot(9000, lambda: self.local_feedback.setVisible(False))
 
     def open_settings(self):
-        dialog = SettingsDialog(self.settings, self)
+        dialog = self.style_dialog(SettingsDialog(self.settings, self))
         accepted = dialog.exec()
         dialog.deleteLater()
         if accepted:
@@ -861,7 +923,7 @@ class SpindleWindow(QMainWindow):
         threading.Thread(target=lambda: asyncio.run(client.run()), daemon=True, name='Twitch').start()
 
     def show_code(self, code, url):
-        dialog = DeviceCodeDialog(code, url, self)
+        dialog = self.style_dialog(DeviceCodeDialog(code, url, self))
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.open()
 
@@ -876,6 +938,7 @@ class SpindleWindow(QMainWindow):
                 window.close()
         self.session.shutdown()
         self.thumbs.stop()
+        self.history.close()            # the interface's read-only view; the store stays open
         if self.tray is not None:
             self.tray.hide()
         # Threads are daemonic. Avoid closing SQLite while a chat command may still be active.
@@ -944,6 +1007,7 @@ class SpindleWindow(QMainWindow):
         screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         if not self.listen_window.isVisible():
             self.listen_window.setGeometry(screen)
+        self._style_container(self.listen_window)
         self.listen_window.show()
         QTimer.singleShot(0, self._update_occlusion)
         self.listen_window.raise_()
@@ -966,6 +1030,7 @@ class SpindleWindow(QMainWindow):
     def open_mini(self):
         if self.micro_window is not None:
             self.micro_window.hide()
+        self._style_container(self._compact('mini'))
         self._compact('mini').open()
         self.hide()
         if self.details:
@@ -974,12 +1039,16 @@ class SpindleWindow(QMainWindow):
     def open_micro(self):
         if self.mini_window is not None:
             self.mini_window.hide()
+        self._style_container(self._compact('micro'))
         self._compact('micro').open()
         self.hide()
         if self.details:
             self.update_details(self.details)
 
     def _refresh_compact(self):
+        self._compact_redraw.start()
+
+    def _refresh_compact_now(self):
         for window in (self.mini_window, self.micro_window, self.listen_window):
             if window is not None and window.isVisible():
                 window.refresh()

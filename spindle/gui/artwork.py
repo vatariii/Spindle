@@ -377,8 +377,11 @@ class ArtworkSession(QObject):
         self._player.setSource(QUrl.fromLocalFile(str(video)))
         cache = getattr(self, '_cache', None)
         if cache is not None:
-            cache.touch(video)
             cache.pin(video)          # the playing cover is never evicted
+            try:                      # a file write: kept off the interface thread
+                self._pool.submit(cache.touch, video)
+            except RuntimeError:
+                pass                  # shutting down
         self._apply_playback()
 
     def _unload(self):

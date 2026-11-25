@@ -30,6 +30,9 @@ from .anim import MOTION
 
 MODES = ('off', 'static', 'subtle', 'cinematic', 'fluid')
 ANIMATED = ('subtle', 'cinematic', 'fluid')
+# Album crossfades and the rings pulse redraw the whole window: 30 frames a second
+# is smooth for a 1.4 s colour fade and half the work of the animation's own rate.
+TRANSITION_FPS = 30
 GPU_FPS = {'subtle': 12, 'cinematic': 15, 'fluid': 30}
 SOFTWARE_FPS = 12          # only when SPINDLE_SOFTWARE_MOTION forces motion without a GPU
 LOW_WIDTH = 160            # the moving colour field is this small, then scaled up
@@ -386,6 +389,9 @@ class Field(QWidget):
         self._timer.timeout.connect(self._tick)
         self._resize_timer = QTimer(self, singleShot=True, interval=80)
         self._resize_timer.timeout.connect(self._rebuild)
+        self._repaint_timer = QTimer(self, singleShot=True)
+        self._repaint_timer.timeout.connect(self._repaint)
+        self._last_paint_request = 0.0
         atmosphere.albumChanged.connect(self._album_changed)
         atmosphere.modesChanged.connect(self._rebuild)
         atmosphere.changed.connect(self._transition_step)
@@ -504,12 +510,23 @@ class Field(QWidget):
 
     def _transition_step(self):
         if self._previous_overlay is not None and self.isVisible():
-            self._repaint()
+            self._repaint_paced()
 
     def _settled(self):
         self._previous_model = self._previous_overlay = None
         self._previous_frame = self._previous_static = None
-        self._repaint()
+        self._repaint_timer.stop()
+        self._repaint()                 # the final frame is always drawn at once
+
+    def _repaint_paced(self):
+        """Repaint for an animation step, at most TRANSITION_FPS times a second."""
+        if self._repaint_timer.isActive():
+            return                      # a repaint is already due; it will show the latest state
+        wait = self._last_paint_request + 1.0 / TRANSITION_FPS - time.monotonic()
+        if wait <= 0:
+            self._repaint()
+        else:
+            self._repaint_timer.start(max(1, int(wait * 1000)))
 
     # ------------------------------------------------------------- motion
 
@@ -549,6 +566,7 @@ class Field(QWidget):
         self._repaint()
 
     def _repaint(self):
+        self._last_paint_request = time.monotonic()
         if self._gpu is not None:
             self._gpu.update()
         else:
@@ -563,11 +581,12 @@ class Field(QWidget):
 
         def step(t):
             self._pulse = t
-            self._repaint()
+            self._repaint_paced()
 
         def done():
             self._pulse = 0.0
             self._pulse_anim = None
+            self._repaint_timer.stop()
             self._repaint()
         self._pulse_anim = MOTION.run(self, anim.RINGS, step, on_done=done)
 

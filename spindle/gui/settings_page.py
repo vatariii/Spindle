@@ -91,10 +91,14 @@ class Group(QWidget):
 
 class SettingsPage(QWidget):
     saved = Signal()
+    _cache_measured = Signal(object)     # (bytes, albums) or None, from a worker thread
 
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
         self.ctx = ctx
+        self._measuring = False
+        self._measure_again = False
+        self._cache_measured.connect(self._show_cache_usage)
         prefs = ctx.prefs
         outer = hbox(self, (40, 30, 36, 0), 36)
         nav = vbox(spacing=4)
@@ -342,9 +346,34 @@ class SettingsPage(QWidget):
         QTimer.singleShot(0, self._update_cache_label)
 
     def _update_cache_label(self):
-        used, albums = self.ctx.motion_cache_usage()
-        self.cache_label.setText(f'{used / 1048576:.0f} MB used by {albums} album{"s" if albums != 1 else ""}'
-                                 if albums else 'No animated covers cached yet')
+        """Measure the cache on a worker thread (it reads the size of every cached file) and show
+        the result when it arrives. Requests made while a measurement runs share one more after it."""
+        if self._measuring:
+            self._measure_again = True
+            return
+        self._measuring = True
+
+        def measure():
+            try:
+                result = self.ctx.motion_cache_usage()
+            except Exception:
+                result = None
+            try:
+                self._cache_measured.emit(result)
+            except RuntimeError:
+                pass     # the page was destroyed meanwhile
+        if not self.ctx.run_in_background(measure):
+            self._measuring = False
+
+    def _show_cache_usage(self, result):
+        self._measuring = False
+        if result is not None:
+            used, albums = result
+            self.cache_label.setText(f'{used / 1048576:.0f} MB used by {albums} album{"s" if albums != 1 else ""}'
+                                     if albums else 'No animated covers cached yet')
+        if self._measure_again:
+            self._measure_again = False
+            self._update_cache_label()
 
     def _clear_cache(self):
         self.ctx.clear_motion_cache()

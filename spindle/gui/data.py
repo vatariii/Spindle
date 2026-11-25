@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -213,30 +213,66 @@ class Stats:
 
 
 class History:
-    """Read-only view of the request database."""
+    """Read-only view of the request database, used from the interface thread.
+
+    The interface asks for the same history on every queue refresh, log line and song
+    change. One read-only connection is kept, and each answer is reused until SQLite
+    reports, through PRAGMA data_version, that another connection has written to the
+    database. Answers are therefore always current, without re-reading unchanged rows.
+    """
 
     def __init__(self, path: Path):
         self.path = Path(path)
+        self._conn = None
+        self._version = None
+        self._recent = {}
+        self._stats = {}
 
     def _connect(self):
         conn = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=2)
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _current(self):
+        """The kept connection, with the reused answers dropped if the database has changed."""
+        if self._conn is None:
+            self._conn = self._connect()
+        version = self._conn.execute('PRAGMA data_version').fetchone()[0]
+        if version != self._version:
+            self._version = version
+            self._recent.clear()
+            self._stats.clear()
+        return self._conn
+
+    def close(self):
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
+        self._conn = None
+        self._version = None
+        self._recent.clear()
+        self._stats.clear()
+
     def recent(self, statuses=('played', 'removed'), limit=50):
         if not self.path.exists():
             return []
-        marks = ','.join('?' * len(statuses))
+        key = (tuple(statuses), limit)
         try:
-            with self._connect() as conn:
+            conn = self._current()
+            if key not in self._recent:
+                marks = ','.join('?' * len(statuses))
                 rows = conn.execute(f'SELECT * FROM song_requests WHERE status IN ({marks}) '
                                     'ORDER BY id DESC LIMIT ?', (*statuses, limit)).fetchall()
+                from ..models import Request
+                names = Request.__dataclass_fields__
+                self._recent[key] = [Request(**{k: (bool(row[k]) if k == 'clean_requested' else row[k])
+                                                for k in names if k in row.keys()}) for row in rows]
         except sqlite3.Error:
+            self.close()
             return []
-        from ..models import Request
-        names = Request.__dataclass_fields__
-        return [Request(**{k: (bool(row[k]) if k == 'clean_requested' else row[k])
-                           for k in names if k in row.keys()}) for row in rows]
+        return list(self._recent[key])
 
     def stats(self, window: str, since: datetime | None) -> Stats:
         result = Stats(window)
@@ -246,27 +282,33 @@ class History:
         if since is not None:
             where, params = ('WHERE created_at >= ?', (since.astimezone(timezone.utc).isoformat(),))
         try:
-            with self._connect() as conn:
-                row = conn.execute(
-                    'SELECT COUNT(*) AS received, '
-                    "SUM(delivery_phase='verified') AS confirmed, SUM(status='played') AS played, "
-                    "SUM(status='removed') AS removed, "
-                    f"COUNT(DISTINCT CASE WHEN viewer_id != '{LOCAL_VIEWER}' THEN viewer_id END) AS requesters "
-                    f'FROM song_requests {where}', params).fetchone()
-                result.received = row['received'] or 0
-                result.confirmed = row['confirmed'] or 0
-                result.played = row['played'] or 0
-                result.removed = row['removed'] or 0
-                result.requesters = row['requesters'] or 0
-                result.top_artists = [(r['artist'], r['n']) for r in conn.execute(
-                    f'SELECT artist, COUNT(*) AS n FROM song_requests {where} GROUP BY artist '
-                    'ORDER BY n DESC, artist LIMIT 5', params)]
-                viewer_filter = ('WHERE' if not where else where + ' AND') + f" viewer_id != '{LOCAL_VIEWER}'"
-                result.top_requesters = [(r['viewer_name'], r['n']) for r in conn.execute(
-                    f'SELECT viewer_name, COUNT(*) AS n FROM song_requests {viewer_filter} '
-                    'GROUP BY viewer_id ORDER BY n DESC, viewer_name LIMIT 5', params)]
+            conn = self._current()
+            kept = self._stats.get(window)
+            if kept is not None and kept[0] == params:
+                return replace(kept[1], top_artists=list(kept[1].top_artists),
+                               top_requesters=list(kept[1].top_requesters))
+            row = conn.execute(
+                'SELECT COUNT(*) AS received, '
+                "SUM(delivery_phase='verified') AS confirmed, SUM(status='played') AS played, "
+                "SUM(status='removed') AS removed, "
+                f"COUNT(DISTINCT CASE WHEN viewer_id != '{LOCAL_VIEWER}' THEN viewer_id END) AS requesters "
+                f'FROM song_requests {where}', params).fetchone()
+            result.received = row['received'] or 0
+            result.confirmed = row['confirmed'] or 0
+            result.played = row['played'] or 0
+            result.removed = row['removed'] or 0
+            result.requesters = row['requesters'] or 0
+            result.top_artists = [(r['artist'], r['n']) for r in conn.execute(
+                f'SELECT artist, COUNT(*) AS n FROM song_requests {where} GROUP BY artist '
+                'ORDER BY n DESC, artist LIMIT 5', params)]
+            viewer_filter = ('WHERE' if not where else where + ' AND') + f" viewer_id != '{LOCAL_VIEWER}'"
+            result.top_requesters = [(r['viewer_name'], r['n']) for r in conn.execute(
+                f'SELECT viewer_name, COUNT(*) AS n FROM song_requests {viewer_filter} '
+                'GROUP BY viewer_id ORDER BY n DESC, viewer_name LIMIT 5', params)]
+            self._stats[window] = (params, replace(result, top_artists=list(result.top_artists),
+                                                   top_requesters=list(result.top_requesters)))
         except sqlite3.Error:
-            pass
+            self.close()
         return result
 
 

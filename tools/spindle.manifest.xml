@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Application manifest for Spindle.exe (embedded by tools/build_candidate.py).
+
+  heapType SegmentHeap: Windows 10 version 2004 and later then use the segment
+  heap for this process, which hands freed memory back to Windows. With the
+  default heap, animated covers (a new frame image up to 30 times a second, of
+  varying sizes) left freed but committed memory behind as covers changed: the
+  RC2 soak measured this, with allocated bytes flat while committed bytes grew.
+  Older Windows versions ignore the setting.
+-->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>
