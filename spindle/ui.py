@@ -668,7 +668,7 @@ class SpindleWindow(QMainWindow):
         previous = self.track
         old_views = list(self._views)
         self.track = track
-        active = self.store.active()
+        active = self._active_requests()
         self.attribution_now = views.attribution(track, active, self.history.recent(limit=20))
         changed = (track is None) != (previous is None) or (
             track is not None and previous is not None
@@ -766,8 +766,13 @@ class SpindleWindow(QMainWindow):
         if self.stack.currentWidget() is self.studio_page:
             self.studio_page.refresh()
 
+    def _active_requests(self):
+        """The queue for display, read without waiting for a chat or delivery write."""
+        active = self.history.active()
+        return active if active is not None else self.store.active()
+
     def refresh_queue(self):
-        pending = self.store.active()
+        pending = self._active_requests()
         self.reasons.forget_missing({r.id for r in pending})
         alpha_line = bool(self.settings.effective_background_alpha and not self.auto_queue.alpha_tripped)
         self._views = views.view_requests(pending, native_enabled=self.settings.native_queue_enabled,

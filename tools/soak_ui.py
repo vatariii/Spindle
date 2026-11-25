@@ -717,8 +717,23 @@ def main():
         current = Track(track.title, track.artist, track.album, track.duration_ms, playing=playing)
         media_feed.put((current, details_for(track, playing)))
 
+    # The harness's own polling on the interface thread reads through its own read-only connection,
+    # so it never waits for the store's lock (the app's writers hold it during each disk flush) and
+    # adds no waits the real app does not have.
+    import sqlite3 as _sqlite3
+    peek = _sqlite3.connect((spindle_dir / 'requests.db').as_uri() + '?mode=ro', uri=True, timeout=2)
+    peek.row_factory = _sqlite3.Row
+
+    def peek_queued():
+        rows = peek.execute("SELECT * FROM song_requests WHERE status='queued' ORDER BY id ASC").fetchall()
+        return [QueueStore._request(row) for row in rows]
+
+    def peek_state(rid):
+        row = peek.execute('SELECT status, delivery_phase FROM song_requests WHERE id=?', (rid,)).fetchone()
+        return dict(row) if row is not None else None
+
     def next_song():
-        queued = window.store.queued()
+        queued = peek_queued()
         if queued and stats['song_changes'] % 2 == 0:
             r = queued[0]
             return next((s for s in songs if s.track_id == r.track_id), songs[0])
@@ -769,7 +784,7 @@ def main():
                     stats['designated'] += 1
                 elif stats['accepted'] % 5 == 0:
                     def remove(rid=rid):
-                        if window.store.delivery_state(rid) and rid not in designated:
+                        if peek_state(rid) and rid not in designated:
                             window._request_action(rid, 'remove')
                             stats['removed'] += 1
                     at(10, remove)
@@ -782,7 +797,7 @@ def main():
         at(4, streamer_marks)
         if state['idle']:
             return
-        queued = [r for r in window.store.queued() if r.id not in designated]
+        queued = [r for r in peek_queued() if r.id not in designated]
         while len(queued) > 3:
             r = queued.pop(0)
             window._request_action(r.id, 'played')
@@ -796,7 +811,7 @@ def main():
         """Follow each designated request: set aside after three tries, then retried and delivered."""
         at(5, watch_set_aside)
         for rid, track_id in list(designated.items()):
-            st = window.store.delivery_state(rid) or {}
+            st = peek_state(rid) or {}
             status, phase = st.get('status'), st.get('delivery_phase')
             if status == 'pending' and phase == 'set_aside':
                 if rid not in retry_due:
@@ -916,6 +931,8 @@ def main():
 
     def metrics():
         instrumentation_threads.add(threading.get_native_id())
+        import sqlite3 as _sqlite3
+        metrics_db = _sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=2)   # never the store's lock
         cpu_mark = (time.process_time(), time.perf_counter())
         next_sample = start + 60
         next_memory = start + 5
@@ -946,9 +963,7 @@ def main():
             seen_ticks['n'] = len(late_ticks)
             context = late_context(fresh, timeline, list(slow_calls), start_perf) if fresh else []
             cache_bytes, cache_entries = folder_size(spindle_dir / 'MotionCache' / 'videos')
-            with window.store.lock:
-                counts = dict(window.store.conn.execute(
-                    'SELECT status, COUNT(*) FROM song_requests GROUP BY status').fetchall())
+            counts = dict(metrics_db.execute('SELECT status, COUNT(*) FROM song_requests GROUP BY status').fetchall())
             wal = db.with_name(db.name + '-wal')
             with counters.lock:
                 errors = {'exceptions': len(counters.exceptions), 'qt_warning': counters.qt['warning'],

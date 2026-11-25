@@ -227,6 +227,7 @@ class History:
         self._version = None
         self._recent = {}
         self._stats = {}
+        self._active = None
 
     def _connect(self):
         conn = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=2)
@@ -242,6 +243,7 @@ class History:
             self._version = version
             self._recent.clear()
             self._stats.clear()
+            self._active = None
         return self._conn
 
     def close(self):
@@ -254,6 +256,26 @@ class History:
         self._version = None
         self._recent.clear()
         self._stats.clear()
+        self._active = None
+
+    def active(self):
+        """The requests in line, being checked or in Apple Music, oldest first: the same rows, order
+        and conversion as QueueStore.active(). Chat and delivery write the store holding its lock
+        while SQLite waits for the disk (synchronous=FULL); reading here, in WAL mode, never waits
+        for a writer. None when the database cannot be read this way (the caller uses the store)."""
+        if not self.path.exists():
+            return []
+        try:
+            conn = self._current()
+            if self._active is None:
+                from ..queue_store import QueueStore
+                rows = conn.execute("SELECT * FROM song_requests "
+                                    "WHERE status IN ('pending','verifying','queued') ORDER BY id ASC").fetchall()
+                self._active = [QueueStore._request(row) for row in rows]
+        except sqlite3.Error:
+            self.close()
+            return None
+        return list(self._active)
 
     def recent(self, statuses=('played', 'removed'), limit=50):
         if not self.path.exists():

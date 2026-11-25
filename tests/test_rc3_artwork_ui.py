@@ -433,3 +433,29 @@ def test_marking_several_requests_redraws_the_queue_once(qapp, window, monkeypat
     pump(qapp, 0.3)
     assert len(calls) == 1
     assert not any(v.id in ids for v in window._views)   # the redraw shows all five gone
+
+
+def test_the_interface_reads_the_queue_without_waiting_for_a_write(qapp, window):
+    """Chat and delivery write the store holding its lock while SQLite waits for the disk
+    (synchronous=FULL, for durable claims). The interface read the queue through the same lock,
+    so a slow disk flush stalled it (151 ms in the soak). It now reads through the read-only
+    connection, which in WAL mode never waits for a writer, and gets exactly the same requests."""
+    import threading
+    rid = window.store.add(Track('Locked', 'Artist', '', 1, '880'), 'lk', 'lk', cooldown_seconds=0)[0]
+    pump(qapp, 0.3)
+    assert window.history.active() == window.store.active()
+    held, release = threading.Event(), threading.Event()
+
+    def writer_holding_the_lock():
+        with window.store.lock:
+            held.set()
+            release.wait(2)
+    threading.Thread(target=writer_holding_the_lock, daemon=True).start()
+    held.wait(1)
+    began = time.monotonic()
+    window.refresh_queue()
+    window.update_track(Track('Locked', 'Artist', '', 1, playing=True))
+    took = time.monotonic() - began
+    release.set()
+    assert took < 0.5                                    # did not wait for the 2 s write
+    assert any(v.id == rid for v in window._views)
