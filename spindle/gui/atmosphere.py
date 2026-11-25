@@ -502,7 +502,14 @@ class Field(QWidget):
 
     def _album_changed(self):
         if not self.isVisible():
-            self._key = None
+            if self.surface == 'dashboard':
+                # Kept current while a compact player hides the dashboard, so coming back does not
+                # rebuild it during the show (Listen frees its large images while closed instead).
+                self._previous_model = self._previous_overlay = None
+                self._previous_frame = self._previous_static = None
+                self._rebuild()
+            else:
+                self._key = None
             return
         self._previous_model, self._previous_overlay = self._model, self._overlay
         self._previous_frame, self._previous_static = self._frame, self._static

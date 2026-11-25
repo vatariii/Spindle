@@ -422,8 +422,12 @@ class SpindleWindow(QMainWindow):
             done()
 
     def show_page(self, key):
-        self.show_dashboard() if not self.isVisible() else None
-        self.rail.select(key)
+        if self.isVisible():
+            self.rail.select(key)
+            return
+        self.show_dashboard()
+        # Showing the dashboard is a pass of its own; the page is chosen in the next one.
+        QTimer.singleShot(0, self, lambda: self.rail.select(key))
 
     def show_studio_tab(self, tab):
         self.show_page('studio')

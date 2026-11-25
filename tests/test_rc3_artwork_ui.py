@@ -459,3 +459,33 @@ def test_the_interface_reads_the_queue_without_waiting_for_a_write(qapp, window)
     release.set()
     assert took < 0.5                                    # did not wait for the 2 s write
     assert any(v.id == rid for v in window._views)
+
+
+def test_the_dashboard_atmosphere_stays_current_while_a_compact_player_is_open(qapp, window, monkeypatch):
+    """Coming back from the mini player rebuilt the dashboard's colour field during the show
+    (17 ms), on top of showing the window: 44 ms, and 68 ms with a song change in the soak."""
+    from spindle.gui.atmosphere import Field
+    window.open_mini()
+    pump(qapp, 0.3)
+    assert not window.field.isVisible()
+    album_change(qapp, window, 13)
+    assert window.field._key is not None and window.field._key[2] == window.atmosphere.generation
+    rebuilds = []
+    real = Field._rebuild
+    monkeypatch.setattr(Field, '_rebuild', lambda self: (rebuilds.append(self.surface), real(self)))
+    window.show_dashboard()
+    assert 'dashboard' not in rebuilds                 # nothing left to rebuild in the show itself
+    pump(qapp, 0.3)                                    # (the layout settling afterwards is a pass of its own)
+
+
+def test_choosing_a_page_from_a_compact_player_shows_the_dashboard_then_the_page(qapp, window):
+    window.show_page('now')
+    pump(qapp, 0.2)
+    window.open_mini()
+    pump(qapp, 0.3)
+    window.show_page('stats')
+    assert window.isVisible()                          # the dashboard comes back at once
+    pump(qapp, 0.4)
+    assert window.stack.currentWidget() is window.stats_page    # the page follows in the next pass
+    window.show_page('now')
+    pump(qapp, 0.3)
