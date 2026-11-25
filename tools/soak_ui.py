@@ -655,7 +655,7 @@ def main():
     clock.start()
     last_tick = {'t': None}
 
-    late_ticks = []      # --dispatch only: when each very late tick arrived, to line up with event spans
+    late_ticks = []      # when each tick more than 50 ms late arrived, to line up with what happened
 
     def on_tick():
         now = clock.elapsed()
@@ -912,6 +912,7 @@ def main():
         ui_view['phase'] = 'idle' if idle_full else 'active'
 
     instrumentation_threads = set()      # the harness's own measuring threads, not the app's
+    seen_ticks = {'n': 0}
 
     def metrics():
         instrumentation_threads.add(threading.get_native_id())
@@ -941,6 +942,9 @@ def main():
             with lateness_lock:
                 late = list(lateness)
                 lateness.clear()
+            fresh = [t for t in late_ticks[seen_ticks['n']:] if t[1] > 55]
+            seen_ticks['n'] = len(late_ticks)
+            context = late_context(fresh, timeline, list(slow_calls), start_perf) if fresh else []
             cache_bytes, cache_entries = folder_size(spindle_dir / 'MotionCache' / 'videos')
             with window.store.lock:
                 counts = dict(window.store.conn.execute(
@@ -965,6 +969,7 @@ def main():
                 'handles': handle_count(), 'threads': threads_now,
                 'threads_instrumentation': instrumentation,
                 'threads_app': threads_now - instrumentation,
+                'late_context': context,
                 'thread_names': composition,
                 'late_p50_ms': pct(late, 50), 'late_p95_ms': pct(late, 95), 'late_max_ms': max(late) if late else 0,
                 'late_samples': len(late),

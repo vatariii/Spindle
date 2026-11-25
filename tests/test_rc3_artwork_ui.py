@@ -57,10 +57,11 @@ def test_hidden_pages_get_the_colours_when_they_are_shown(qapp, window):
     pump(qapp, 0.3)
     album_change(qapp, window, 4)
     accent = theme.css(window.atmosphere.tokens.accent)
-    assert accent not in window.settings_page.styleSheet()          # not restyled while hidden
+    parts = window._style_parts(window.settings_page)
+    assert not any(accent in part.styleSheet() for part in parts)   # not restyled while hidden
     window.show_page('settings')
-    pump(qapp, 0.4)
-    assert accent in window.settings_page.styleSheet()
+    pump(qapp, 0.6)
+    assert all(accent in part.styleSheet() for part in parts)
 
 
 def test_listen_and_the_compact_players_get_the_colours_when_opened(qapp, window):
@@ -349,3 +350,67 @@ def test_the_faster_colour_clustering_gives_exactly_the_same_clusters():
     for points in cases:
         for k in (3, 5, 8):
             assert theme._kmeans(points, k) == _kmeans_rc2(points, k)
+
+
+def test_restyling_is_spread_over_passes_one_page_or_window_at_a_time(qapp, window, monkeypatch):
+    """Restyling the Settings page alone takes 20-30 ms. Switching to it during a song change,
+    with the rail and other windows restyled in the same pass, blocked the interface for up to
+    113 ms in the soak. Each container is now restyled in its own pass of the event loop."""
+    from spindle.gui import theme
+    styled_per_pass = []
+    real = type(window)._style_container
+
+    def counting(self, widget):
+        styled_per_pass.append(widget)
+        return real(self, widget)
+    monkeypatch.setattr(type(window), '_style_container', counting)
+    window.show_page('settings')
+    pump(qapp, 0.4)
+    styled_per_pass.clear()
+    album_change(qapp, window, 11)                       # restyles the rail and the Settings page
+    accent = theme.css(window.atmosphere.tokens.accent)
+    parts = window._style_parts(window.settings_page)
+    assert len(parts) >= 4 and all(accent in part.styleSheet() for part in parts) and accent in window.rail.styleSheet()
+    assert window.settings_page.styleSheet() == ''          # never the whole page (180 widgets) at once
+    assert window._style_timer.interval() == 0 and window._style_timer.isSingleShot()
+    window.show_page('now')
+    pump(qapp, 0.4)
+    assert accent in window.now_page.styleSheet()
+
+
+def test_a_page_shown_during_an_album_change_is_styled_after_it_starts_fading_in(qapp, window):
+    from spindle.gui import theme
+    window.show_page('now')
+    pump(qapp, 0.3)
+    album_change(qapp, window, 12)
+    accent = theme.css(window.atmosphere.tokens.accent)
+    window.show_page('stats')                          # not styled within the click itself
+    assert accent not in window.stats_page.styleSheet()
+    pump(qapp, 0.3)
+    assert accent in window.stats_page.styleSheet()    # styled in the next passes, while still transparent
+    window.show_page('now')
+    pump(qapp, 0.3)
+
+
+def test_the_settings_page_is_styled_in_parts_of_a_few_milliseconds(qapp, window):
+    """Restyling cost is per widget, not per rule: 34 ms for Settings' 180 widgets whatever the
+    stylesheet. Its navigation column and each settings group are styled separately."""
+    from PySide6.QtWidgets import QWidget
+    from PySide6.QtWidgets import QFrame
+    page = window.settings_page
+    parts = window._style_parts(page)
+    widgets = page.findChildren(QWidget)
+    covered = set()
+    for part in parts:
+        covered.add(part)
+        covered.update(part.findChildren(QWidget))
+    fixed = [w for w in widgets if w not in covered]
+    # Everything left out is a container with no album colours of its own: the scroll area and its
+    # body, a split group's own container, panels and the lines between rows (fixed text-based
+    # colours).
+    def colourless(w):
+        if isinstance(w, QFrame) and (w.property('panel') or w.property('rule')):
+            return True
+        return type(w).__name__ in ('QScrollArea', 'QWidget', 'QScrollBar', 'Group')
+    assert all(colourless(w) for w in fixed), sorted({(type(w).__name__, w.objectName()) for w in fixed if not colourless(w)})
+    assert max(len(part.findChildren(QWidget)) for part in parts) <= 30

@@ -72,6 +72,10 @@ class SpindleWindow(QMainWindow):
         super().__init__()
         if sys.getswitchinterval() > INTERFACE_SWITCH_INTERVAL:
             sys.setswitchinterval(INTERFACE_SWITCH_INTERVAL)
+        # Album colours are applied one page or window per pass of the event loop (_style_soon).
+        self._style_queue = []
+        self._style_timer = QTimer(self, singleShot=True, interval=0)
+        self._style_timer.timeout.connect(self._style_next)
         self.setWindowTitle('Spindle')
         self.setWindowIcon(brand.app_icon())
         self.resize(1440, 900)
@@ -324,11 +328,44 @@ class SpindleWindow(QMainWindow):
 
     def _style_visible(self):
         """Album colours for what is on screen; hidden pages and windows get them when shown."""
-        self._style_container(self.rail)
-        self._style_container(self.stack.currentWidget())
-        for window in (self.listen_window, self.mini_window, self.micro_window):
-            if window is not None and window.isVisible():
-                self._style_container(window)
+        self._style_soon(self.rail, self.stack.currentWidget(),
+                         *(w for w in (self.listen_window, self.mini_window, self.micro_window)
+                           if w is not None and w.isVisible()))
+
+    def _style_soon(self, *widgets):
+        """Queue pages and windows for the album colours, one per pass of the event loop.
+        Restyling a container re-styles every widget in it (20-30 ms for Settings alone), so
+        doing several in one pass, or during a song change, held up the interface."""
+        for widget in widgets:
+            for part in self._style_parts(widget):
+                if part not in self._style_queue:
+                    self._style_queue.append(part)
+        if self._style_queue and not self._style_timer.isActive():
+            self._style_timer.start()
+
+    @classmethod
+    def _style_parts(cls, widget):
+        """A large page can name the parts that carry its album colours (Settings does, and so do
+        its larger groups), so no single restyle re-styles too many widgets at once."""
+        if widget is None:
+            return []
+        named = getattr(widget, 'style_parts', None)
+        if not callable(named):
+            return [widget]
+        out = []
+        for part in named():
+            out.extend([part] if part is widget else cls._style_parts(part))
+        return out
+
+    def _style_next(self):
+        if self._style_queue:
+            widget = self._style_queue.pop(0)
+            try:
+                self._style_container(widget)
+            except RuntimeError:
+                pass        # a window deleted meanwhile
+        if self._style_queue:
+            self._style_timer.start()
 
     def style_dialog(self, dialog):
         """Dialogs are separate windows: give them the album colours when they open."""
@@ -351,7 +388,11 @@ class SpindleWindow(QMainWindow):
             return
         self._finish_page_transition()
         self._refresh_page(key)
-        self._style_container(page)
+        if MOTION.reduced:
+            for part in self._style_parts(page):
+                self._style_container(part)   # no fade to cover it: styled before it shows
+        else:
+            self._style_soon(page)        # it fades in from transparent: styled in the next passes
         self.stack.setCurrentWidget(page)
         if not MOTION.reduced:
             effect = QGraphicsOpacityEffect(page)

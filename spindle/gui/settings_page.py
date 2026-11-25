@@ -74,6 +74,15 @@ class Group(QWidget):
         self.rows_box.addWidget(row)
         return row
 
+    def style_parts(self):
+        """A large group gets the album colours as its labels and rows, one at a time. The panel
+        and the lines between rows use fixed colours, so they never need restyling."""
+        if len(self.findChildren(QWidget)) <= 30:
+            return [self]
+        heading = [w for w in self.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                   if w is not self.panel]
+        return heading + list(self.rows)
+
     def filter(self, query: str) -> bool:
         any_shown = False
         for row in self.rows:
@@ -131,6 +140,7 @@ class SettingsPage(QWidget):
         nav_wrap.setLayout(nav)
         nav_wrap.setFixedWidth(250)
         outer.addWidget(nav_wrap)
+        self.nav_wrap = nav_wrap
 
         right = vbox(spacing=0)
         self.scroll = QScrollArea()
@@ -344,6 +354,17 @@ class SettingsPage(QWidget):
         self.connect_button.setVisible(not connected)
         self.motion_status.setText('Current cover: ' + self.ctx.session.status())
         QTimer.singleShot(0, self._update_cache_label)
+
+    def style_parts(self):
+        """What gets the album colours, one part at a time: the navigation column and each settings
+        group (everything album-coloured is inside them; the scroll area around them is clear).
+        Restyling costs per widget, about 34 ms for the whole page at once."""
+        parts = [self.nav_wrap]
+        for i in range(self.body.count()):
+            widget = self.body.itemAt(i).widget()
+            if widget is not None:
+                parts.append(widget)
+        return parts
 
     def _update_cache_label(self):
         """Measure the cache on a worker thread (it reads the size of every cached file) and show
