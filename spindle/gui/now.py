@@ -89,29 +89,76 @@ class ActivityLine(QWidget):
         p.end()
 
 
+def _elide_lines(text, font, width, lines):
+    """Wrap `text` at `width` and end it after `lines` lines with an ellipsis on the last one."""
+    from PySide6.QtGui import QTextLayout, QTextOption
+    layout = QTextLayout(text, font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    starts = []
+    while len(starts) < lines:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(width)
+        starts.append(line.textStart())
+    layout.endLayout()
+    if not starts:
+        return text
+    last = starts[-1]
+    tail = QFontMetrics(font).elidedText(text[last:].strip(), Qt.TextElideMode.ElideRight, int(width))
+    return text[:last] + tail
+
+
 class TitleLabel(QLabel):
     """The song title in serif display type, shrinking to fit at most two lines."""
 
-    def __init__(self, role='hero', max_px=54, min_px=30, parent=None):
+    # With fit_height, the label's own height is a limit too, and the type may go below min_px
+    # (to this floor) rather than be clipped. Only for labels placed with setGeometry (Listen):
+    # inside a layout the height follows the font, so it must not limit it.
+    HEIGHT_FLOOR = 28
+
+    def __init__(self, role='hero', max_px=54, min_px=30, parent=None, fit_height=False):
         super().__init__(parent)
         self.role, self.max_px, self.min_px = role, max_px, min_px
+        self.fit_height = fit_height
         self.setWordWrap(True)
         self.setFont(fonts.font(role, max_px))
         self.setTextFormat(Qt.TextFormat.PlainText)
 
     def fit(self):
+        full = getattr(self, '_full', None)
+        full = self.text() if full is None else full
         width = max(100, self.width())
+        room = self.height() if self.fit_height and self.height() > 0 else None
+        floor = self.min_px if room is None else min(self.min_px, self.HEIGHT_FLOOR)
         size = self.max_px
-        while size > self.min_px:
+        while size > floor:
             fm = QFontMetrics(fonts.font(self.role, size))
-            rect = fm.boundingRect(QRect(0, 0, width, 2000), int(Qt.TextFlag.TextWordWrap), self.text())
-            if rect.height() <= fm.lineSpacing() * 2 + 2:
+            rect = fm.boundingRect(QRect(0, 0, width, 2000), int(Qt.TextFlag.TextWordWrap), full)
+            if rect.height() <= fm.lineSpacing() * 2 + 2 and (room is None or rect.height() <= room):
                 break
-            size -= 2
-        self.setFont(fonts.font(self.role, size))
+            size = max(floor, size - 2)
+        font = fonts.font(self.role, size)
+        self.setFont(font)
+        if not self.fit_height:
+            return
+        # Still too tall at the floor (a very long title in a small window): end the last line
+        # that fits with an ellipsis instead of clipping, and keep the full title as a tooltip.
+        fm = QFontMetrics(font)
+        rect = fm.boundingRect(QRect(0, 0, width, 4000), int(Qt.TextFlag.TextWordWrap), full)
+        fits = rect.height() <= fm.lineSpacing() * 2 + 2 and (room is None or rect.height() <= room)
+        lines = 2 if room is None or fm.height() + fm.lineSpacing() <= room else 1
+        shown = full if fits else _elide_lines(full, font, width, lines)
+        if shown != QLabel.text(self):
+            QLabel.setText(self, shown)
+        self.setToolTip(full if shown != full else '')
 
     def setText(self, value):
-        super().setText(value)
+        self._full = value or ''
+        super().setText(self._full)
         self.fit()
 
     def resizeEvent(self, event):

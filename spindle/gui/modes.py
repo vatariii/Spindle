@@ -11,7 +11,7 @@ import html
 import sys
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
+from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QAbstractButton, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
@@ -212,6 +212,8 @@ class ListenWindow(QWidget):
     def __init__(self, ctx):
         super().__init__(None, Qt.WindowType.Window)
         self.ctx = ctx
+        self._artist_full = self._album_full = ''
+        self._has_next = False
         self.setWindowTitle('Spindle · Listen')
         self.setWindowIcon(brand.app_icon())
         self.setMinimumSize(900, 560)
@@ -221,7 +223,7 @@ class ListenWindow(QWidget):
         self.field.cover_rect = lambda: self.cover._cover_rect().translated(QPointF(self.cover.pos()))
         self.field.text_rects = self._text_rects
         self.cover = CoverView(ctx.session, ctx.atmosphere, parent=self)
-        self.title = TitleLabel('immersive', 104, 52, self)
+        self.title = TitleLabel('immersive', 104, 52, self, fit_height=True)
         self.artist = text('', 'artist_large')
         self.artist.setParent(self)
         self.album = text('', 'album', 'muted')
@@ -357,19 +359,27 @@ class ListenWindow(QWidget):
         for label in (self.artist, self.album, self.attribution):
             label.setAlignment((middle if centered else left) | Qt.AlignmentFlag.AlignVCenter)
         if centered:
-            side = int(min(h * 0.48, w * 0.42))
+            # The cover shrinks so the whole column (cover, a title of up to two lines, artist,
+            # album, attribution, progress) fits the window; the column is then centered using
+            # the height the title really needs.
+            title_h = int(min(h * 0.16, 140))
+            rows = 158                       # artist, album, attribution and progress below
+            margin = int(h * 0.08)
+            side = int(max(140, min(h * 0.48, w * 0.42, (h - 2 * margin - 8 - title_h - rows) / 1.12)))
             cx = w // 2
-            top = int(h * 0.08)
-            self.cover.setGeometry(cx - int(side * 0.56), top, int(side * 1.12), int(side * 1.12))
             bw = int(min(w * 0.8, max(side * 1.6, 520)))
             bx = cx - bw // 2
-            y = top + int(side * 1.12) + 8
-            title_h = int(min(h * 0.16, 140))
-            self.title.setGeometry(bx, y, bw, title_h)
-            self.title.max_px = max(40, min(84, int(h * 0.075)))
-            self.title.fit()
             self.title.setAlignment(Qt.AlignmentFlag.AlignTop | middle)
-            y += title_h
+            self.title.max_px = max(40, min(84, int(h * 0.075)))
+            self.title.setGeometry(bx, 0, bw, title_h)
+            self.title.fit()
+            used = min(title_h, self._title_height() + 4)
+            total = int(side * 1.12) + 8 + used + rows
+            top = max(margin, (h - total) // 2)
+            self.cover.setGeometry(cx - int(side * 0.56), top, int(side * 1.12), int(side * 1.12))
+            y = top + int(side * 1.12) + 8
+            self.title.setGeometry(bx, y, bw, used)
+            y += used
             self.artist.setGeometry(bx, y, bw, 40)
             self.album.setGeometry(bx, y + 40, bw, 32)
             self.attribution.setGeometry(bx, y + 80, bw, 30)
@@ -395,24 +405,42 @@ class ListenWindow(QWidget):
         self.controls.adjustSize()
         self.controls.move(40, 24)
         self.signals.setGeometry(w - 560, 26, 520, 24)
-        self.next_box.adjustSize()
-        self.next_box.move(w - self.next_box.width() - 44, h - self.next_box.height() - 36)
+        self._fit_lines()
+        self._place_next()
         self.field.geometry_changed()
         self.field.lower()
+
+    def _title_height(self):
+        fm = QFontMetrics(self.title.font())
+        return fm.boundingRect(QRect(0, 0, max(1, self.title.width()), 4000), int(Qt.TextFlag.TextWordWrap),
+                               self.title.text()).height()
+
+    def _fit_lines(self):
+        """Artist and album are single lines: shortened with an ellipsis (full text as a tooltip)."""
+        _elide(self.artist, self._artist_full, self.artist.width())
+        _elide(self.album, self._album_full, self.album.width())
+
+    def _place_next(self):
+        """Up next sits in the bottom corner; in a window too small to keep it clear of the
+        progress line and attribution it is left out rather than drawn over them."""
+        self.next_box.adjustSize()
+        self.next_box.move(self.width() - self.next_box.width() - 44, self.height() - self.next_box.height() - 36)
+        zone = self.next_box.geometry().adjusted(-16, -12, 16, 12)
+        clear = not any(zone.intersects(w.geometry()) for w in (self.progress, self.attribution))
+        self.next_box.setVisible(self._has_next and clear)
 
     def refresh(self):
         ctx = self.ctx
         track = ctx.current_track()
         tk = ctx.tokens()
+        retitled = ('Nothing playing' if track is None else track.title) != getattr(self.title, '_full', None)
         if track is None:
             self.title.setText('Nothing playing')
-            self.artist.setText('Play something in Apple Music.')
-            self.album.setText('')
+            self._artist_full, self._album_full = 'Play something in Apple Music.', ''
             self.attribution.setText('')
         else:
             self.title.setText(track.title)
-            self.artist.setText(track.artist)
-            self.album.setText(track.album)
+            self._artist_full, self._album_full = track.artist or '', track.album or ''
             att = ctx.current_attribution()
             serif = fonts.font('attribution', 22)
             handle = fonts.font('handle', 21)
@@ -427,8 +455,9 @@ class ListenWindow(QWidget):
                 self.attribution.setText(f'<span style="{s}">added by </span><span style="{hs}">you</span>')
             else:
                 self.attribution.setText('')
+        self._fit_lines()
         nxt = ctx.next_view()
-        self.next_box.setVisible(nxt is not None)
+        self._has_next = nxt is not None
         if nxt is not None:
             accent = 'rgb({},{},{})'.format(*tk.accent[:3])
             muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
@@ -438,8 +467,9 @@ class ListenWindow(QWidget):
             self.next_title.setText(nxt.title)
             self.next_artist.setText(nxt.artist)
             self.next_thumb.setPixmap(ctx.thumb_pixmap(nxt, 58))
-        self.next_box.adjustSize()
-        self.next_box.move(self.width() - self.next_box.width() - 44, self.height() - self.next_box.height() - 36)
+        if retitled and self.ctx.prefs.listen_layout == 'centered' and self.isVisible():
+            self.relayout()         # the centered column follows the new title's height
+        self._place_next()
 
 
 # ---------------------------------------------------------------------------- mini and micro
@@ -653,7 +683,7 @@ class MiniWindow(Compact):
             self.album.setText('')
         else:
             _elide(self.title, track.title, 276)
-            self.sub.setText(ctx.byline_html(track, 276))
+            self.sub.setText(ctx.byline_html(track, 276, self.sub.font()))
             _elide(self.album, track.album, 276)       # shown only when the player reports one
         self.progress.setVisible(track is not None)
         self.status.refresh()
@@ -777,7 +807,7 @@ class MicroWindow(Compact):
             self.sub.setText('')
         else:
             _elide(self.title, track.title, 206)
-            self.sub.setText(ctx.byline_html(track, 214))
+            self.sub.setText(ctx.byline_html(track, 214, self.sub.font()))
         nxt = ctx.next_view()
         muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], max(tk.muted[3], 0.78))
         if nxt is not None:

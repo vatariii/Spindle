@@ -20,6 +20,9 @@ import time
 from pathlib import Path
 
 
+MAX_FPS = 30
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('out')
@@ -125,13 +128,18 @@ def main():
                  args.then_cover)
             switched = True
         app.processEvents()
-        target.grab().toImage().save(str(frames_dir / f'f{count:05d}.png'))
+        # JPEG frames: PNG compression of a 1280 x 720 frame took longer than drawing it and
+        # held recordings to about 3 fps.
+        target.grab().toImage().save(str(frames_dir / f'f{count:05d}.jpg'), 'JPG', 93)
         count += 1
+        while time.monotonic() < start + count / MAX_FPS:     # small windows grab far faster than 30 fps
+            app.processEvents()
+            time.sleep(0.002)
     fps = count / (time.monotonic() - start)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-framerate', f'{fps:.3f}',
-                    '-i', str(frames_dir / 'f%05d.png'), '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+                    '-i', str(frames_dir / 'f%05d.jpg'), '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2',
                     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '20', '-movflags', '+faststart', str(out)],
                    check=True)
     shutil.rmtree(frames_dir, ignore_errors=True)

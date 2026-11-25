@@ -30,10 +30,18 @@ def split_artist_album(artist: str, album: str) -> tuple[str, str]:
 
 MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024
 THUMBNAIL_TRIES = 3
+THUMBNAIL_TIMEOUT = 3.0     # seconds; a stalled read must never hold up song detection
 
 
 async def read_thumbnail(props) -> bytes | None:
-    """Read the session's cover image (bounded). Read-only; never raises."""
+    """Read the session's cover image (bounded in size and time). Read-only; never raises."""
+    try:
+        return await asyncio.wait_for(_read_thumbnail(props), THUMBNAIL_TIMEOUT)
+    except Exception:       # includes the timeout
+        return None
+
+
+async def _read_thumbnail(props) -> bytes | None:
     try:
         if not props.thumbnail:
             return None

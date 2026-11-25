@@ -37,6 +37,7 @@ def main():
     ap.add_argument('--scale', default='1')
     ap.add_argument('--views', default='now,studio,activity,stats,settings,listen,mini,micro')
     ap.add_argument('--size', default='1440x900')
+    ap.add_argument('--listen-size', default='1920x1080')
     ap.add_argument('--empty', action='store_true')
     ap.add_argument('--notice', action='store_true')
     ap.add_argument('--pref', action='append', default=[], help='ui preference, key=value')
@@ -138,7 +139,7 @@ def main():
             target = window
         elif name == 'listen':
             window.open_listen()
-            window.listen_window.setGeometry(0, 0, 1920, 1080)
+            window.listen_window.setGeometry(0, 0, *(int(v) for v in args.listen_size.split('x')))
             settle(900)
             target = window.listen_window
         elif name in ('mini', 'micro'):

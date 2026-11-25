@@ -31,7 +31,7 @@ from .anim import MOTION
 MODES = ('off', 'static', 'subtle', 'cinematic', 'fluid')
 ANIMATED = ('subtle', 'cinematic', 'fluid')
 GPU_FPS = {'subtle': 12, 'cinematic': 15, 'fluid': 30}
-SOFTWARE_FPS = 12          # Listen without a GPU; the dashboard stays static instead
+SOFTWARE_FPS = 12          # only when SPINDLE_SOFTWARE_MOTION forces motion without a GPU
 LOW_WIDTH = 160            # the moving colour field is this small, then scaled up
 # mode: (blob alpha, drift amplitude as a fraction of width, base lightness range, blob lightness range, chroma gain)
 STYLE = {

@@ -440,15 +440,30 @@ class SpindleWindow(QMainWindow):
                                                        f'{"needs" if looks == 1 else "need"} a look'))
         return items
 
-    def byline_html(self, track, width):
+    def byline_html(self, track, width, font=None):
+        """Artist and requester on one line. With a font, both are shortened to fit `width`: the
+        requester keeps up to 60 % of the line so a long artist never pushes the name out of view."""
+        import html
+        from PySide6.QtGui import QFont, QFontMetrics
         tk = self.tokens()
         accent = 'rgb({},{},{})'.format(*tk.accent[:3])
         muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
-        artist = (track.artist or '').replace('&', '&amp;').replace('<', '&lt;')
+        artist = track.artist or ''
         att = self.attribution_now
         who = att.who if att.kind == 'viewer' else ('you' if att.kind == 'you' else '')
-        extra = f' for <span style="color:{accent}; font-weight:600">{who}</span>' if who else ''
-        return f'<span style="color:{muted}">{artist}</span>{extra}'
+        if font is not None:
+            plain = QFontMetrics(font)
+            strong = QFont(font)
+            strong.setWeight(QFont.Weight.DemiBold)
+            bold = QFontMetrics(strong)
+            room = int(width)
+            if who:
+                who = bold.elidedText(who, Qt.TextElideMode.ElideRight, int(width * 0.6))
+                room -= plain.horizontalAdvance(' for ') + bold.horizontalAdvance(who) + 2
+            artist = plain.elidedText(artist, Qt.TextElideMode.ElideRight, max(room, 0))
+        extra = (f' for <span style="color:{accent}; font-weight:600">{html.escape(who)}</span>'
+                 if who else '')
+        return f'<span style="color:{muted}">{html.escape(artist)}</span>{extra}'
 
     def thumb_pixmap(self, v, side):
         from PySide6.QtCore import QRectF

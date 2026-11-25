@@ -294,3 +294,122 @@ def test_a_second_launch_defers_to_the_running_spindle(qapp, tmp_path, monkeypat
     second = type('App', (), {})()
     assert ui_module._already_running(second) is True      # another copy is running: this one would exit
     first._spindle_lock.unlock()
+
+
+def test_compact_bylines_fit_and_keep_the_requester_visible(qapp, window):
+    """A long artist line was clipped mid-letter in the mini and micro players, hiding who asked."""
+    import re
+    from PySide6.QtGui import QFont, QFontMetrics
+    from spindle.gui import data as views, fonts
+    long = Track('Defying Gravity', 'Cynthia Erivo, Ariana Grande & Wicked Movie Cast & Orchestra',
+                 'Wicked: The Soundtrack', 222000, '9')
+    window.attribution_now = views.Attribution('viewer', '@night_owl_gg')
+    font = fonts.font('body', 14)
+    strong = QFont(font)
+    strong.setWeight(QFont.Weight.DemiBold)
+    plain, bold = QFontMetrics(font), QFontMetrics(strong)
+    # Measured, not assumed: a line where the name fits in its share and the artist cannot.
+    width = int(bold.horizontalAdvance('@night_owl_gg') / 0.6) + 8
+    assert plain.horizontalAdvance(long.artist) > width
+    html = window.byline_html(long, width, font)
+    parts = re.findall(r'<span[^>]*>([^<]*)</span>', html)
+    artist, who = parts[0].replace('&amp;', '&'), parts[1]
+    assert who == '@night_owl_gg'
+    assert artist.endswith('…') and len(artist) < len(long.artist)
+    assert plain.horizontalAdvance(artist + ' for ') + bold.horizontalAdvance(who) <= width
+    # A name too long for its share is shortened too, and the artist still gets the rest.
+    window.attribution_now = views.Attribution('viewer', 'a_really_long_display_name_' * 4)
+    parts = re.findall(r'<span[^>]*>([^<]*)</span>', window.byline_html(long, width, font))
+    assert parts[1].endswith('…') and bold.horizontalAdvance(parts[1]) <= width * 0.6
+    # Short lines and the no-font form are unchanged.
+    short = Track('Song', 'Mira', 'Album', 1000, '8')
+    window.attribution_now = views.Attribution('none')
+    assert window.byline_html(short, 10 * plain.horizontalAdvance('Mira'), font).count('Mira') == 1
+    assert 'Cast &amp; Orchestra' in window.byline_html(long, width)
+
+
+def test_a_stalled_cover_read_never_holds_up_song_detection(monkeypatch):
+    """The cover image is read inside the now-playing loop; a hung Windows call must time out."""
+    import asyncio
+    from spindle import apple_media
+
+    class Stalled:
+        def open_read_async(self):
+            return asyncio.get_running_loop().create_future()     # never completes
+
+    class Props:
+        thumbnail = Stalled()
+
+    class NoCover:
+        thumbnail = None
+
+    monkeypatch.setattr(apple_media, 'THUMBNAIL_TIMEOUT', 0.2)
+    start = time.monotonic()
+    assert asyncio.run(apple_media.read_thumbnail(Props())) is None
+    assert time.monotonic() - start < 2
+    assert asyncio.run(apple_media.read_thumbnail(NoCover())) is None
+
+
+@pytest.mark.parametrize('layout', ['editorial', 'centered'])
+def test_listen_titles_fit_their_box_in_smaller_windows(qapp, window, layout):
+    """A two-line title overflowed its box in a 1280 x 720 Listen window (first line cut off)."""
+    from PySide6.QtCore import QRect, Qt
+    from PySide6.QtGui import QFontMetrics
+    window.prefs.listen_layout = layout
+    window.update_track(Track('The Wizard and I', 'Cynthia Erivo', 'Wicked: The Soundtrack', 200000, playing=True))
+    window.open_listen()
+    lw = window.listen_window
+    titles = ('The Wizard and I', "we can't be friends (wait for your love)",
+              'Defying Gravity (From Wicked: The Soundtrack, Extended Edition with Orchestra and Choir)')
+    for title in titles:
+        lw.title.setText(title)
+        for size in ((1920, 1080), (1280, 720), (900, 560)):
+            lw.resize(*size)
+            lw.relayout()
+            pump(qapp)
+            shown = lw.title.text()
+            fm = QFontMetrics(lw.title.font())
+            need = fm.boundingRect(QRect(0, 0, lw.title.width(), 4000), int(Qt.TextFlag.TextWordWrap), shown)
+            assert need.height() <= lw.title.height(), (layout, title, size, need.height(), lw.title.height())
+            assert need.height() <= fm.lineSpacing() * 2 + 2
+            if shown != title:      # shortened only as a last resort, and never silently
+                assert shown.endswith('…') and lw.title.toolTip() == title
+                assert lw.title.font().pixelSize() == lw.title.HEIGHT_FLOOR
+    # A short title at full HD keeps the full display size.
+    lw.title.setText('LIFETIMES')
+    lw.resize(1920, 1080)
+    lw.relayout()
+    if layout == 'editorial':
+        assert lw.title.font().pixelSize() == 104
+
+
+@pytest.mark.parametrize('layout', ['editorial', 'centered'])
+def test_listen_keeps_everything_inside_and_apart_at_every_size(qapp, window, layout):
+    """At 1280 x 720 the centered column ran off the bottom; at the minimum size Up next covered
+    the progress line and a long artist was clipped mid-letter."""
+    window.prefs.listen_layout = layout
+    add(window, SONG, viewer='lofi_luna')
+    long = Track('Defying Gravity', 'Cynthia Erivo, Ariana Grande & Wicked Movie Cast & Orchestra',
+                 'Wicked: The Soundtrack (Deluxe Edition, Expanded Anniversary Box)', 200000, playing=True)
+    window.update_track(long)
+    window.open_listen()
+    lw = window.listen_window
+    for size in ((1920, 1080), (1600, 900), (1280, 720), (1024, 640), (900, 560)):
+        lw.resize(*size)
+        lw.relayout()
+        pump(qapp)
+        bounds = lw.rect()
+        for part in (lw.cover, lw.title, lw.artist, lw.album, lw.attribution, lw.progress):
+            assert bounds.contains(part.geometry()), (layout, size, part)
+        assert lw.cover.geometry().bottom() <= lw.title.geometry().top() or layout == 'editorial'
+        if lw.next_box.isVisible():
+            for part in (lw.progress, lw.attribution):
+                assert not lw.next_box.geometry().intersects(part.geometry()), (layout, size)
+        for label, full in ((lw.artist, long.artist), (lw.album, long.album)):
+            if label.text() != full:
+                assert label.text().endswith('\u2026') and label.toolTip() == full
+            assert label.fontMetrics().horizontalAdvance(label.text()) <= label.width()
+    lw.resize(1920, 1080)
+    lw.relayout()
+    pump(qapp)
+    assert lw.next_box.isVisible()      # with room, Up next is shown as before
