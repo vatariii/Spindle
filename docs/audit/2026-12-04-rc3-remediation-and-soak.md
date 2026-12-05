@@ -1,19 +1,26 @@
-# Spindle 0.7.0rc3: remediation and soak — November 25 to December 4, 2026
+# Spindle 0.7.0rc3: remediation and soak — November 25 to December 5, 2026
 
 The RC2 soak (`2026-11-25-rc2-soak.md`) failed on two counts: memory grew while animated covers played,
 and the interface stalled 100–200 ms (up to 1.5 s) on every song change. This report covers the
-remediation, the soak attempts that followed, and the final uninterrupted soak on commit `5ee5988`.
+remediation, the soak attempts that followed, the final uninterrupted soak on commit `5ee5988`, and an
+8-hour run of workload A on the same commit (section 4).
 
 ## 1. Result
 
-**Responsiveness: passed.** The final soak ran its full length on a quiet machine with no minute over
-the 60 ms limit in either workload: worst 50 ms in workload A, 54 ms in B. RC2's worst was 1.5 s.
+**Responsiveness: passed in the final soak; one unexplained stall in the 8-hour run.** The final soak
+ran its full length on a quiet machine with no minute over the 60 ms limit in either workload: worst
+50 ms in workload A, 54 ms in B. RC2's worst was 1.5 s. The 8-hour run stayed within the limit for 478
+of 480 minutes. The other two minutes held a 1.3-second episode (worst 434 ms) at the moment Windows
+logged a monitor disconnecting, with no Spindle work measured (section 4). It is counted as a miss.
 
 **Workload B: passed on every criterion.**
 
 **Workload A memory: much improved, but not a clean pass on the strict limit.** Growth fell from
 46 MB/h in RC2 to about 2 MB/h. Against the limit (2 MB/h and 10 MB rise after warm-up), the result
 depends on the statistic used, so all four are given below and none is chosen to flatter the result.
+Over 8 hours the rate roughly halved in the second four hours and the slope limit is met on all four
+statistics, but the 10 MB rise limit is exceeded (11.6 MB fitted on minute means). The memory
+criterion is not passed.
 
 Everything else (threads, handles, cache, errors, set-aside recovery, idle CPU) passed. No delivery
 code changed; B1–B10, Play Next, durable claims and background delivery protections are intact.
@@ -69,8 +76,8 @@ tracer had already shown Python allocations flat. What remains is a slow native 
 1.5–2 MB an hour, likely caches that keep filling (font and glyph caches, image caches, FFmpeg and Qt
 internals) rather than a leak, but this soak cannot prove that it levels off. Strictly, the slope limit
 is met on two statistics and missed on two; the rise limit is met on the means and missed on single
-samples. **I am not calling workload A's memory criterion passed.** An 8-hour run would settle whether
-it levels off.
+samples. **I am not calling workload A's memory criterion passed.** Section 4 reports the 8-hour run
+that followed.
 
 **CPU.** The 95th percentile and highest minutes exceed 25 % in workload A. Those minutes are when two
 of its five test covers play: they are 1080 px renditions, which the soak's artwork stand-in serves
@@ -78,7 +85,103 @@ whatever size the app asks for (the real app requests a 486 px rendition for the
 Converting and scaling a 1080 px frame costs about five times as much. The averages are well within
 the limit.
 
-## 4. What caused the RC2 failures, and what changed
+## 4. The 8-hour run of workload A (December 5)
+
+Section 3 left one question open: whether workload A's slow memory rise levels off. To answer it,
+workload A ran for 8 hours on the same code (`5ee5988`; the only later commit is this report), with the
+same harness, interpreter, limits and offline stand-ins as the 4-hour run. It started at 02:12 on
+December 5 after 10 quiet minutes and finished at 10:12. There was no restart, no feature was turned
+off, and the stop-on-disturbance rule never triggered.
+
+**Media.** The scratch folder holding the test media had been cleared since December 4, so the covers
+and cover videos were fetched again through Apple's public artwork service, as before. Four of the five
+animated covers are byte-for-byte the same renditions as in the 4-hour run. The fifth (a 3.4 MB video)
+is no longer returned, so a small cover video of the same kind (3.0 MB) took its place. The run used the
+fake Apple Music bridge, not the real app, so it stays comparable with the 4-hour run and leaves the
+real queue alone.
+
+| | 8-hour run | 4-hour run (section 2) |
+|---|---|---|
+| Requests | 6,469 sent, 4,191 accepted, 2,640 marked played, 822 removed | 3,221, 2,061, 1,305, 399 |
+| Song changes | 1,295 | 645 |
+| Window events | Listen 16, mini and micro 24, minimize and restore 31 | 8, 12, 15 |
+| Idle periods | 16 × 3 min | 8 × 3 min |
+| Set aside, retried, delivered | 32 of 32 | 16 of 16 |
+| History | held at about 300 rows (4,187 deleted as resolved) | held |
+
+Charts: `soak-rc3/level-A-8h.png` (half-hour memory levels, with the 4-hour run's lows for comparison),
+`soak-rc3/soak-A-8h.png`, and `soak-rc3/compare-A-8h.png` (8-hour run over the 4-hour run).
+
+### Memory: slowing, not yet flat
+
+| After warm-up | Hours 0¼–4 | Hours 4–8 | Whole run | Limit |
+|---|---|---|---|---|
+| Minute means | 1.93 MB/h | 0.79 MB/h | 1.50 MB/h; fitted rise 11.6 MB | ≤ 2 MB/h, ≤ 10 MB |
+| Minute lows (no video decoding) | 1.72 MB/h | 1.03 MB/h | 1.64 MB/h | |
+| Idle periods (16) | 1.56 MB/h | 0.79 MB/h | 1.56 MB/h | |
+| Single samples, as RC2 measured | | | 1.49 MB/h; 138.3 → 182.7 MB (+44.4) | |
+| Windows heaps, committed | 3.1 MB/h | no rise (−1.3 MB/h) | 1.07 MB/h | |
+| Private memory outside the heaps | 0.43 MB/h | 0.36 MB/h | 0.42 MB/h | |
+
+- The 8-hour run repeats the 4-hour run closely: half-hour averages of the minute lows match within
+  2.2 MB (mostly under 1 MB) over the four hours the runs share.
+- The Windows heaps (where Python, Qt and FFmpeg allocate) rose about 9 MB in the first four hours, then
+  stopped: their hourly averages were 108.0, 109.4, 110.9, 104.3 and 108.1 MB from hour 4 to hour 8.
+- The private memory outside the heaps (direct allocations such as Python's object arenas, thread
+  stacks and image buffers) rose steadily by about 0.4 MB an hour across the whole run, about 3 MB in
+  all. It shows no sign of levelling off, and this run cannot say what it is.
+- Hourly averages of the minute lows: 139.4, 142.6, 143.0, 145.4, 147.1, 150.3, 149.3, 151.5 MB.
+- Two of the sixteen idle periods read 11–14 MB above their neighbours (hours 1¾ and 5¾). Without
+  them the idle slope is 1.65 MB/h overall, 1.88 MB/h in the first half and 1.09 MB/h in the second.
+
+**Verdict on memory.** The slope limit (2 MB/h) is now met on all four statistics over 8 hours. The
+rise limit (10 MB) is not: the fitted rise on minute means is 11.6 MB, and the average of the last 30
+minutes is 14.7 MB above the first 30. On single samples the rise is +44.4 MB, because the last sample
+fell while a cover video was decoding. The limit is a fixed amount, not a rate, so a longer run is
+harder to pass. It is applied unchanged, and **workload A's memory criterion is still not passed**. The
+growth rate roughly halved in the second four hours and the heaps stopped growing, but a smaller rise
+continues.
+
+### Responsiveness: one stall when a monitor disconnected
+
+The worst minute's 95th-percentile lateness was 24 ms (limit 35), and 478 of 480 minutes stayed under
+the 60 ms maximum. The other two minutes (136 and 137) held five late ticks within 1.3 seconds, at
+04:28:07–08: 384, 275, 53, 434 and 128 ms.
+
+- **What Windows logged.** At 04:28:07.420 the kernel's device manager recorded a display as
+  "surprise removed", followed by its audio endpoint at 04:28:07.637 and a run of audio-device state
+  changes until 04:28:09. This is the pattern of a monitor turning off or going to sleep. At the same
+  moment the system monitor recorded the run's only burst of outside activity: Explorer and several
+  background apps woke at once. Outside load peaked at 1.9 cores and the performance cores were 17 %
+  busy, against 2–4 % the rest of the night.
+- **What Spindle was doing.** Nothing that the harness measures. No interface call over 12 ms, no frame
+  handler over 12 ms, no song change and no window event happened in the window. Spindle's CPU was
+  0.01 cores. Cover videos are decoded in software, so the display going away should not affect the
+  decoder directly.
+- **Classification.** In the earlier runs (section 7), late ticks with no Spindle work and under 4 cores
+  of outside load were counted as unexplained. By the same rule, this episode is **unexplained**. It was not called external, and the
+  responsiveness limit is **missed in this run** (2 minutes over 60 ms). The likely cause is Windows
+  reconfiguring its displays, but that is not proven. If Qt receives display or device-change messages
+  even in the offscreen setup, the time may have gone to Qt's own handling of them on the interface
+  thread, which the harness does not time.
+- **Why it matters.** A streamer's monitor going to sleep, being switched or being unplugged is a
+  normal event. A short, deliberate test would settle it: run the offscreen app and turn a monitor
+  off and on a few times. Only you can do that, because it needs the physical monitor.
+
+### The other measures
+
+| Measure | Limit | 8-hour run |
+|---|---|---|
+| Motion cache | — | 54.0 MB throughout, 5 entries |
+| Handles | within ±60 of warm-up, no trend | within 39 (535–587); slope 0.5 an hour |
+| Threads | ≤ 40 | at most 28 (29 with the harness's metrics thread) |
+| CPU, one core | idle ≤ 3 %; animated ≤ 25 % | idle 0.41 %; active average 7.1 %, 95th percentile 21 %, highest minute 37 % |
+| Errors | none | 0 exceptions, 0 unexpected Qt warnings, 0 player errors, 0 network attempts |
+
+Handles, threads, cache and errors pass. CPU reads as in section 3: the average and the 95th percentile
+are within the limit, and the minutes above 25 % are when the 1080 px test covers play.
+
+## 5. What caused the RC2 failures, and what changed
 
 ### Memory: heap retention and fragmentation, not a leak
 
@@ -125,7 +228,7 @@ exit and handles drop by about 50. RC2's "75 from the warm-up average" was video
 RC3 judges the band on active minutes against the active warm-up and reports idle minutes beside it;
 across all minutes the largest deviation in the final run was still 36.
 
-## 5. How the soak got here
+## 6. How the soak got here
 
 Five extended attempts before the final run. Each failing attempt was stopped once workload A had a
 minute over 60 ms (continuing would only have measured a build about to change), the cause was found
@@ -137,14 +240,14 @@ from the harness's own records and fixed with a test, and the full suite rerun.
 | 2 | `e053a5e` | A min 18 | 75 ms | Settings restyled in one 25–35 ms block during a song change | restyling in parts, one per pass (`6389717`) |
 | 3 | `6389717` | A min 45 | 151 ms | five requests marked played, each redrawing the queue | coalesced redraws (`00d93cf`) |
 | 4 | `00d93cf` | A min 41 | 139 ms | a queue read waiting on a slow disk flush under the store's lock | read-only queue reads (`5b76fb2`) |
-| 5 | `5b76fb2` | B min 74 | 116 ms | another session's headless-browser render at up to 28 cores (see section 6); one genuine stall returning from the mini player | `5ee5988` |
+| 5 | `5b76fb2` | B min 74 | 116 ms | another session's headless-browser render at up to 28 cores (see section 7); one genuine stall returning from the mini player | `5ee5988` |
 | Disturbed | `5ee5988` | A min 31 | 175 ms | the same render, 20–29 cores | stopped by the supervisor |
 | **Final** | **`5ee5988`** | **complete** | **50 ms** | | |
 
 Attempt 5 still yielded a complete four-hour workload A: memory 1.4 MB/h on single samples, 2.5 MB/h on
 minute means, 16 of 16 set-asides delivered, no errors.
 
-## 6. External load during testing
+## 7. External load during testing
 
 From 14:44 on November 25, another Claude Code session on this PC ran a Playwright script rendering
 pages in headless Chrome with software WebGL, using up to 28 of the 32 logical processors in bursts.
@@ -177,7 +280,7 @@ None of these runs counts toward acceptance; the final run had no ticks over 60 
 The final run waited for 10 quiet minutes (other processes under 4 cores together and none above 1.5)
 and would have stopped itself if heavy load returned for 2 minutes. It did not return.
 
-## 7. Changes to the soak harness
+## 8. Changes to the soak harness
 
 | Change | Why |
 |---|---|
@@ -191,13 +294,13 @@ and would have stopped itself if heavy load returned for 2 minutes. It did not r
 | App threads recorded apart from the harness's measuring threads; thread names recorded at 38 or more | the metrics thread is not the app's |
 | The harness's own polling and counting use read-only connections | it must not add lock waits the app does not have |
 | Light attribution in acceptance runs: harness actions, interface calls over 12 ms, full garbage collections and late ticks, with timestamps | a failing minute explains itself; each record is a list append |
-| Diagnostics for short runs only: `--stalls`, `--dispatch`, `--timing` | used to find the causes in section 4 |
+| Diagnostics for short runs only: `--stalls`, `--dispatch`, `--timing` | used to find the causes in section 5 |
 | `soak_report.py --compare` | RC2-against-RC3 charts |
 
 Known small distortion: the once-a-minute `HeapSummary` call briefly locks the heap (about 2 ms on
 150 MB).
 
-## 8. Regression tests
+## 9. Regression tests
 
 The full suite passes on `5ee5988`: **629 passed**, up from 599 at RC2. The 30 new tests are in
 `tests/test_rc3_artwork_ui.py`, each written to fail first. They cover:
@@ -216,7 +319,7 @@ One existing shell test now lets the event loop run once before checking the que
 redraws happen in the next pass. The B1–B10, Play Next, durable-claim, set-aside, focus-protection
 and background-delivery tests pass unchanged.
 
-## 9. The release candidate
+## 10. The release candidate
 
 - **Executable:** `releases\builds\Spindle-v0.7.0-rc3-candidate\Spindle.exe` (196 MB folder),
   built from `5ee5988` with `tools/build_candidate.py`. `READ ME FIRST.txt` and `NOTICE.md` are
@@ -236,27 +339,32 @@ and background-delivery tests pass unchanged.
 - **Not touched:** RC1, RC2, the installed `releases\builds\Spindle`, and your data. Spindle.exe
   itself was not launched, because it would start live Twitch and Apple Music services.
 
-## 10. Remaining limitations
+## 11. Remaining limitations
 
-1. **Workload A memory** rises about 1.5–2 MB an hour (section 3). It is not a clear pass on the strict
-   limit; an 8-hour run would show whether it levels off.
-2. **Frame conversion on the interface thread.** Each displayed cover frame is converted and scaled on
+1. **Workload A memory** rises about 1.5–2 MB an hour over the first four hours and about 1 MB an hour
+   over the next four (sections 3 and 4). The heaps level off after about four hours. A rise of about
+   0.4 MB an hour outside the heaps continues and is unidentified. The 10 MB rise limit is exceeded over
+   8 hours.
+2. **A stall when a monitor disconnects.** One 1.3-second episode (worst 434 ms) in the 8-hour run
+   coincided with Windows logging a display as removed, with no Spindle work measured (section 4). It
+   has not been reproduced; a monitor off-and-on test would settle whether Spindle is affected.
+3. **Frame conversion on the interface thread.** Each displayed cover frame is converted and scaled on
    the interface thread; for 1080 px videos this is the largest remaining interface load and the main
    source of high-CPU minutes. Moving it off the thread needs care: Qt's media threads calling into
    Python deadlocked in one diagnostic.
-3. **The soak's artwork stand-in** ignores the rendition size the app asks for (1080 px covers where the
+4. **The soak's artwork stand-in** ignores the rendition size the app asks for (1080 px covers where the
    app would fetch 486 px), so its CPU figures overstate production. RC2 used the same stand-in.
-4. **Offscreen software rendering** stands in for the GPU path; GPU memory was not measured. Windows'
+5. **Offscreen software rendering** stands in for the GPU path; GPU memory was not measured. Windows'
    media session and UI Automation delivery are faked.
-5. **Tooltips** keep the neutral colours set at start-up; the rest of the interface follows the album.
-6. **The tracing run** was too short for its 30-minute snapshot comparison; it gave object counts
+6. **Tooltips** keep the neutral colours set at start-up; the rest of the interface follows the album.
+7. **The tracing run** was too short for its 30-minute snapshot comparison; it gave object counts
    only (flat).
-7. **One stray network request from a diagnostic.** While profiling, one of my probes let the thumbnail
+8. **One stray network request from a diagnostic.** While profiling, one of my probes let the thumbnail
    lookup reach Apple's public catalog with made-up track IDs (nothing personal). Probes since block
    the network; the soak always did.
-8. **Results are from this PC**: Intel Core i9-14900F, RTX 4070 Ti SUPER, Windows 11, PySide6 6.12.0.
+9. **Results are from this PC**: Intel Core i9-14900F, RTX 4070 Ti SUPER, Windows 11, PySide6 6.12.0.
 
-## 11. Files
+## 12. Files
 
 - Code and tests: commits `f35f762` through `5ee5988` on `redesign/resonance` (local; nothing pushed,
   merged or tagged).
@@ -264,3 +372,4 @@ and background-delivery tests pass unchanged.
   `segment_heap_python.py`, `spindle.manifest.xml`.
 - Raw samples, summaries and the system-load log for every attempt are kept outside the repository with
   the session's scratch files; test data folders were deleted after each workload.
+- 8-hour run charts: `soak-rc3/level-A-8h.png`, `soak-A-8h.png`, `compare-A-8h.png`.
