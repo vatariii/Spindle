@@ -5,6 +5,12 @@ import pytest
 # Every Qt test renders offscreen: no window ever appears on the desktop.
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
+# Spindle's Reduce motion follows Windows' "Animation effects", which build machines often turn
+# off. Tests run as if it were on, so they behave the same everywhere; a test about reduced
+# motion chooses it in its own preferences.
+import spindle.gui.system as _system  # noqa: E402
+_system.system_reduces_motion = lambda: False
+
 
 @pytest.fixture(autouse=True)
 def _private_data_folder(tmp_path_factory, monkeypatch):
