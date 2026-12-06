@@ -14,7 +14,7 @@
 
 Spindle is a Windows companion for Twitch streamers who listen in the official **Apple Music app from the Microsoft Store**. Viewers request songs in chat with `!sr`, and Spindle keeps them in a durable queue, adds them to Apple Music's **Playing Next** one at a time, and only reports a request as added after it has checked Apple Music's own list. The window takes its colours from the album that is playing.
 
-![Spindle's Now view with sample requests](docs/media/spindle-now.jpg)
+![Spindle's Now view with sample requests](docs/media/spindle-now.png)
 
 <sub>Sample data. Album artwork belongs to its rights holders; Spindle only shows the cover of the song playing in your own Apple Music.</sub>
 
