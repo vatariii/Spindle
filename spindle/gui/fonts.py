@@ -18,7 +18,6 @@ SERIF = ('Sitka Text', 'Sitka Subheading', 'Georgia', 'Cambria')
 SANS = ('Segoe UI Variable Text', 'Segoe UI Variable Display', 'Segoe UI', 'Arial')
 SANS_DISPLAY = ('Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI', 'Arial')
 NUMBERS = ('Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', 'Arial')
-WORDMARK = ('Inter Display', 'Segoe UI Variable Display', 'Segoe UI')
 
 # role: (families, pixel size, weight, italic)
 ROLES = {
@@ -46,7 +45,6 @@ ROLES = {
     'number': (NUMBERS, 26, 500, False),
     'number_small': (NUMBERS, 12, 400, False),
     'code': (NUMBERS, 34, 600, False),
-    'wordmark': (WORDMARK, 15, 600, False),
 }
 
 
@@ -54,7 +52,8 @@ _loaded = False
 
 
 def load_fonts():
-    """Register Spindle's bundled fonts once (the wordmark face)."""
+    """Register any fonts bundled in assets/fonts once. Spindle 0.7.0 bundles none: the
+    wordmark is outlined artwork (brand.py), and every other role uses Windows fonts."""
     global _loaded
     if _loaded:
         return

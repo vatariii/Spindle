@@ -1,153 +1,165 @@
-"""The Spindle mark: one continuous thread.
+"""The Spindle mark: Lead-in.
 
-An S whose top and bottom terminals sweep out into a partial outer ring (the
-resonance), passing through a central bead (the spindle). Defined on a 48-unit
-grid so it can be drawn crisply at any size and exported as vector masters.
+Two forms on a 96-unit grid: the waiting request (the crescent) and the record
+that is playing (the disc with its centre). The approved geometry lives in
+brand_paths.py, generated from the brand kit's canonical SVGs. Sizes of 24 px
+and below use the small-size master; the Windows icon sizes 16 to 32 px are
+hand pixel-fitted PNGs in assets/brand, drawn from that master.
 """
 from __future__ import annotations
 
-import math
+import re
+from functools import lru_cache
+from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QBrush, QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
-                           QPixmap, QRadialGradient)
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPixmap
 
-GRID = 48.0
-CENTER = 24.0
-OUTER = 17.0          # radius of the outer ring
-INNER = OUTER / 2     # radius of the two S arcs
-TAIL = 110.0          # degrees of outer ring each terminal sweeps
-BEAD = 2.8            # radius of the central bead
-APRICOT = QColor('#f5b78e')
-LAVENDER = QColor('#b9a5f0')
-# Deeper pair for light grounds, where the pastel gradient would be too faint.
-APRICOT_DEEP = QColor('#d27c4f')
-LAVENDER_DEEP = QColor('#7d63cf')
-TILE_TOP = QColor('#1d1629')
-TILE_BOTTOM = QColor('#0e0b15')
+from . import brand_paths as P
 
+GRID = 96.0
+ASSETS = Path(__file__).resolve().parents[1] / 'assets' / 'brand'
 
-def _point_on_ring(radius: float, qt_degrees: float) -> QPointF:
-    rad = math.radians(qt_degrees)
-    return QPointF(CENTER + radius * math.cos(rad), CENTER - radius * math.sin(rad))
+OBSIDIAN = QColor('#141318')
+IVORY = QColor('#f4efe6')
+COPPER = QColor('#e0ae8d')
+DEEP_COPPER = QColor('#b9714f')      # the playing record on light grounds
+# Kept for older callers; the identity no longer uses the apricot to lavender pair.
+APRICOT = COPPER
+LAVENDER = IVORY
+
+TILE_RADIUS = 0.225                  # corner radius as a share of the tile side
+TILE_SCALE = 0.64                    # the mark's share of the tile
 
 
-def thread_path() -> QPainterPath:
-    """The continuous S thread in grid units (Qt angles: counterclockwise positive)."""
-    outer = QRectF(CENTER - OUTER, CENTER - OUTER, 2 * OUTER, 2 * OUTER)
-    upper = QRectF(CENTER - INNER, CENTER - OUTER, 2 * INNER, 2 * INNER)
-    lower = QRectF(CENTER - INNER, CENTER, 2 * INNER, 2 * INNER)
-    path = QPainterPath(_point_on_ring(OUTER, 90 - TAIL))
-    path.arcTo(outer, 90 - TAIL, TAIL)        # right rim, rising to the top
-    path.arcTo(upper, 90, 180)                # upper bowl, bulging left
-    path.arcTo(lower, 90, -180)               # lower bowl, bulging right
-    path.arcTo(outer, -90, -TAIL)             # left rim, rising from the bottom
+_TOKEN = re.compile(r'[MLCQZ]|-?\d*\.?\d+(?:e-?\d+)?')
+
+
+@lru_cache(maxsize=None)
+def path_from_svg(d: str) -> QPainterPath:
+    """Absolute M, L, C, Q and Z commands (the only ones the brand files use)."""
+    tokens = _TOKEN.findall(d)
+    path = QPainterPath()
+    path.setFillRule(Qt.FillRule.OddEvenFill)
+    i, cmd = 0, ''
+    take = lambda k: [float(t) for t in tokens[i:i + k]]
+    while i < len(tokens):
+        t = tokens[i]
+        if t in 'MLCQZ':
+            cmd = t
+            i += 1
+            if t == 'Z':
+                path.closeSubpath()
+            continue
+        if cmd == 'M':
+            x, y = take(2); path.moveTo(x, y); i += 2; cmd = 'L'
+        elif cmd == 'L':
+            x, y = take(2); path.lineTo(x, y); i += 2
+        elif cmd == 'C':
+            a = take(6); path.cubicTo(*a); i += 6
+        elif cmd == 'Q':
+            a = take(4); path.quadTo(*a); i += 4
+        else:
+            i += 1
     return path
 
 
-def svg_thread_d() -> str:
-    """The same thread as an SVG path (y down, grid units)."""
-    start = _point_on_ring(OUTER, 90 - TAIL)
-    end = _point_on_ring(OUTER, 180 + (90 - TAIL))
-    top = (CENTER, CENTER - OUTER)
-    bottom = (CENTER, CENTER + OUTER)
-    f = lambda v: f'{v:.3f}'.rstrip('0').rstrip('.')
-    return (f'M{f(start.x())} {f(start.y())} A{f(OUTER)} {f(OUTER)} 0 0 0 {f(top[0])} {f(top[1])} '
-            f'A{f(INNER)} {f(INNER)} 0 0 0 {f(CENTER)} {f(CENTER)} '
-            f'A{f(INNER)} {f(INNER)} 0 0 1 {f(bottom[0])} {f(bottom[1])} '
-            f'A{f(OUTER)} {f(OUTER)} 0 0 1 {f(end.x())} {f(end.y())}')
-
-
-def stroke_width(pixels: float) -> float:
-    """Grid-unit stroke: heavier at small sizes so the thread stays legible."""
-    if pixels <= 16:
-        return 4.6
+def _parts(pixels: float):
     if pixels <= 24:
-        return 4.0
-    if pixels <= 32:
-        return 3.6
-    return 3.2
+        return path_from_svg(P.SMALL_WAITING), path_from_svg(P.SMALL_PLAYING)
+    return path_from_svg(P.MARK_WAITING), path_from_svg(P.MARK_PLAYING)
 
 
-def _brush(rect: QRectF, mode: str) -> QBrush:
+def _colours(mode: str, accent: QColor | None):
     if mode == 'white':
-        return QBrush(QColor('#f6f1ea'))
+        return IVORY, IVORY
     if mode == 'obsidian':
-        return QBrush(QColor('#15111d'))
-    gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-    deep = mode == 'gradient-light'
-    gradient.setColorAt(0.0, APRICOT_DEEP if deep else APRICOT)
-    gradient.setColorAt(1.0, LAVENDER_DEEP if deep else LAVENDER)
-    return QBrush(gradient)
+        return OBSIDIAN, OBSIDIAN
+    if mode == 'gradient-light':              # light grounds
+        return OBSIDIAN, DEEP_COPPER
+    if mode == 'accent' and accent is not None:
+        return IVORY, QColor(accent)
+    return IVORY, COPPER                      # 'gradient': the brand colour on dark grounds
 
 
 def paint_mark(p: QPainter, rect: QRectF, mode: str = 'gradient', pixels: float | None = None,
                rings: bool | None = None, accent: QColor | None = None):
-    """Draw the mark into rect (square). mode: gradient, white, obsidian or accent."""
+    """Draw the mark into a square rect.
+
+    mode: 'gradient' (ivory and copper, dark grounds), 'gradient-light' (obsidian and
+    deep copper, light grounds), 'white', 'obsidian', or 'accent' (the playing record
+    in the given colour). `rings` is accepted for older callers and ignored.
+    """
     pixels = pixels or rect.width()
+    waiting, playing = _parts(pixels)
+    c_wait, c_play = _colours(mode, accent)
     scale = rect.width() / GRID
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.translate(rect.topLeft())
     p.scale(scale, scale)
-    grid = QRectF(0, 0, GRID, GRID)
-    brush = QBrush(accent) if (mode == 'accent' and accent is not None) else _brush(grid, mode)
-    show_rings = (pixels >= 48) if rings is None else rings
-    if show_rings:
-        faint = QColor(brush.color() if brush.style() == Qt.BrushStyle.SolidPattern else LAVENDER)
-        faint.setAlphaF(.28)
-        p.setPen(QPen(faint, 1.1))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(CENTER, CENTER), 12.6, 12.6)
-    pen = QPen(brush, stroke_width(pixels), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
-               Qt.PenJoinStyle.RoundJoin)
-    p.setPen(pen)
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPath(thread_path())
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(brush)
-    bead = BEAD + (0.6 if pixels <= 24 else 0)
-    p.drawEllipse(QPointF(CENTER, CENTER), bead, bead)
+    p.fillPath(waiting, c_wait)
+    p.fillPath(playing, c_play)
     p.restore()
 
 
-def paint_tile(p: QPainter, rect: QRectF):
-    """The Windows app tile: deep midnight with quiet apricot and lavender light."""
+def paint_tile(p: QPainter, rect: QRectF, mark: bool = True):
+    """The app tile: flat obsidian with the mark at 64 percent (one background, no glow)."""
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    radius = rect.width() * 0.23
-    path = QPainterPath()
-    path.addRoundedRect(rect, radius, radius)
-    base = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-    base.setColorAt(0, TILE_TOP)
-    base.setColorAt(1, TILE_BOTTOM)
-    p.fillPath(path, base)
-    for color, cx, cy, alpha in ((APRICOT, .22, .18, .30), (LAVENDER, .85, .9, .34)):
-        glow = QRadialGradient(QPointF(rect.left() + rect.width() * cx, rect.top() + rect.height() * cy),
-                               rect.width() * .7)
-        c = QColor(color)
-        c.setAlphaF(alpha)
-        glow.setColorAt(0, c)
-        c2 = QColor(color)
-        c2.setAlphaF(0)
-        glow.setColorAt(1, c2)
-        p.fillPath(path, glow)
-    if rect.width() >= 32:
-        edge = QColor(255, 255, 255, 30)
-        p.setPen(QPen(edge, max(1.0, rect.width() / 128)))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(path)
+    radius = rect.width() * TILE_RADIUS
+    tile = QPainterPath()
+    tile.addRoundedRect(rect, radius, radius)
+    p.fillPath(tile, OBSIDIAN)
     p.restore()
+    if mark:
+        side = rect.width() * TILE_SCALE
+        inner = QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side)
+        paint_mark(p, inner, 'gradient', pixels=rect.width())
+
+
+@lru_cache(maxsize=1)
+def lockup_path() -> QPainterPath:
+    """Mark plus wordmark in lockup units (see brand_paths.LOCKUP_VIEWBOX)."""
+    path = QPainterPath()
+    path.addPath(path_from_svg(P.WORDMARK))
+    return path
+
+
+def paint_lockup(p: QPainter, rect: QRectF, word: QColor | None = None, mode: str = 'gradient'):
+    """The horizontal lockup, fitted to rect's height and aligned left."""
+    x0, y0, w, h = P.LOCKUP_VIEWBOX
+    scale = rect.height() / h
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.translate(rect.left() - x0 * scale, rect.top() - y0 * scale)
+    p.scale(scale, scale)
+    p.setPen(Qt.PenStyle.NoPen)
+    c_wait, c_play = _colours(mode, None)
+    p.fillPath(path_from_svg(P.MARK_WAITING) if rect.height() > 24 else path_from_svg(P.SMALL_WAITING), c_wait)
+    p.fillPath(path_from_svg(P.MARK_PLAYING) if rect.height() > 24 else path_from_svg(P.SMALL_PLAYING), c_play)
+    p.fillPath(lockup_path(), word or (OBSIDIAN if mode == 'gradient-light' else IVORY))
+    p.restore()
+
+
+def lockup_width(height: float) -> float:
+    x0, y0, w, h = P.LOCKUP_VIEWBOX
+    return w * height / h
 
 
 def icon_image(size: int, tile: bool = True) -> QImage:
+    """The app icon at one size: the pixel-fitted asset when there is one."""
+    asset = ASSETS / f'icon-{size}.png'
+    if tile and asset.exists():
+        image = QImage(str(asset))
+        if not image.isNull():
+            return image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(Qt.GlobalColor.transparent)
     p = QPainter(image)
     if tile:
         paint_tile(p, QRectF(0, 0, size, size))
-        inset = size * (0.08 if size <= 20 else 0.11 if size <= 32 else 0.16)
-        paint_mark(p, QRectF(inset, inset, size - 2 * inset, size - 2 * inset), pixels=size)
     else:
         paint_mark(p, QRectF(0, 0, size, size), pixels=size)
     p.end()

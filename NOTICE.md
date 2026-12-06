@@ -14,12 +14,16 @@ Spindle's implementation (`spindle/motion/`) is an independent Python
 implementation written from that method. It contains no Tonearm source code.
 Tonearm is not bundled with Spindle and does not need to be installed.
 
-## Inter Display — SIL Open Font License 1.1
+## Spindle wordmark — Crimson Text, SIL Open Font License 1.1
 
-`spindle/assets/fonts/InterDisplay-SemiBold.otf` is Inter Display by Rasmus
-Andersson and the Inter project authors, used under the SIL Open Font License
-1.1. The license text is in `spindle/assets/fonts/OFL-1.1.txt`. It is used for
-the Spindle wordmark.
+The Spindle wordmark is outlined artwork. Its letters were customised from
+Crimson Text by Sebastian Kosch, licensed under the SIL Open Font License 1.1,
+and converted to vector paths. No font files are included with Spindle.
+
+## Spindle name and logo
+
+The Spindle name and the Lead-in logo identify this project, a Vatari project
+created by Carlos. No trademark search or registration has been made.
 
 ## Apple Music artwork
 

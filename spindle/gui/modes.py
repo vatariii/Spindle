@@ -184,6 +184,8 @@ def remember_geometry(window, prefs, name, save):
 
 
 class Wordmark(QWidget):
+    """The outlined Spindle wordmark (no font needed)."""
+
     def __init__(self, size=15, parent=None):
         super().__init__(parent)
         self.size_px = size
@@ -192,12 +194,13 @@ class Wordmark(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(fonts.font('wordmark', self.size_px))
-        g = QLinearGradient(0, 0, self.width(), 0)
-        g.setColorAt(0, brand.APRICOT)
-        g.setColorAt(1, brand.LAVENDER)
-        p.setPen(QPen(g, 1))
-        p.drawText(self.rect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, 'Spindle')
+        word = brand.lockup_path()
+        box = word.boundingRect()
+        scale = self.size_px * 1.05 / box.height()
+        p.translate(0, (self.height() - box.height() * scale) / 2)
+        p.scale(scale, scale)
+        p.translate(-box.left(), -box.top())
+        p.fillPath(word, brand.IVORY)
         p.end()
 
 
@@ -602,25 +605,18 @@ class StatusStrip(QWidget):
 
 
 class BrandLine(QWidget):
-    """The approved Spindle symbol beside the wordmark."""
+    """The approved Spindle lockup: Lead-in mark and outlined wordmark."""
 
     def __init__(self, size=15, parent=None):
         super().__init__(parent)
         self.size_px = size
         self.setFixedSize(int(size * 6.0), int(size * 1.6))
+        self.setAccessibleName('Spindle')
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        mark = self.height() * 0.78
-        brand.paint_mark(p, QRectF(0, (self.height() - mark) / 2, mark, mark), 'gradient', pixels=mark)
-        p.setFont(fonts.font('wordmark', self.size_px))
-        g = QLinearGradient(mark + 6, 0, self.width(), 0)
-        g.setColorAt(0, brand.APRICOT)
-        g.setColorAt(1, brand.LAVENDER)
-        p.setPen(QPen(g, 1))
-        p.drawText(QRectF(mark + 6, 0, self.width() - mark - 6, self.height()),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, 'Spindle')
+        height = self.height() * 0.92
+        brand.paint_lockup(p, QRectF(0, (self.height() - height) / 2, brand.lockup_width(height), height))
         p.end()
 
 

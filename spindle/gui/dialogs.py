@@ -6,7 +6,7 @@ from PySide6.QtGui import QGuiApplication, QPainter
 from PySide6.QtWidgets import QDialog, QLabel, QScrollArea, QWidget
 
 from .. import __version__
-from . import brand, fonts
+from . import brand
 from .settings_form import CoreSettingsForm
 from .widgets import Panel, button, clear_scroll, hbox, rule, text, vbox
 
@@ -98,14 +98,38 @@ class DeviceCodeDialog(QDialog):
 
 
 class Mark(QWidget):
+    """The app tile with the Lead-in mark."""
+
     def __init__(self, size=72, parent=None):
         super().__init__(parent)
         self.setFixedSize(size, size)
+        self.setAccessibleName('Spindle')
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         brand.paint_tile(p, QRectF(0, 0, self.width(), self.height()))
+        p.end()
+
+
+class WordmarkLabel(QWidget):
+    """The outlined Spindle wordmark, drawn in the dialog's text colour."""
+
+    def __init__(self, cap_px=30, parent=None):
+        super().__init__(parent)
+        box = brand.lockup_path().boundingRect()
+        self._scale = cap_px * 1.3 / box.height()
+        self.setFixedSize(int(box.width() * self._scale) + 2, int(box.height() * self._scale) + 2)
+        self.setAccessibleName('Spindle')
+
+    def paintEvent(self, event):
+        word = brand.lockup_path()
+        box = word.boundingRect()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(self._scale, self._scale)
+        p.translate(-box.left(), -box.top())
+        p.fillPath(word, self.palette().windowText().color())
         p.end()
 
 
@@ -118,9 +142,7 @@ class AboutDialog(QDialog):
         head = hbox(spacing=16)
         head.addWidget(Mark(64))
         names = vbox(spacing=2)
-        word = text('Spindle', 'wordmark')
-        word.setFont(fonts.font('wordmark', 30))
-        names.addWidget(word)
+        names.addWidget(WordmarkLabel(28))
         names.addWidget(text(f'Apple Music for Twitch · version {__version__}', 'small', 'muted'))
         head.addLayout(names, 1)
         col.addLayout(head)
@@ -130,8 +152,8 @@ class AboutDialog(QDialog):
             'Animated album artwork follows the method documented by Tonearm (github.com/m8tec/tonearm, '
             'GPL-2.0-or-later). Spindle uses its own independent implementation; Tonearm is not included or needed.',
             'small', 'muted', wrap=True))
-        col.addWidget(text('The wordmark uses Inter Display by Rasmus Andersson, under the SIL Open Font License 1.1.',
-                           'small', 'muted', wrap=True))
+        col.addWidget(text('The Spindle wordmark is outlined lettering customised from Crimson Text '
+                           '(SIL Open Font License 1.1). No font files are included.', 'small', 'muted', wrap=True))
         col.addWidget(text("Album covers belong to their rights holders. Spindle shows the cover of the song playing in "
                            "your own Apple Music, like the Windows media controls do.", 'small', 'muted', wrap=True))
         actions = hbox()
