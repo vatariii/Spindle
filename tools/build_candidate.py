@@ -1,6 +1,6 @@
 """Build a local Spindle candidate (one-folder PyInstaller build) into a NEW folder.
 
-    python tools/build_candidate.py OUT_FOLDER --version 0.7.0rc3 [--work DIR]
+    python tools/build_candidate.py OUT_FOLDER --version 0.7.0 [--work DIR]
 
 Embeds the Spindle icon, Windows version information and tools/spindle.manifest.xml
 (which asks Windows for the segment heap), and bundles Qt Multimedia, OpenGL widgets
@@ -25,6 +25,7 @@ COLLECT = [('--collect-submodules', 'winsdk'), ('--collect-all', 'uiautomation')
 
 
 def version_file(version: str, path: Path):
+    label = f'{version} (release candidate, not published)' if 'rc' in version else version
     match = re.match(r'(\d+)\.(\d+)\.(\d+)(?:rc(\d+))?', version)
     parts = tuple(int(x or 0) for x in match.groups())
     path.write_text(f'''VSVersionInfo(
@@ -35,7 +36,7 @@ def version_file(version: str, path: Path):
       StringStruct('CompanyName', 'Vatari'), StringStruct('FileDescription', 'Spindle'),
       StringStruct('FileVersion', '{version}'), StringStruct('InternalName', 'Spindle'),
       StringStruct('OriginalFilename', 'Spindle.exe'), StringStruct('ProductName', 'Spindle'),
-      StringStruct('ProductVersion', '{version} (release candidate, not published)')])]),
+      StringStruct('ProductVersion', '{label}')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
 )
