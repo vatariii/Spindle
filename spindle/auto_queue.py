@@ -1,16 +1,28 @@
-"""Automatic, ordered Apple Music delivery worker.
+"""Automatic, ordered request delivery worker.
 
 Viewer !sr requests are accepted immediately and delivered asynchronously.
 No per-request broadcaster approval is required. A failed attempt remains
 pending and is retried with bounded backoff after Apple Music becomes usable.
 The native adapter verifies Playing Next before any DB status changes.
+
+Apple Music (the default, and the only provider in the released app) uses the
+path below unchanged. An append-only provider (only ever a synthetic one, in
+tests and developer tools) goes through ``_append_*``: the add is committed as
+in flight before it is sent, an acknowledgement is recorded as *accepted* (not
+confirmed), an uncertain add is only ever observed, and only a provider-proven
+"nothing was added" lets a request go back in line.
 """
 from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime, timezone
 from .catalog import norm
 from .models import Track
+from .providers.contracts import (Capability, Outcome, ProviderError, ProviderMismatch, SubmitResult, TrackRef,
+                                  Unsupported, submit)
+from .providers.reconcile import Observation, observe, sentence, summarize
+from .providers.session import ProviderSession, ProviderSwitchBlocked, ensure_usable
 
 _UNSET = object()
 
@@ -27,6 +39,13 @@ QUARANTINE_AFTER_CHECKS = 6
 PERMANENT_FAILURE_LIMIT = 3
 PERMANENT_RETRY_SECONDS = 60.0
 
+APPLE = 'apple_music'
+# Append-only providers: read-only checks of an uncertain add before asking the streamer.
+APPEND_CHECKS_BEFORE_QUARANTINE = 3
+APPEND_CHECK_SECONDS = 30.0
+NO_DEVICE_RETRY_SECONDS = 60.0
+PLAYBACK_WATCH_SECONDS = 15.0
+
 
 class AutoQueueService:
     # Without song information from Windows there is no song change to wait
@@ -35,8 +54,19 @@ class AutoQueueService:
 
     def __init__(self, store, native_queue, is_enabled, on_status=None,
                  on_change=None, retry_seconds=8.0, max_retry_seconds=60.0,
-                 alpha_enabled=None, on_interference=None, now_playing=None):
+                 alpha_enabled=None, on_interference=None, now_playing=None,
+                 provider_session: ProviderSession | None = None, clock=None):
         self.store = store
+        # None means Apple Music, exactly as before providers existed.
+        self.session = ensure_usable(provider_session) if provider_session is not None else None
+        # Read through the module so tests that replace time.monotonic still apply.
+        self.clock = clock or (lambda: time.monotonic())
+        self._stepping = False          # run_once(): never block the caller
+        self._generation = 0
+        self._attempt_lock = threading.Lock()
+        self._accepted_while = {}       # request id -> track id playing when the provider accepted it
+        self._last_playing = _UNSET     # append providers: the track id last seen playing
+        self._next_watch = 0.0
         self.native_queue = native_queue
         self.is_enabled = is_enabled
         # Background delivery alpha: opt-in, and switched off for the rest of
@@ -89,7 +119,8 @@ class AutoQueueService:
             self.thread.join(timeout=2)
 
     def _wait(self, seconds):
-        self.wake_event.wait(timeout=max(0.05, seconds))
+        if not self._stepping:
+            self.wake_event.wait(timeout=max(0.05, seconds))
         self.wake_event.clear()
 
     def _run(self):
@@ -222,19 +253,36 @@ class AutoQueueService:
             )
         self._wait(3)
 
+    @property
+    def provider_name(self) -> str:
+        return self.session.name if self.session is not None else APPLE
+
+    def run_once(self):
+        """One step of the worker, on the caller's thread, without waiting (tests and developer
+        demos). Never use it alongside start()."""
+        self._stepping = True
+        try:
+            self._deliver_one()
+        finally:
+            self._stepping = False
+
     def _deliver_one(self):
         if not self.is_enabled():
             self._wait(2)
             return
+        if self.session is not None and not self.session.is_apple:
+            self._append_step(self.session)
+            return
 
         # Durable state survives restarts, crashes and external UIA timeouts.
         # An ambiguous insertion is NEVER retried as a new Add action.
-        verifying = self.store.verifying()
+        # Only Apple Music requests: a request of another provider is never sent here.
+        verifying = self.store.verifying(APPLE)
         if verifying:
             self._reconcile(verifying[0])
             return
 
-        pending = self.store.deliverable()
+        pending = self.store.deliverable(APPLE)
         if not pending:
             self._wait(2)
             return
@@ -263,7 +311,7 @@ class AutoQueueService:
         track = self._track(request)
         try:
             delivery = self.native_queue.enqueue(
-                track, first_request=not bool(self.store.queued()),
+                track, first_request=not bool(self.store.queued(APPLE)),
             )
         except Exception as exc:
             from .native_queue import Delivery
@@ -288,7 +336,7 @@ class AutoQueueService:
         not stall.
         """
         from .native_queue import played_track_match
-        waiting = self.store.queued()
+        waiting = self.store.queued(APPLE)
         if not waiting:
             return False
         request = waiting[0]
@@ -500,3 +548,217 @@ class AutoQueueService:
             table.pop(request_id, None)
         self.wake()
         return True
+
+    # Provider switching (developer tools and tests) -------------------------------------------
+    def switch_provider(self, session: ProviderSession | None):
+        """Deliver to another provider from now on. Refused while a write is being sent or a
+        request of the current provider is still being checked; nothing is ever moved between
+        providers, and requests of the old provider simply wait for it."""
+        if session is not None:
+            ensure_usable(session)
+        if not self._attempt_lock.acquire(blocking=False):
+            raise ProviderSwitchBlocked('A request is being sent right now. Try again in a moment.')
+        try:
+            if self.store.verifying(self.provider_name):
+                raise ProviderSwitchBlocked('A request is still being checked with the current provider. Resolve it '
+                                            'first.')
+            self.session = session if session is not None and not session.is_apple else None
+            self._generation += 1
+            for table in (self.next_retry, self.failure_count, self.permanent_failures, self._last_error,
+                          self._placed_while, self._next_check, self._no_song_since, self._accepted_while):
+                table.clear()
+            self._last_playing = _UNSET
+            self._next_watch = 0.0
+        finally:
+            self._attempt_lock.release()
+        self.wake()
+
+    # Append-only providers --------------------------------------------------------------------
+    def _append_step(self, session):
+        provider = session.name
+        # Accepted songs can start playing while an uncertain one is being looked into.
+        self._watch_playback(session)
+        verifying = self.store.verifying(provider)
+        if verifying:
+            # As with Apple Music: no further adds until a possibly added request is resolved.
+            self._append_reconcile(session, verifying[0])
+            return
+        pending = self.store.deliverable(provider)
+        if not pending:
+            self._wait(2)
+            return
+        request = pending[0]        # FIFO: never bypass an earlier request
+        now = self.clock()
+        deadline = max(self.next_retry.get(request.id, 0), session.paused_until)
+        if now < deadline:
+            self._wait(min(deadline - now, 3))
+            return
+        self._append_deliver(session, request)
+
+    def _append_backoff(self, request_id, minimum=None):
+        seconds = self._backoff(request_id, minimum)
+        self.next_retry[request_id] = self.clock() + seconds
+        return seconds
+
+    def _snapshot(self, session):
+        """A read-only look at the provider's queue, or None. Never raises."""
+        provider = session.provider
+        if Capability.READ_QUEUE not in provider.capabilities:
+            return None
+        try:
+            return provider.queue()
+        except Exception:
+            return None
+
+    def _append_deliver(self, session, request):
+        name = session.profile.display_name
+        generation = self._generation
+        try:
+            ref = TrackRef(session.profile.id, request.track_id)
+        except (TypeError, ValueError):
+            ref = None
+        with self._attempt_lock:
+            if generation != self._generation or self.session is not session:
+                return
+            token = self.store.claim(request.id, session.name)
+            if not token:
+                self._wait(0.1)
+                return
+            self.on_change()
+            if ref is None:
+                self.store.release_refused(request.id, token, 'This request has no usable track ID.', 'unavailable',
+                                           set_aside=True)
+                self.on_change()
+                return
+            before = self._snapshot(session)
+            # Committed before the write is sent: from here on this request is never sent
+            # again automatically, whatever happens to this process.
+            if not self.store.mark_add_in_flight(request.id, token, summarize(before, ref)):
+                self.store.release_unsubmitted(request.id, token)
+                self.on_change()
+                return
+            try:
+                result = submit(session.provider, ref, Capability.ADD_TO_QUEUE)
+            except (ProviderMismatch, Unsupported, ValueError) as exc:
+                # Refused by the contract before anything was sent.
+                result = SubmitResult(Outcome.UNAVAILABLE, str(exc), ref, detail='unsupported')
+            except Exception as exc:
+                result = SubmitResult(Outcome.UNCERTAIN, f'{type(exc).__name__} while sending. It may or may not '
+                                      'have been added.', ref, detail='exception')
+            self._append_finish(session, request, token, ref, before, result, generation, name)
+
+    def _append_finish(self, session, request, token, ref, before, result, generation, name):
+        outcome = result.outcome
+        rid = request.id
+        if outcome in (Outcome.ACCEPTED, Outcome.CONFIRMED):
+            after = self._snapshot(session)
+            seen = observe(before, after, ref)
+            evidence = _evidence(seen, 'after_add')
+            self.store.record_acceptance(rid, token, evidence,
+                                         'confirmed' if outcome is Outcome.CONFIRMED else 'accepted')
+            if generation == self._generation:
+                current = after.current.ref.native_id if after is not None and after.current is not None else None
+                self._accepted_while[rid] = current
+                for table in (self.next_retry, self.failure_count, self._last_error):
+                    table.pop(rid, None)
+            word = 'confirmed' if outcome is Outcome.CONFIRMED else 'accepted'
+            self.on_status(f'{name} {word} request #{rid}: {request.title} — {request.artist}. {sentence(seen)}')
+            self.on_change()
+            self.wake()
+            return
+        if outcome is Outcome.UNCERTAIN:
+            self.store.mark_uncertain(rid, token, result.reason)
+            if generation == self._generation:
+                self._append_backoff(rid, minimum=APPEND_CHECK_SECONDS)
+            self.on_status(f'Request #{rid} may already be in {name}: {result.reason} Spindle will only check; it '
+                           'will not send it again.')
+            self.on_change()
+            return
+        if outcome is Outcome.UNAVAILABLE:
+            self.store.release_refused(rid, token, result.reason, 'unavailable', set_aside=True)
+            self.on_status(f'Request #{rid} ({request.title} — {request.artist}) was set aside: {result.reason} '
+                           f'Nothing was added to {name}. Remove it in Spindle.')
+            self.on_change()
+            self.wake()
+            return
+        # NOT_SENT or REJECTED: the provider proved nothing was added.
+        self.store.release_refused(rid, token, result.reason, outcome.value)
+        if result.retry_after:
+            session.pause(result.retry_after, result.reason, self.clock)
+        if generation == self._generation:
+            minimum = NO_DEVICE_RETRY_SECONDS if result.detail == 'no_active_device' else result.retry_after
+            seconds = self._append_backoff(rid, minimum=minimum)
+        else:
+            seconds = 0
+        self._quiet_status(rid, result.reason,
+                           f'Request #{rid} is still waiting; nothing was added to {name}. Spindle tries again in '
+                           f'{int(seconds) or 1}s.')
+        self.on_change()
+
+    def _append_reconcile(self, session, request):
+        """An add that may have reached the provider: look, never send again."""
+        rid = request.id
+        name = session.profile.display_name
+        state = self.store.delivery_state(rid) or {}
+        if state.get('delivery_phase') == 'claimed':
+            # Stopped before add_in_flight was committed, which always happens before the
+            # write: nothing was sent, so it goes back in line.
+            if self.store.release_unsubmitted(rid):
+                self.on_change()
+            return
+        deadline = self.next_retry.get(rid, 0)
+        if self.clock() < deadline:
+            self._wait(min(deadline - self.clock(), 3))
+            return
+        try:
+            ref = TrackRef(session.profile.id, request.track_id)
+        except (TypeError, ValueError):
+            ref = None
+        after = self._snapshot(session) if ref is not None else None
+        seen = observe(state.get('before_snapshot'), after, ref) if ref is not None else Observation.UNKNOWN
+        self.store.record_observation(rid, _evidence(seen, 'check'))
+        self._append_backoff(rid, minimum=APPEND_CHECK_SECONDS)
+        checks = self.failure_count.get(rid, 0)
+        if checks >= APPEND_CHECKS_BEFORE_QUARANTINE and state.get('delivery_phase') != 'quarantined':
+            if self.store.quarantine(rid, f'Could not tell whether it was added. {sentence(seen)}'):
+                self.on_status(f'Request #{rid} ({request.title} — {request.artist}) may or may not be in {name}. '
+                               f'{sentence(seen)} Look in {name}, then mark it played or remove it. Spindle will not '
+                               'send it again on its own.')
+                self.on_change()
+        else:
+            self._quiet_status(rid, sentence(seen),
+                               f'Request #{rid} may already be in {name}. Checking only; Spindle will not send it '
+                               'twice.')
+        self._wait(1)
+
+    def _watch_playback(self, session):
+        """Mark accepted requests played when their song starts. Polls only while there are
+        accepted requests, and at most every PLAYBACK_WATCH_SECONDS."""
+        accepted = self.store.queued(session.name)
+        provider = session.provider
+        if not accepted or Capability.PLAYBACK_SNAPSHOT not in provider.capabilities:
+            return
+        now = self.clock()
+        if now < self._next_watch:
+            return
+        self._next_watch = now + PLAYBACK_WATCH_SECONDS
+        try:
+            snap = provider.playback()
+        except (ProviderError, Exception):
+            return
+        current = snap.item.ref.native_id if snap is not None and snap.item is not None else None
+        previous, self._last_playing = self._last_playing, current
+        if previous is _UNSET or current is None or current == previous:
+            return      # no transition seen in this run, so nothing to attribute
+        for request in accepted:
+            if request.track_id != current:
+                continue
+            if self.store.change(request.id, 'played'):
+                self._accepted_while.pop(request.id, None)
+                self.on_change()
+            break
+
+
+def _evidence(seen: Observation, when: str) -> dict:
+    return {'observation': seen.value, 'when': when,
+            'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}

@@ -145,7 +145,7 @@ class ThreadDelegate(QStyledItemDelegate):
             self._paint_thread(p, rect, index, v, tk)
         side = self._thumb_side()
         thumb = QRectF(rect.left() + row_left + (6 if not self.past else 0), rect.top() + 12, side, side)
-        image = self.thumbs.image(v.track_id) if self.thumbs else None
+        image = self.thumbs.image(v.artwork_id) if self.thumbs else None
         if image is not None:
             p.save()
             p.setClipPath(rounded(thumb, 6))

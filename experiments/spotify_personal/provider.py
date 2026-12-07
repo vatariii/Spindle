@@ -82,7 +82,9 @@ class SpotifyProvider:
         except (Unreachable, AuthRequired) as exc:
             return SubmitResult(Outcome.NOT_SENT, str(exc), ref, detail=exc.kind)
         except (RateLimited, QuotaExceeded) as exc:
-            return SubmitResult(Outcome.REJECTED, str(exc), ref, retry_after=exc.retry_after, detail=exc.kind)
+            # Refused here during a pause: never sent. Answered 429 by Spotify: refused there.
+            outcome = Outcome.NOT_SENT if getattr(exc, 'local', False) else Outcome.REJECTED
+            return SubmitResult(outcome, str(exc), ref, retry_after=exc.retry_after, detail=exc.kind)
         except (NoActiveDevice, Forbidden, NotFound) as exc:
             return SubmitResult(Outcome.REJECTED, str(exc), ref, detail=exc.kind)
         except SpotifyError as exc:

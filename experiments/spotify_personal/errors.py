@@ -51,3 +51,7 @@ class Unreachable(SpotifyError):
 
 class Uncertain(SpotifyError):
     kind = 'uncertain'              # a write may have reached Spotify; do not resend it
+
+
+class AppConfigError(AuthRequired):
+    kind = 'app_config'             # Spotify refused the app itself (Client ID, redirect, allow-list)

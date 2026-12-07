@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from experiments.spotify_personal import limits
+
 from experiments.spotify_personal import auth as auth_mod, config, links, parse, pkce
 from experiments.spotify_personal.api import SpotifyClient
 from experiments.spotify_personal.auth import SCOPES, Auth
@@ -60,15 +62,20 @@ class Clock:
         self.t += s
 
 
+def NO_JITTER(low, high):
+    return 0.0
+
+
 def signed_in(mock=None, clock=None, store=None):
     """A mock Spotify, an Auth signed in to it, a client and a provider."""
     mock = mock or MockSpotify()
     clock = clock or Clock()
     auth = Auth(CLIENT, REDIRECT, mock.transport, store=store or MemoryTokenStore(), clock=clock,
-                open_browser=lambda url: True)
+                open_browser=lambda url: True, pause=limits.Pause(clock, rng=NO_JITTER))
     auth.login(43827, '/callback', wait=lambda p, path, s, t, c, ready: (ready(), CallbackResult(code='c'))[1])
     sleeps = []
-    client = SpotifyClient(auth, mock.transport, clock=clock, sleep=sleeps.append)
+    client = SpotifyClient(auth, mock.transport, clock=clock, sleep=sleeps.append,
+                           pause=limits.Pause(clock, rng=NO_JITTER))
     ticks = iter(range(1, 10 ** 6))
     provider = SpotifyProvider(client, clock=lambda: float(next(ticks)))   # each snapshot is newer
     return mock, auth, client, provider, clock, sleeps
@@ -272,9 +279,9 @@ def test_missing_scopes_are_refused():
     t = Tokens.from_response({'access_token': 'a' * 10, 'refresh_token': 'r' * 10, 'expires_in': 3600,
                               'scope': 'user-read-playback-state'}, 0)
     a = Auth(CLIENT, REDIRECT, ScriptedTransport(lambda *x: Response(500)))
-    with pytest.raises(AuthRequired):
-        a._accept({'access_token': t.access_token, 'refresh_token': t.refresh_token, 'expires_in': 3600,
-                   'scope': 'user-read-playback-state'}, '')
+    with pytest.raises(AuthRequired), a._lock:
+        a._accept_locked({'access_token': t.access_token, 'refresh_token': t.refresh_token, 'expires_in': 3600,
+                          'scope': 'user-read-playback-state'}, '')
 
 
 def test_token_lifetime_is_capped_and_redaction_removes_secrets():
@@ -344,7 +351,7 @@ def test_premium_and_allow_list_refusals_say_what_to_fix():
     with pytest.raises(Forbidden, match='Premium'):
         provider.playback()
     mock.fail_next('/v1/me/player', '403')
-    with pytest.raises(Forbidden, match='Users Management'):
+    with pytest.raises(Forbidden, match='User Management'):
         provider.playback()
 
 
@@ -383,7 +390,7 @@ def test_quota_exceeded_is_its_own_long_pause():
     mock.fail_next('/v1/search', 'quota')
     with pytest.raises(QuotaExceeded):
         provider.search('lanterns')                     # never waited out inline
-    assert client.pause_kind == 'quota'
+    assert client.pause.kind == 'quota' and client.pause.quota
     sent = len(mock.transport.calls)
     with pytest.raises(QuotaExceeded):
         provider.devices()
@@ -511,8 +518,11 @@ def test_an_uncertain_add_blocks_the_next_until_a_person_resolves_it():
     assert s.pending and s.pending.result.outcome is Outcome.UNCERTAIN
     assert 'check' in s.add(s.choose('2'), confirmed=True)[0]
     assert len(posts(mock)) == 1
-    assert s.check()[0].startswith('Found it')                       # read again; never resent
-    assert s.pending is None and len(posts(mock)) == 1 and mock.adds == 1
+    # Finding A: seeing it is not proof it was this add. Check only reads; it never clears or resends.
+    assert s.check()[0].startswith('Glass Harbour is in your queue or playing')
+    assert s.pending is not None and s.blocked and len(posts(mock)) == 1 and mock.adds == 1
+    assert 'Stopped tracking' in s.forget()[0] and s.pending is None and not s.blocked
+    assert len(posts(mock)) == 1
 
 
 def test_forget_clears_an_unresolved_add_without_sending_anything():
@@ -523,7 +533,9 @@ def test_forget_clears_an_unresolved_add_without_sending_anything():
     s.add(s.choose('1'), confirmed=True)
     s.check()                                   # the queue still cannot be read
     assert s.pending is not None
-    assert s.forget()[0].startswith('Forgot') and s.pending is None and len(posts(mock)) == 1
+    lines = s.forget()
+    assert lines[0].startswith('Stopped tracking') and 'cannot undo or confirm' in lines[0]
+    assert s.pending is None and len(posts(mock)) == 1
 
 
 def test_unplayable_songs_are_not_sent():
@@ -540,7 +552,9 @@ def test_the_demo_runs_entirely_against_the_mock():
     h = demo(say=out.append)
     text = '\n'.join(out)
     assert 'Unknown: it may or may not have been added' in text and 'quota' in text
-    assert h.mock is not None and h.mock.adds >= 3
+    assert 'Stopped tracking the earlier add' in text and 'quota for this developer app is used up' in text
+    # Two adds landed (the lost-answer one included); the blocked one and the quota refusal did not.
+    assert h.mock is not None and h.mock.adds == 2
 
 
 # Parsing and links ---------------------------------------------------------------------------
@@ -655,6 +669,7 @@ def test_the_released_app_never_imports_the_harness_or_names_spotify():
 def test_the_build_does_not_collect_the_harness():
     build = (ROOT / 'tools' / 'build_candidate.py').read_text(encoding='utf-8')
     assert 'experiments' not in build and 'spotify' not in build.lower()
+    assert "EXCLUDE = ['spindle.providers.fake']" in build and "'--exclude-module'" in build
 
 
 def test_importing_spindle_loads_no_harness_module():

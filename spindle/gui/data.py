@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..native_queue import played_track_match
+from ..providers.session import display_name
 
 LOCAL_VIEWER = 'local'
 
@@ -37,6 +38,13 @@ class RequestView:
     status: str = ''         # the store's own status and delivery phase, unchanged
     phase: str = ''
     position: int = 0        # 1-based place in Spindle's order
+    provider: str = 'apple_music'
+    artwork_id: str = ''     # an Apple Music catalog ID for cover art, or '' (other providers have none here)
+
+
+def _artwork_id(request) -> str:
+    # Cover art is fetched from Apple's catalog by ID, so only an Apple Music ID may be used.
+    return request.track_id if getattr(request, 'provider', 'apple_music') == 'apple_music' else ''
 
 
 def past_view(request) -> RequestView:
@@ -47,7 +55,8 @@ def past_view(request) -> RequestView:
     return RequestView(request.id, request.title, request.artist, request.album, who_of(request), key, label,
                        label, request.last_reason or '', local_time(request.created_at), request.url,
                        request.track_id, actions, request.duration_ms or 0, request.viewer_name,
-                       request.status, request.delivery_phase, 0)
+                       request.status, request.delivery_phase, 0, getattr(request, 'provider', 'apple_music'),
+                       _artwork_id(request))
 
 
 def duration_text(ms: int) -> str:
@@ -73,20 +82,62 @@ def who_of(request) -> str:
     return '@' + request.viewer_name if request.viewer_name else ''
 
 
+def _other_provider_label(r, name: str, active_name: str, held: bool):
+    """Labels for a request of a provider other than Apple Music (developer tools only)."""
+    if held:
+        return 'held', f'Waiting: {name} is not the active provider ({active_name} is)', 'Held'
+    if r.status == 'queued':
+        return ('next', f'Accepted by {name}. That is not proof it is in the queue or will play next',
+                'Accepted')
+    if r.status == 'pending' and r.delivery_phase == 'set_aside':
+        return ('look', f'Needs a look: {name} could not take this request. Nothing was added; remove it',
+                'Needs a look')
+    if r.delivery_phase == 'quarantined':
+        return ('look', f"Needs a look: check {name}'s queue, then mark it played or remove it. Spindle will not "
+                        'send it again on its own', 'Needs a look')
+    if r.status == 'verifying' and r.delivery_phase == 'add_in_flight':
+        return 'checking', f'Sent to {name}. Checking without sending it again', 'Checking'
+    if r.status == 'verifying':
+        return 'placing', f'Being sent to {name}', 'Sending'
+    return 'line', 'Waiting for automatic delivery', 'Waiting'
+
+
 def view_requests(active, *, native_enabled: bool, background_line: bool, protect_foreground: bool,
-                  reasons: dict | None = None) -> list[RequestView]:
+                  reasons: dict | None = None, active_provider: str = 'apple_music') -> list[RequestView]:
     """Map the store's active requests to truthful labels, in their real order.
 
     background_line: background delivery is on and not paused, so requests go
     in one at a time with Play Next and wait for the one ahead to start.
+    active_provider: requests of any other provider are shown as held, never as delivered.
     """
     reasons = reasons or {}
-    placed = [r for r in active if r.status == 'queued']
+    active = list(active)
+    placed = [r for r in active if r.status == 'queued' and getattr(r, 'provider', 'apple_music') == 'apple_music']
     ahead = placed[-1].title if placed else ''
     views = []
     first_waiting = True
     for position, r in enumerate(active, 1):
         detail = reasons.get(r.id, '')
+        provider = getattr(r, 'provider', 'apple_music')
+        if provider != 'apple_music' or active_provider != 'apple_music':
+            held = provider != active_provider
+            if provider == 'apple_music' and held:
+                key, label, short = ('held', f'Waiting: Apple Music is not the active provider '
+                                     f'({display_name(active_provider)} is)', 'Held')
+            else:
+                key, label, short = _other_provider_label(r, display_name(provider), display_name(active_provider),
+                                                          held)
+            if key in ('look', 'checking'):
+                detail = detail or r.last_reason
+            actions = ['wake'] if r.status == 'pending' and not held else []
+            if r.status == 'verifying':
+                actions.append('check')
+            actions += ['played', 'remove']
+            views.append(RequestView(r.id, r.title, r.artist, r.album, who_of(r), key, label, short, detail,
+                                     local_time(r.created_at), r.url, r.track_id, tuple(actions),
+                                     r.duration_ms or 0, r.viewer_name, r.status, r.delivery_phase, position,
+                                     provider, _artwork_id(r)))
+            continue
         if r.status == 'queued':
             key = 'next'
             label = ('Next in Apple Music, confirmed' if background_line
@@ -142,7 +193,8 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
         actions += ['played', 'remove']
         views.append(RequestView(r.id, r.title, r.artist, r.album, who_of(r), key, label, short, detail,
                                  local_time(r.created_at), r.url, r.track_id, tuple(actions),
-                                 r.duration_ms or 0, r.viewer_name, r.status, r.delivery_phase, position))
+                                 r.duration_ms or 0, r.viewer_name, r.status, r.delivery_phase, position,
+                                 provider, _artwork_id(r)))
     return views
 
 

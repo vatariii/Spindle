@@ -20,13 +20,16 @@ _SONGS = (
     ('Slow Orbit', ('Juniper & Ash',), 'Satellites', 228000, Rating.CLEAN),
     ('Copper Rain', ('The Lanterns',), 'Night Ferry', 195000, Rating.CLEAN),
     ('Unreleased Demo', ('Mira Vale',), 'Vault', 150000, Rating.UNKNOWN),
+    ('Lighthouse Radio', ('Oro Lane',), 'Coastal', 214000, Rating.CLEAN),
+    ('Midnight Ferris', ('Kite Season',), 'Funfair', 199000, Rating.EXPLICIT),
 )
 
 ALL_CAPABILITIES = frozenset({Capability.SEARCH, Capability.RESOLVE_LINK, Capability.PLAYBACK_SNAPSHOT,
                               Capability.DEVICES, Capability.READ_QUEUE, Capability.ADD_TO_QUEUE})
 
 # Failures a test can ask for on the next submission.
-FAULTS = ('not_sent', 'rejected', 'no_device', 'rate_limited', 'lost_after_write', 'lost_before_write')
+FAULTS = ('not_sent', 'rejected', 'no_device', 'rate_limited', 'lost_after_write', 'lost_before_write',
+          'unavailable', 'server_error', 'raise_after_write', 'queue_unreadable')
 
 
 class FakeProvider:
@@ -57,6 +60,14 @@ class FakeProvider:
 
     def track(self, native_id: str) -> ProviderTrack:
         return self.catalog[native_id]
+
+    def external_add(self, native_id: str) -> None:
+        """Someone else (another app, the listener, another device) queues a song."""
+        self.upcoming.append(self.catalog[native_id])
+
+    def set_device_active(self, active: bool) -> None:
+        self.devices_list = [Device(d.native_id, d.name, d.kind, active=active, restricted=d.restricted)
+                             for d in self.devices_list]
 
     # Provider surface ------------------------------------------------------------------------
     def search(self, query: str, limit: int = 10) -> list[ProviderTrack]:
@@ -90,6 +101,9 @@ class FakeProvider:
 
     def queue(self) -> QueueSnapshot:
         require(self, Capability.READ_QUEUE)
+        if self._faults and self._faults[0] == 'queue_unreadable':
+            self._faults.pop(0)
+            raise ProviderError('The queue could not be read.')
         shown = self.upcoming if self.queue_view_limit is None else self.upcoming[:self.queue_view_limit]
         complete = self.queue_view_limit is None or len(self.upcoming) <= self.queue_view_limit
         return QueueSnapshot(self.id, self.clock(), self.current, tuple(shown), complete)
@@ -103,7 +117,7 @@ class FakeProvider:
         if capability is not Capability.ADD_TO_QUEUE:
             raise Unsupported(capability.value)
         self.submissions += 1
-        fault = self._faults.pop(0) if self._faults else ''
+        fault = self._faults.pop(0) if self._faults and self._faults[0] != 'queue_unreadable' else ''
         track = self.catalog.get(ref.native_id)
         if fault == 'not_sent':
             return SubmitResult(Outcome.NOT_SENT, 'Could not reach the provider.', ref, detail='connect_failed')
@@ -114,12 +128,18 @@ class FakeProvider:
                                 detail='no_active_device')
         if fault == 'rejected':
             return SubmitResult(Outcome.REJECTED, 'The provider refused the request.', ref, detail='refused')
-        if track is None or track.availability is Availability.UNAVAILABLE:
+        if fault == 'unavailable' or track is None or track.availability is Availability.UNAVAILABLE:
             return SubmitResult(Outcome.UNAVAILABLE, 'This song cannot be played here.', ref, detail='unavailable')
         if fault == 'lost_before_write':
             return SubmitResult(Outcome.UNCERTAIN, 'No answer from the provider. It may or may not have been '
                                 'added.', ref, detail='timeout')
+        if fault == 'server_error':
+            # A 5xx on a write: the provider may or may not have acted on it.
+            return SubmitResult(Outcome.UNCERTAIN, 'The provider had a server error while taking the song.', ref,
+                                detail='server_error')
         self.upcoming.append(track)
+        if fault == 'raise_after_write':
+            raise ConnectionResetError('connection dropped')
         if fault == 'lost_after_write':
             return SubmitResult(Outcome.UNCERTAIN, 'No answer from the provider. It may or may not have been '
                                 'added.', ref, detail='timeout')

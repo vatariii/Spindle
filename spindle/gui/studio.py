@@ -85,7 +85,7 @@ class RowDelegate(QStyledItemDelegate):
             p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, str(v.position))
         x, w = cols['Song']
         thumb = QRectF(x, mid - 18, 36, 36)
-        image = self.thumbs.image(v.track_id) if self.thumbs else None
+        image = self.thumbs.image(v.artwork_id) if self.thumbs else None
         if image is not None:
             p.save()
             p.setClipPath(rounded(thumb, 5))
@@ -431,7 +431,7 @@ class Inspector(Panel):
         self.chat.setText(f'Chat message: {message}' if message else '')
         self.chat.setVisible(bool(message))
         self.journey.set_steps(journey_steps(v, self.ctx.background_line()))
-        image = self.ctx.thumbs.image(v.track_id) if self.ctx.thumbs else None
+        image = self.ctx.thumbs.image(v.artwork_id) if self.ctx.thumbs else None
         self._paint_thumb(image, v)
         if v.key == 'next':
             self.note.setText("Removing it here doesn't take it out of Apple Music's Playing Next.")

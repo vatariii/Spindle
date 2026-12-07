@@ -1,0 +1,42 @@
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Optional
+
+
+@dataclass(frozen=True)
+class Track:
+    title: str
+    artist: str
+    album: str = ''
+    duration_ms: int = 0
+    track_id: str = ''
+    url: str = ''
+    playing: bool = False
+    source: str = 'Apple Music'
+    # Apple catalog trackExplicitness: 'explicit', 'cleaned', 'notExplicit' or ''.
+    explicitness: str = ''
+    # The requester explicitly asked for the clean version.
+    clean_requested: bool = False
+
+    @property
+    def formatted(self) -> str:
+        return f'{self.artist} — {self.title}'
+
+
+@dataclass(frozen=True)
+class Request:
+    id: int
+    title: str
+    artist: str
+    album: str
+    duration_ms: int
+    track_id: str
+    url: str
+    viewer_id: str
+    viewer_name: str
+    status: str
+    created_at: str
+    explicitness: str = ''
+    clean_requested: bool = False
+    delivery_phase: str = ''
+    last_reason: str = ''

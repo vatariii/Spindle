@@ -10,11 +10,13 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from spindle.providers.contracts import (Availability, Capability, Outcome, ProviderError, ProviderTrack, Rating,
-                                         SubmitResult)
-from spindle.providers.reconcile import observe, settle
+                                         SubmitResult, TrackRef)
+from spindle.providers.reconcile import Observation, observe, sentence
 
 from . import links
 from .errors import SpotifyError
+from .parse import SPOTIFY
+from .unresolved import UnresolvedNote
 
 ATTRIBUTION = 'Song information from Spotify.'
 
@@ -34,8 +36,9 @@ def describe(t: ProviderTrack) -> str:
 
 @dataclass
 class Pending:
-    """The last submission whose result is not settled, kept until a person resolves it."""
-    track: ProviderTrack
+    """The last add whose result is not settled, kept until a person resolves it."""
+    ref: TrackRef
+    title: str
     result: SubmitResult
     before: object = None
 
@@ -47,6 +50,22 @@ class Session:
     results: list = field(default_factory=list)
     pending: Optional[Pending] = None
     clock: Callable[[], float] = time.monotonic
+    note: UnresolvedNote = field(default_factory=UnresolvedNote)
+
+    def __post_init__(self):
+        saved = self.note.load()
+        if saved and self.pending is None:
+            try:
+                ref = TrackRef(SPOTIFY, saved['track_id'])
+            except ValueError:
+                self.note.clear()
+                return
+            self.pending = Pending(ref, f'the song with ID {ref.native_id}',
+                                   SubmitResult(Outcome.UNCERTAIN, 'From an earlier run.', ref, detail='earlier_run'))
+
+    @property
+    def blocked(self) -> bool:
+        return self.pending is not None and self.pending.result.outcome is Outcome.UNCERTAIN
 
     # Reading ---------------------------------------------------------------------------------
     def find(self, text: str) -> list[str]:
@@ -113,8 +132,9 @@ class Session:
     def add(self, track: ProviderTrack, confirmed: bool) -> list[str]:
         if not confirmed:
             return ['Not added.']
-        if self.pending is not None and self.pending.result.outcome is Outcome.UNCERTAIN:
-            return ['The last song may or may not have been added. Run "check" or "forget" before adding another.']
+        if self.blocked:
+            return [f'An earlier add of {self.pending.title} may or may not have landed. Run "check" to look at the '
+                    'queue, then "forget" once you have looked in Spotify, before adding another.']
         if track.availability is Availability.UNAVAILABLE:
             return ['Spotify says this song is not playable for this account, so it was not sent.']
         try:
@@ -123,47 +143,52 @@ class Session:
             before = None
         result = self.provider.submit(track.ref, Capability.ADD_TO_QUEUE)
         lines = [_outcome_line(result)]
+        if result.outcome is Outcome.UNCERTAIN:
+            # Remember it before anything else can fail, so a crash or exit cannot hide it.
+            self.note.save(track.ref.native_id, result.outcome.value)
         if result.may_have_added:
             try:
                 after = self.provider.queue()
             except SpotifyError as exc:
                 after = None
                 lines.append(f'Could not read the queue afterwards: {exc}')
-            settled = settle(result, observe(before, after, track.ref))
-            if settled.outcome is not result.outcome:
-                lines.append(_outcome_line(settled))
-            result = settled
-            self.pending = Pending(track, result, before) if result.outcome is not Outcome.CONFIRMED else None
+            if after is not None:
+                lines.append('Queue: ' + sentence(observe(before, after, track.ref)))
+            self.pending = Pending(track.ref, track.title, result, before)
         return lines
 
     def check(self) -> list[str]:
-        """Read the queue again for an unsettled submission. Never resends it."""
+        """Read the queue for the unsettled add. Observes only: never resends or confirms it."""
         if self.pending is None:
             return ['Nothing to check.']
         try:
             after = self.provider.queue()
         except SpotifyError as exc:
             return [str(exc)]
-        settled = settle(self.pending.result, observe(self.pending.before, after, self.pending.track.ref))
-        if settled.outcome is Outcome.CONFIRMED:
-            track, self.pending = self.pending.track, None
-            return [f'Found it in your queue: {describe(track)}']
-        if after.count(self.pending.track.ref) or (after.current and after.current.ref == self.pending.track.ref):
-            return [f'{self.pending.track.title} is in your queue, but it may have been there before, so this add '
-                    'cannot be confirmed. Look in Spotify, then run "forget".']
-        return [f'Still not confirmed: {self.pending.track.title}. Spotify shows only part of the queue. Look in '
-                'Spotify. If it is not there, run "forget" and add it again yourself.']
+        ref = self.pending.ref
+        observation = observe(self.pending.before, after, ref)
+        visible = after.count(ref) > 0 or (after.current is not None and after.current.ref == ref)
+        if visible:
+            head = (f'{self.pending.title} is in your queue or playing. '
+                    + ('' if observation is Observation.MATCHING_CHANGE else 'It may have been there before. ')
+                    + 'Someone else could also have added it, so this add is not confirmed.')
+        else:
+            head = (f'{self.pending.title} is not in the part of the queue Spotify shows. It may still be queued '
+                    'further down, or it may not have landed.')
+        return [head, 'Look in Spotify. When you are satisfied, run "forget". Nothing is resent automatically.']
 
     def forget(self) -> list[str]:
         if self.pending is None:
             return ['Nothing to forget.']
-        title, self.pending = self.pending.track.title, None
-        return [f'Forgot the unconfirmed add of {title}. Nothing was sent.']
+        title, self.pending = self.pending.title, None
+        self.note.clear()
+        return [f'Stopped tracking the earlier add of {title}. This sent nothing new, and it cannot undo or confirm '
+                'that add: look in Spotify to see whether it is there.']
 
 
 def _outcome_line(result: SubmitResult) -> str:
     labels = {Outcome.CONFIRMED: 'Confirmed.',
-              Outcome.ACCEPTED: 'Accepted by Spotify (not yet seen in the queue).',
+              Outcome.ACCEPTED: 'Accepted: Spotify acknowledged the command. That is not proof it is in the queue.',
               Outcome.NOT_SENT: 'Not sent.', Outcome.REJECTED: 'Spotify refused it.',
               Outcome.UNCERTAIN: 'Unknown: it may or may not have been added. It will not be resent.',
               Outcome.UNAVAILABLE: 'Not playable for this account.'}

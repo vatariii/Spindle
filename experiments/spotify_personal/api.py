@@ -3,10 +3,13 @@
 Reads (search, track, playback, devices, queue) are safe to repeat, so a failed read may be
 tried again a couple of times with backoff. The one write, Add Item to Playback Queue, is not:
 it is sent at most once per explicit request. If its outcome is unknown (a timeout, a broken
-connection, a 5xx), the client says so and never resends it.
+connection, a 5xx, a redirect or any answer that is neither success nor a definite refusal),
+the client says so and never resends it. The only resend is after a 401, which Spotify returns
+before processing the request.
 
-A 429 pauses every call until Retry-After has passed. A 429 whose reason is QUOTA_EXCEEDED is a
-separate, longer pause that the harness does not try to work around.
+A 429 pauses every call through this client, from any thread, until Retry-After has passed. A
+429 whose reason is QUOTA_EXCEEDED is a separate, longer pause (see limits.py). No call is made
+while a pause lasts; reads wait inline only for a short ordinary pause, never for a quota.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ from urllib.parse import quote
 
 from spindle.providers.contracts import CallMeter
 
+from . import limits
 from .errors import (AuthRequired, Forbidden, Malformed, NoActiveDevice, NotFound, QuotaExceeded, RateLimited,
                      ServiceError, SpotifyError, Uncertain, Unreachable)
 from .transport import Transport, TransportError
@@ -24,21 +28,19 @@ from .transport import Transport, TransportError
 API = 'https://api.spotify.com/v1'
 SEARCH_LIMIT_MAX = 10               # Spotify's current maximum for /search
 READ_ATTEMPTS = 3
-MAX_INLINE_WAIT = 5.0               # a read waits this long at most for Retry-After before giving up
-DEFAULT_RETRY_AFTER = 5.0
-MAX_RETRY_AFTER = 24 * 3600.0
+MAX_INLINE_WAIT = 5.0               # a read waits this long at most for an ordinary pause
 
 
 class SpotifyClient:
     def __init__(self, auth, transport: Transport, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], None] = time.sleep, meter: Optional[CallMeter] = None):
+                 sleep: Callable[[float], None] = time.sleep, meter: Optional[CallMeter] = None,
+                 pause: Optional[limits.Pause] = None):
         self.auth = auth
         self.transport = transport
         self.clock = clock
         self.sleep = sleep
         self.meter = meter or CallMeter()
-        self.paused_until = 0.0
-        self.pause_kind = ''
+        self.pause = pause or limits.Pause(clock)
 
     # Public calls ---------------------------------------------------------------------------
     def search_tracks(self, text: str, limit: int = SEARCH_LIMIT_MAX) -> list:
@@ -47,7 +49,8 @@ class SpotifyClient:
             return []
         body = self._call('GET', '/search', 'search', params={
             'q': text, 'type': 'track', 'limit': max(1, min(limit, SEARCH_LIMIT_MAX)), 'market': 'from_token'})
-        items = ((body or {}).get('tracks') or {}).get('items')
+        tracks = body.get('tracks') if isinstance(body, dict) else None
+        items = tracks.get('items') if isinstance(tracks, dict) else None
         if not isinstance(items, list):
             raise Malformed('Spotify\'s search answer had no track list.')
         return items
@@ -67,21 +70,27 @@ class SpotifyClient:
 
     def devices(self) -> list:
         body = self._call('GET', '/me/player/devices', 'devices')
-        items = (body or {}).get('devices')
+        items = body.get('devices') if isinstance(body, dict) else None
         if not isinstance(items, list):
             raise Malformed('Spotify\'s device answer had no device list.')
         return items
 
     def queue(self) -> dict:
         body = self._call('GET', '/me/player/queue', 'queue')
-        if not isinstance(body, dict) or not isinstance(body.get('queue', []), list):
+        if body is None:
+            return {'currently_playing': None, 'queue': []}     # 204: nothing playing
+        if not isinstance(body, dict):
+            raise Malformed('Spotify sent an unreadable queue.')
+        items = body.get('queue', [])
+        current = body.get('currently_playing')
+        if not isinstance(items, list) or not (current is None or isinstance(current, dict)):
             raise Malformed('Spotify sent an unreadable queue.')
         return body
 
     def add_to_queue(self, track_uri: str, device_id: str = '') -> None:
-        """Send one Add to Queue. Returns when Spotify answered "command received" (204).
+        """Send one Add to Queue. Returns when Spotify answered success (2xx, "command received").
 
-        Raises Uncertain when the command may have reached Spotify without an answer."""
+        Raises Uncertain when the command may have reached Spotify without a definite answer."""
         params = {'uri': track_uri}
         if device_id:
             params['device_id'] = device_id
@@ -89,11 +98,13 @@ class SpotifyClient:
 
     # Machinery ------------------------------------------------------------------------------
     def _check_pause(self) -> None:
-        remaining = self.paused_until - self.clock()
+        remaining = self.pause.remaining()
         if remaining > 0:
-            cls = QuotaExceeded if self.pause_kind == 'quota' else RateLimited
-            raise cls(f'Spotify asked the harness to wait {remaining:.0f} more seconds. Nothing was sent.',
-                      429, remaining)
+            cls = QuotaExceeded if self.pause.quota else RateLimited
+            error = cls(f'Spotify asked the harness to wait {remaining:.0f} more seconds. Nothing was sent.',
+                        429, remaining)
+            error.local = True              # refused here, before anything was sent
+            raise error
 
     def _call(self, method: str, path: str, operation: str, params: Optional[dict] = None,
               write: bool = False):
@@ -114,55 +125,46 @@ class SpotifyClient:
                     if attempt < attempts:
                         self.sleep(min(2.0 ** attempt, 8.0))
                         continue
-                    raise Unreachable(str(exc)) from exc
+                    raise Unreachable(str(exc)) from None
                 if write:
                     raise Uncertain('Spotify did not answer. The song may or may not have been added; check the '
-                                    'queue before trying again.') from exc
+                                    'queue before trying again.') from None
                 if attempt < attempts:
                     self.sleep(min(2.0 ** attempt, 8.0))
                     continue
-                raise Unreachable(str(exc)) from exc
+                raise Unreachable(str(exc)) from None
             seconds = self.clock() - started
-            if r.status in (200, 201, 202, 204):
+            if 200 <= r.status < 300:
                 self.meter.record(operation, seconds)
                 if r.status == 204 or not r.body or write:
                     return None         # a write's 2xx means accepted, whatever the body says
                 try:
                     return json.loads(r.body.decode('utf-8'))
-                except (UnicodeDecodeError, ValueError) as exc:
-                    raise Malformed('Spotify sent an answer that is not JSON.') from exc
+                except (UnicodeDecodeError, ValueError):
+                    raise Malformed('Spotify sent an answer that is not JSON.') from None
             error = _error(r.status, r.body, r.headers)
             self.meter.record(operation, seconds, error.kind)
             if r.status == 401 and not auth_retried:
-                # The request was refused before it was processed, so even a write may go again once.
+                # Refused before it was processed, so even the write may go again, once.
                 self.auth.token_rejected(token)
                 auth_retried = True
                 attempt -= 1
                 continue
             if isinstance(error, (RateLimited, QuotaExceeded)):
-                self.paused_until = self.clock() + error.retry_after
-                self.pause_kind = 'quota' if isinstance(error, QuotaExceeded) else 'rate'
-                if (not write and isinstance(error, RateLimited) and attempt < attempts
-                        and error.retry_after <= MAX_INLINE_WAIT):
-                    self.sleep(error.retry_after)
+                quota = isinstance(error, QuotaExceeded)
+                error.retry_after = self.pause.extend(error.retry_after, 'quota' if quota else 'rate')
+                if not write and not quota and attempt < attempts and error.retry_after <= MAX_INLINE_WAIT:
+                    self.sleep(self.pause.remaining())
                     continue
                 raise error
-            if isinstance(error, ServiceError):
-                if write:
-                    raise Uncertain(f'Spotify had an error ({r.status}) while taking the song. It may or may not '
-                                    'have been added; check the queue before trying again.', r.status) from error
-                if attempt < attempts:
-                    self.sleep(min(error.retry_after or 2.0 ** attempt, 8.0))
-                    continue
+            if write and not (400 <= r.status < 500):
+                # 5xx, 3xx, 1xx or anything else: Spotify may have acted on it.
+                raise Uncertain(f'Spotify answered {r.status} while taking the song. It may or may not have been '
+                                'added; check the queue before trying again.', r.status)
+            if isinstance(error, ServiceError) and attempt < attempts:
+                self.sleep(min(2.0 ** attempt, 8.0))
+                continue
             raise error
-
-
-def _retry_after(headers: dict) -> float:
-    try:
-        value = float(headers.get('retry-after', DEFAULT_RETRY_AFTER))
-    except (TypeError, ValueError):
-        value = DEFAULT_RETRY_AFTER
-    return max(1.0, min(value, MAX_RETRY_AFTER))
 
 
 def _error(status: int, body: bytes, headers: dict) -> SpotifyError:
@@ -178,8 +180,8 @@ def _error(status: int, body: bytes, headers: dict) -> SpotifyError:
     if status == 429:
         if reason == 'QUOTA_EXCEEDED':
             return QuotaExceeded('Spotify\'s quota for this developer account is used up. The harness will wait '
-                                 'rather than work around it.', status, _retry_after(headers))
-        return RateLimited('Spotify asked the harness to slow down.', status, _retry_after(headers))
+                                 'rather than work around it.', status, limits.retry_after(headers, quota=True))
+        return RateLimited('Spotify asked the harness to slow down.', status, limits.retry_after(headers))
     if status == 401:
         return AuthRequired('Spotify did not accept the sign-in. Sign in again.', status)
     if reason == 'NO_ACTIVE_DEVICE' or (status == 404 and 'device' in message.lower()):
@@ -189,7 +191,10 @@ def _error(status: int, body: bytes, headers: dict) -> SpotifyError:
         if reason == 'PREMIUM_REQUIRED' or 'premium' in message.lower():
             return Forbidden('Spotify says this needs Premium (the app owner needs Premium in development mode).',
                              status)
-        return Forbidden('Spotify refused this. Check that your account is added under Users Management in the '
+        if 'restrict' in message.lower():
+            return Forbidden('The active device does not accept remote commands (it is restricted). Use another '
+                             'device.', status)
+        return Forbidden('Spotify refused this. Check that your account is added under User Management in the '
                          'app\'s dashboard, and that the device accepts remote commands.', status)
     if status == 404:
         return NotFound('Spotify could not find that.', status)

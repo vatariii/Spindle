@@ -40,18 +40,20 @@ These rules are what Stage 2 builds on:
 
   | Outcome | Meaning | Safe to send again? |
   | --- | --- | --- |
-  | CONFIRMED | seen in the queue afterwards | no (already there) |
-  | ACCEPTED | the service said "command received"; not seen yet | no |
+  | CONFIRMED | the provider itself attributed a queue entry to this submission (Apple Music's own Play Next verification) | no (already there) |
+  | ACCEPTED | the service said "command received"; placement and playback unproven | no |
   | UNCERTAIN | it may or may not have landed (timeout, broken connection, 5xx after sending) | no, a person decides |
   | NOT_SENT | it never left the PC | yes |
   | REJECTED | a definite refusal (rate limit, no device, not allowed) | yes, after fixing the cause |
   | UNAVAILABLE | the song cannot be played for this account | no |
 
-- **Reading proves little.** `reconcile.observe()` compares queue snapshots taken before and after a submission:
-  - It confirms the add only when the song appears one more time than before, in a newer snapshot from the same provider.
-  - If the song was already queued, or is the song now playing, the result is AMBIGUOUS.
-  - Absence counts only when the snapshot is marked complete. Spotify's never is.
-  - `settle()` only ever upgrades a result to CONFIRMED. It never makes anything safe to resend.
+- **Reading proves little.** *(Changed in Stage 2: see `docs/spotify-stage2/README.md`, finding A.)*
+  `reconcile.observe()` compares queue snapshots taken before and after a submission and returns
+  evidence only: MATCHING_CHANGE, ALREADY_PRESENT, ABSENT, NO_VISIBLE_CHANGE or UNKNOWN.
+  - A matching song appearing is never treated as proof: someone else may have queued it.
+  - `settle()` keeps the outcome exactly as the provider reported it and attaches the observation.
+    It never upgrades ACCEPTED or UNCERTAIN to CONFIRMED, and never makes anything safe to resend.
+  - Absence counts only when both snapshots are complete. Spotify's never are.
 
 ## The harness
 

@@ -176,8 +176,8 @@ class QueueSnapshot:
 
 class Outcome(Enum):
     """What happened to one queue submission, from Spindle's point of view."""
-    CONFIRMED = 'confirmed'         # seen in the provider's own queue afterwards
-    ACCEPTED = 'accepted'           # the provider acknowledged it; not yet seen in its queue
+    CONFIRMED = 'confirmed'         # the provider itself attributed a queue entry to this submission
+    ACCEPTED = 'accepted'           # the provider acknowledged the command; placement and playback unproven
     NOT_SENT = 'not_sent'           # definitely never reached the provider; safe to try again
     REJECTED = 'rejected'           # the provider answered no; nothing was added
     UNCERTAIN = 'uncertain'         # it may have been added; never retried automatically

@@ -17,6 +17,8 @@ class Track:
     explicitness: str = ''
     # The requester explicitly asked for the clean version.
     clean_requested: bool = False
+    # The provider this track belongs to. Its track_id means nothing to any other provider.
+    provider: str = 'apple_music'
 
     @property
     def formatted(self) -> str:
@@ -40,3 +42,6 @@ class Request:
     clean_requested: bool = False
     delivery_phase: str = ''
     last_reason: str = ''
+    provider: str = 'apple_music'
+    delivery_outcome: str = ''
+    observation: str = ''

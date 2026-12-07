@@ -20,6 +20,7 @@ from .errors import SpotifyError
 from .mock import MockSpotify
 from .provider import SpotifyProvider
 from .session import ATTRIBUTION, Session, describe
+from .unresolved import UnresolvedNote
 from . import config
 
 MOCK_CLIENT_ID = '0123456789abcdef0123456789abcdef'     # not a real app; the mock accepts any
@@ -46,8 +47,8 @@ Commands
   find <text|link>  search, or look up a Spotify song link
   open <n>          print the Spotify link for result n
   add <n>           add result n to your queue, after you confirm
-  check             look for the last unconfirmed add again (never resends it)
-  forget            drop the last unconfirmed add
+  check             look at the queue for the last unresolved add (observes only, never resends)
+  forget, resolve   stop tracking it once you have looked in Spotify (sends nothing, undoes nothing)
   stats             calls made this session, by type, without their content
   quit
 Mock mode only
@@ -62,7 +63,7 @@ _FAULTS = {'lost': 'timeout_after_write', 'timeout': 'timeout', 'connect': 'conn
 class Harness:
     def __init__(self, mode: str, auth: Auth, client: SpotifyClient, mock: Optional[MockSpotify] = None,
                  port: int = config.DEFAULT_PORT, ask: Callable[[str], str] = input,
-                 say: Callable[[str], None] = print):
+                 say: Callable[[str], None] = print, note: Optional[UnresolvedNote] = None):
         self.mode = mode
         self.auth = auth
         self.client = client
@@ -70,7 +71,7 @@ class Harness:
         self.port = port
         self.ask = ask
         self.say = say
-        self.session = Session(SpotifyProvider(client), mode)
+        self.session = Session(SpotifyProvider(client), mode, note=note or UnresolvedNote())
 
     # ------------------------------------------------------------------------------------------
     def run_command(self, line: str) -> bool:
@@ -102,14 +103,18 @@ class Harness:
 
     def cmd_status(self, _):
         store = 'Windows Credential Manager' if self.auth.store.persistent else 'memory only (forgotten on exit)'
-        paused = self.client.paused_until - self.client.clock()
+        paused = self.client.pause.remaining()
         lines = [f'Mode: {self.mode}{" (pretend Spotify, no network)" if self.mode == "mock" else ""}',
                  f'Signed in: {"yes" if self.auth.signed_in else "no"}; sign-in kept in {store}',
                  f'Spotify calls this session: {sum(self.client.meter.calls.values())}']
+        if self.auth.storage_warning:
+            lines.append(self.auth.storage_warning)
         if paused > 0:
-            lines.append(f'Waiting {paused:.0f} s more because Spotify asked the harness to slow down.')
+            why = ('the quota for this developer app is used up' if self.client.pause.quota
+                   else 'Spotify asked the harness to slow down')
+            lines.append(f'Waiting {paused:.0f} s more because {why}. Nothing is sent until then.')
         if self.session.pending:
-            lines.append(f'Unconfirmed add: {self.session.pending.track.title} ({self.session.pending.result.outcome.name.lower()})')
+            lines.append(f'Unconfirmed add: {self.session.pending.title} ({self.session.pending.result.outcome.name.lower()})')
         return lines
 
     def cmd_login(self, _):
@@ -136,11 +141,7 @@ class Harness:
         self.auth.login(self.port, config.CALLBACK_PATH, wait=wait)
 
     def cmd_unlink(self, _):
-        self.auth.unlink()
-        lines = ['Forgot the sign-in on this PC.']
-        if self.mode == 'live':
-            lines.append('To revoke the app completely, remove it at https://www.spotify.com/account/apps/')
-        return lines
+        return [self.auth.unlink().message]
 
     def cmd_devices(self, _):
         return self.session.devices()
@@ -174,6 +175,16 @@ class Harness:
 
     def cmd_forget(self, _):
         return self.session.forget()
+
+    cmd_resolve = cmd_forget
+
+    def exit_warning(self) -> list[str]:
+        if not self.session.blocked:
+            return []
+        if self.mode == 'live':
+            return [f'An add of {self.session.pending.title} is still unresolved. The next run will remember it for '
+                    '24 hours and ask you to check before adding again.']
+        return [f'An add of {self.session.pending.title} is still unresolved. Mock mode forgets it on exit.']
 
     def cmd_stats(self, _):
         s = self.client.meter.summary()
@@ -212,11 +223,12 @@ def build_live(cfg: config.Config, ask=input, say=print) -> Harness:
     from .transport import RequestsTransport
     transport = RequestsTransport()
     auth = Auth(cfg.client_id, cfg.redirect_uri, transport, store=open_store(cfg.client_id))
-    return Harness('live', auth, SpotifyClient(auth, transport), port=cfg.port, ask=ask, say=say)
+    note = UnresolvedNote(config.folder() / 'unresolved.json')
+    return Harness('live', auth, SpotifyClient(auth, transport), port=cfg.port, ask=ask, say=say, note=note)
 
 
 DEMO = ('status', 'login', 'devices', 'now', 'find lanterns', 'add 2', 'queue',
-        'fault lost', 'find harbour', 'add 1', 'add 2',
+        'fault lost', 'find harbour', 'add 1', 'add 2', 'check', 'forget',
         'find region locked', 'add 1', 'fault quota', 'find static', 'add 1', 'status', 'stats')
 
 
@@ -268,8 +280,10 @@ def main(argv=None) -> int:
             line = input(f'spotify-{harness.mode}> ')
         except (EOFError, KeyboardInterrupt):
             print()
-            return 0
+            line = 'quit'
         if not harness.run_command(line):
+            for out in harness.exit_warning():
+                print(out)
             return 0
 
 

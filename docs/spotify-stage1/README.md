@@ -29,8 +29,9 @@ python -m experiments.spotify_personal --demo
 ```
 
 This runs a scripted walkthrough against a pretend Spotify with invented songs. Nothing leaves
-the PC. It shows a confirmed add, a lost answer reported as unknown and then confirmed by
-re-reading the queue (never resent), an unplayable song refused before sending, and a quota pause.
+the PC. It shows an accepted add, a lost answer reported as unknown (checked by re-reading the
+queue, never resent, and cleared only when you run `forget`), an unplayable song refused before
+sending, and a quota pause. (Stage 2 changed this: a queue read is evidence, never confirmation.)
 
 ```powershell
 python -m experiments.spotify_personal
@@ -99,7 +100,7 @@ the test, record each step as pass or fail:
    sign-in is kept in Windows Credential Manager."
 2. `devices`, then `now`: these match what the Spotify app shows. Playback must already be running.
 3. `find <a song you like>`, then `add 1`, then type `yes`: the song appears in Spotify's queue.
-   The harness says "Confirmed" or "Accepted".
+   The harness says "Accepted" (Spotify's answer is not proof of placement), plus what the queue showed.
 4. `queue`, then `check`, then `stats`: the call counts look small and sensible.
 5. Quit and start `--live` again. `status` shows you are still signed in, with no browser step.
 6. `unlink`, then remove the app at spotify.com/account/apps.

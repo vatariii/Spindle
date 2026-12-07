@@ -68,14 +68,16 @@ def test_only_offered_capabilities_can_be_used():
     assert full.submissions == 0
 
 
-def test_accepted_is_not_confirmed_until_seen_in_the_queue():
+def test_accepted_stays_accepted_even_when_a_matching_song_appears():
+    """Finding A: seeing the song in the queue afterwards is evidence, not proof it was ours."""
     p = fake()
     ref = p.track('syn0002').ref
     before = p.queue()
     result = submit(p, ref, Capability.ADD_TO_QUEUE)
     assert result.outcome is Outcome.ACCEPTED and result.may_have_added and not result.safe_to_retry
     settled = settle(result, observe(before, p.queue(), ref))
-    assert settled.outcome is Outcome.CONFIRMED
+    assert settled.observation is Observation.MATCHING_CHANGE and settled.observed_match
+    assert settled.outcome is Outcome.ACCEPTED and not settled.safe_to_retry
 
 
 @pytest.mark.parametrize('fault,outcome,safe', [
@@ -85,6 +87,8 @@ def test_accepted_is_not_confirmed_until_seen_in_the_queue():
     ('rate_limited', Outcome.REJECTED, True),
     ('lost_after_write', Outcome.UNCERTAIN, False),
     ('lost_before_write', Outcome.UNCERTAIN, False),
+    ('server_error', Outcome.UNCERTAIN, False),
+    ('unavailable', Outcome.UNAVAILABLE, False),
 ])
 def test_each_failure_says_whether_another_try_is_safe(fault, outcome, safe):
     p = fake()
@@ -96,7 +100,8 @@ def test_each_failure_says_whether_another_try_is_safe(fault, outcome, safe):
 
 
 def test_a_lost_answer_stays_uncertain_whether_or_not_the_write_landed():
-    """From the outside both cases look the same, so neither may be retried by itself."""
+    """From the outside both cases look the same, so neither may be retried by itself, and a
+    later queue read does not settle it either: someone else may have queued the song."""
     landed, lost = fake(), fake()
     landed.fail_next('lost_after_write')
     lost.fail_next('lost_before_write')
@@ -105,13 +110,13 @@ def test_a_lost_answer_stays_uncertain_whether_or_not_the_write_landed():
         assert r.outcome is Outcome.UNCERTAIN and not r.safe_to_retry
         assert p.submissions == 1
     assert len(landed.upcoming) == 1 and not lost.upcoming
-    # Reading the queue afterwards resolves the first only.
     ref = landed.track('syn0004').ref
     empty = QueueSnapshot(SYNTHETIC, 0.0, complete=True)
-    assert settle(SubmitResult(Outcome.UNCERTAIN, '', ref), observe(empty, landed.queue(), ref)).outcome \
-        is Outcome.CONFIRMED
-    assert settle(SubmitResult(Outcome.UNCERTAIN, '', ref), observe(empty, lost.queue(), ref)).outcome \
-        is Outcome.UNCERTAIN
+    seen = settle(SubmitResult(Outcome.UNCERTAIN, '', ref), observe(empty, landed.queue(), ref))
+    assert seen.observation is Observation.MATCHING_CHANGE and seen.outcome is Outcome.UNCERTAIN
+    missing = settle(SubmitResult(Outcome.UNCERTAIN, '', ref), observe(empty, lost.queue(), ref))
+    assert missing.observation is Observation.ABSENT and missing.outcome is Outcome.UNCERTAIN
+    assert not seen.safe_to_retry and not missing.safe_to_retry
 
 
 def test_unavailable_songs_are_not_queued_and_not_worth_retrying():
@@ -138,8 +143,21 @@ def test_a_song_already_queued_cannot_be_attributed():
     before = p.queue()
     p.fail_next('lost_before_write')                       # nothing new lands
     r = submit(p, ref, Capability.ADD_TO_QUEUE)
-    assert observe(before, p.queue(), ref) is Observation.AMBIGUOUS
-    assert settle(r, Observation.AMBIGUOUS).outcome is Outcome.UNCERTAIN
+    assert observe(before, p.queue(), ref) is Observation.ALREADY_PRESENT
+    assert settle(r, Observation.ALREADY_PRESENT).outcome is Outcome.UNCERTAIN
+
+
+def test_someone_elses_add_looks_exactly_like_ours():
+    """An unrelated add between the reads produces the same observation as a landed add."""
+    p = fake()
+    ref = p.track('syn0003').ref
+    before = p.queue()
+    p.fail_next('lost_before_write')                       # ours never lands...
+    r = submit(p, ref, Capability.ADD_TO_QUEUE)
+    p.external_add('syn0003')                              # ...but another app queues the same song
+    seen = observe(before, p.queue(), ref)
+    assert seen is Observation.MATCHING_CHANGE
+    assert settle(r, seen).outcome is Outcome.UNCERTAIN and not settle(r, seen).safe_to_retry
 
 
 def test_a_partial_queue_view_cannot_prove_absence():
@@ -149,8 +167,8 @@ def test_a_partial_queue_view_cannot_prove_absence():
     ref = p.track('syn0004').ref
     accepted = submit(p, ref, Capability.ADD_TO_QUEUE)     # lands third, outside the view
     after = p.queue()
-    assert not after.complete and observe(before, after, ref) is Observation.UNKNOWN
-    assert settle(accepted, Observation.UNKNOWN).outcome is Outcome.ACCEPTED
+    assert not after.complete and observe(before, after, ref) is Observation.NO_VISIBLE_CHANGE
+    assert settle(accepted, Observation.NO_VISIBLE_CHANGE).outcome is Outcome.ACCEPTED
 
 
 def test_stale_or_foreign_snapshots_prove_nothing():
@@ -167,10 +185,22 @@ def test_accepted_but_missing_from_a_complete_view_needs_a_person():
     before = QueueSnapshot(SYNTHETIC, 1.0, complete=True)
     after = QueueSnapshot(SYNTHETIC, 2.0, complete=True)
     r = settle(SubmitResult(Outcome.ACCEPTED, '', ref), observe(before, after, ref))
-    assert r.outcome is Outcome.UNCERTAIN and not r.safe_to_retry
+    # The outcome is never rewritten; the contradiction is flagged for a person instead.
+    assert r.outcome is Outcome.ACCEPTED and r.contradicted and not r.safe_to_retry
 
 
-# Apple Music mapping (translation only; the released path is untouched) -----------------------
+def test_a_stored_summary_compares_across_a_restart():
+    from spindle.providers.reconcile import summarize
+    p = fake()
+    ref = p.track('syn0002').ref
+    stored = summarize(p.queue(), ref)
+    assert set(stored) == {'provider', 'count', 'complete', 'playing', 'observed_at', 'run'}
+    stored = dict(stored, run='an-earlier-run', observed_at=10 ** 9)   # monotonic time from another run
+    submit(p, ref, Capability.ADD_TO_QUEUE)
+    assert observe(stored, p.queue(), ref) is Observation.MATCHING_CHANGE
+    assert observe(None, p.queue(), ref) is Observation.UNKNOWN
+    assert observe({'provider': 'other_music', 'count': 0}, p.queue(), ref) is Observation.UNKNOWN
+
 
 def test_apple_tracks_keep_their_own_ids_and_ratings():
     t = provider_track(Track('Older', 'Lizzy McAlpine', 'Older', 218000, '1234', explicitness='explicit'))

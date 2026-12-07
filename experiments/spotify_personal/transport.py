@@ -87,18 +87,18 @@ class RequestsTransport:
         except TransportError:
             raise
         except exc_mod.ConnectTimeout as exc:
-            raise TransportError('Could not connect to Spotify (timed out).', sent=False) from exc
+            raise TransportError('Could not connect to Spotify (timed out).', sent=False) from None
         except exc_mod.SSLError as exc:
-            raise TransportError('Spotify\'s certificate could not be verified.', sent=False) from exc
+            raise TransportError('Spotify\'s certificate could not be verified.', sent=False) from None
         except exc_mod.ConnectionError as exc:
             text = repr(exc)
             never = any(k in text for k in ('NewConnectionError', 'NameResolutionError', 'getaddrinfo'))
             raise TransportError('Could not connect to Spotify.' if never else 'The connection to Spotify broke.',
-                                 sent=False if never else None) from exc
+                                 sent=False if never else None) from None
         except exc_mod.Timeout as exc:          # read timeout: the request was sent
-            raise TransportError('Spotify did not answer in time.', sent=None) from exc
+            raise TransportError('Spotify did not answer in time.', sent=None) from None
         except exc_mod.RequestException as exc:
-            raise TransportError('The request to Spotify failed.', sent=None) from exc
+            raise TransportError('The request to Spotify failed.', sent=None) from None
 
 
 class ScriptedTransport:

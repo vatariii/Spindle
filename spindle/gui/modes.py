@@ -717,7 +717,7 @@ class NextLine(QWidget):
             p.end()
             return
         thumb = QRectF(8, 7, 28, 28)
-        image = self.ctx.thumbs.image(v.track_id) if self.ctx.thumbs else None
+        image = self.ctx.thumbs.image(v.artwork_id) if self.ctx.thumbs else None
         if image is not None:
             p.save()
             p.setClipPath(rounded(thumb, 4))

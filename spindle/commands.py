@@ -1,4 +1,9 @@
-"""Pure Twitch command logic. All responses distinguish request queue from Apple Music."""
+"""Pure Twitch command logic. All responses distinguish request queue from the player.
+
+The engine works through a provider session (spindle.providers.session). Apple Music is the
+default and its replies are unchanged; a synthetic provider is only ever installed by tests
+and developer tools.
+"""
 import re
 import time
 from dataclasses import replace
@@ -9,6 +14,7 @@ from .models import Track
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
 from .native_queue import NativeQueueBridge, played_track_match
+from .providers.session import ProviderSession, ensure_usable, looks_like_link
 from .uia2.matching import MAX_QUERY_CHARS
 
 
@@ -23,11 +29,19 @@ CATALOG_PAUSE_SECONDS = 15
 LISTING_KEEP_SECONDS = 30 * 60
 
 
+def _a(name: str) -> str:
+    """'an Apple Music', 'a Synthetic test provider'."""
+    return ('an ' if name[:1].upper() in 'AEIOU' else 'a ') + name
+
+
 class CommandEngine:
-    def __init__(self, store: QueueStore, catalog: Catalog, settings: Settings, on_change=None,
-                 native_queue: NativeQueueBridge | None = None, on_status=None):
+    def __init__(self, store: QueueStore, catalog: Catalog | None, settings: Settings, on_change=None,
+                 native_queue: NativeQueueBridge | None = None, on_status=None,
+                 provider_session: ProviderSession | None = None):
         self.store = store
-        self.catalog = catalog
+        # Apple Music unless a caller (a test or developer tool) installs another session.
+        self.session = ensure_usable(provider_session) if provider_session else ProviderSession.apple(catalog)
+        self.catalog = self.session.catalog
         self.settings = settings
         self.on_change = on_change or (lambda: None)
         self._current: Track | None = None
@@ -58,8 +72,12 @@ class CommandEngine:
             # A track can start playing before Windows exposes its queued
             # row. Count the playback transition as completion even when
             # Add to Queue previously had an uncertain verification outcome.
-            for requested in self.store.queued() + self.store.verifying():
-                if played_track_match(requested.title, requested.artist, current):
+            # Only requests of the provider that is playing can match it.
+            provider = current.provider
+            by_id = provider != 'apple_music' and bool(current.track_id)
+            for requested in self.store.queued(provider) + self.store.verifying(provider):
+                if (requested.track_id == current.track_id if by_id
+                        else played_track_match(requested.title, requested.artist, current)):
                     if self.store.change(requested.id, 'played'):
                         self.on_change()
                     break
@@ -77,12 +95,15 @@ class CommandEngine:
         command = match.group(1).casefold()
         arg = (match.group(2) or '').strip()
 
+        player = self.session.profile.display_name       # 'Apple Music' by default
+        apple = self.session.is_apple
+
         if command in ('!song', '!np'):
             current = self.get_current()
             if not current:
-                return 'Apple Music is not connected or no track is available right now.'
+                return f'{player} is not connected or no track is available right now.'
             if not current.playing:
-                return f'Apple Music is paused. Last track: {current.formatted}.'
+                return f'{player} is paused. Last track: {current.formatted}.'
             return f'♫ Now playing: {current.title} — {current.artist}'
 
         if command == '!queue':
@@ -97,7 +118,10 @@ class CommandEngine:
                 return 'No song requests in Spindle right now.'
             excerpt = ' | '.join(f'{i+1}. {p.title} — {p.artist}' for i,p in enumerate(active[:3]))
             verified = sum(p.status == 'queued' for p in active)
-            return f'♫ Requests: {len(active)} total, {verified} verified in Apple Music. {excerpt}' + (' | more in Spindle' if len(active) > 3 else '')
+            # Apple Music rows are verified in Playing Next; an append-only provider only
+            # acknowledges the add, which is not proof of where it went.
+            state = f'verified in {player}' if apple else f'sent to {player}'
+            return f'♫ Requests: {len(active)} total, {verified} {state}. {excerpt}' + (' | more in Spindle' if len(active) > 3 else '')
 
         if command in ('!sr', '!request'):
             if arg.casefold() in ('on', 'off') and is_moderator:
@@ -108,16 +132,21 @@ class CommandEngine:
             if not self.settings.requests_enabled:
                 return 'Song requests are currently closed.'
             if not arg:
-                return 'Usage: !sr AMEN Beyoncé (or paste a direct Apple Music song link).'
+                return f'Usage: !sr AMEN Beyoncé (or paste a direct {player} song link).'
             try:
                 query, clean_requested = split_clean_request(arg)
                 if not query:
                     return 'Usage: !sr AMEN Beyoncé (add "(clean)" for the clean version).'
-                if is_song_url(query) and len(query) > MAX_LINK_CHARS:
-                    return 'That link is too long to be an Apple Music song link.'
-                if not is_song_url(query) and len(query) > MAX_REQUEST_CHARS:
+                is_link = self._is_own_link(query)
+                if not is_link and looks_like_link(query):
+                    # A link from another service is never searched for or converted.
+                    return (f'That link is not from {player}. Paste {_a(player)} song link, or type the title and '
+                            'artist.')
+                if is_link and len(query) > MAX_LINK_CHARS:
+                    return f'That link is too long to be {_a(player)} song link.'
+                if not is_link and len(query) > MAX_REQUEST_CHARS:
                     return (f'That request is too long. Use the song title and artist (up to {MAX_REQUEST_CHARS} '
-                            'characters) or paste an Apple Music song link.')
+                            f'characters) or paste {_a(player)} song link.')
                 if not is_broadcaster:
                     # Limits first: a request that would be refused costs no catalog search.
                     self.store.check_admission(
@@ -128,11 +157,13 @@ class CommandEngine:
                         return held
                 track = self._lookup(query, clean_requested, user_id, is_broadcaster)
                 # A direct link to a clean recording is an explicit choice too.
-                if clean_requested or track.explicitness == 'cleaned' and is_song_url(query):
+                if track.provider != self.session.name:
+                    return f'That song is not from {player}.'      # never sent across providers
+                if clean_requested or track.explicitness == 'cleaned' and is_link:
                     track = replace(track, clean_requested=True)
                 if track.duration_ms > self.settings.max_duration_minutes * 60_000 and track.duration_ms > 0:
                     return f'{track.title} is longer than the {self.settings.max_duration_minutes}-minute request limit.'
-                if (self.settings.effective_background_alpha
+                if (apple and self.settings.effective_background_alpha
                         and len(f'{track.title.strip()} {track.artist.strip()}') > MAX_QUERY_CHARS):
                     # Background delivery searches Apple Music for the title and artist,
                     # which it cannot do past this length; the request would never go in.
@@ -147,8 +178,11 @@ class CommandEngine:
                     self.on_request_accepted(request_id)
                     return (
                         f'♫ Request #{request_id} accepted: {track.title} — {track.artist}. '
-                        'Spindle will add it to Apple Music automatically.'
+                        f'Spindle will add it to {player} automatically.'
                     )
+                if not apple:
+                    return (f'♫ Request saved in Spindle: {track.title} — {track.artist}. Not yet sent to {player}. '
+                            'Automatic delivery is off.')
                 if self.settings.native_queue_enabled and self.native_queue is not None:
                     delivery = self.native_queue.enqueue(track, first_request=not bool(self.store.queued()))
                     if delivery.verified:
@@ -196,7 +230,7 @@ class CommandEngine:
                     return 'That request position does not exist.'
                 target = active[position - 1]
             if target.status != 'pending':
-                return (f'Request {position} ({target.title}) has already been sent to Apple Music, so it was '
+                return (f'Request {position} ({target.title}) has already been sent to {player}, so it was '
                         'not removed. The streamer can remove it in Spindle.')
             if not self.store.remove_pending(target.id):
                 return 'That request changed just now. Check !queue again.'
@@ -205,11 +239,19 @@ class CommandEngine:
 
         return None
 
+    def _is_own_link(self, query: str) -> bool:
+        if self.session.is_apple:
+            return is_song_url(query)
+        is_link = getattr(self.catalog, 'is_link', None)
+        return bool(is_link and is_link(query))
+
     def _search_hold(self, user_id: str) -> str | None:
         """A reason to refuse a viewer's search without calling the catalog, or None."""
         now = time.monotonic()
         with self._lock:
             if now < self._catalog_paused_until:
+                if not self.session.is_apple:
+                    return f'{self.session.profile.display_name} search is not responding right now. Try again in a moment.'
                 return "Apple's catalog is not responding right now. Try again in a moment."
             failed = self._failed_search.get(user_id)
             if failed is not None and now - failed < SEARCH_RETRY_SECONDS:

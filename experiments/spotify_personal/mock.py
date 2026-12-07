@@ -70,7 +70,8 @@ class MockSpotify:
     def fail_next(self, path: str, kind: str, method: str = '') -> None:
         """kind: 'timeout' (no answer, nothing done), 'timeout_after_write' (done, answer lost),
         'connect' (nothing sent), or an HTTP status such as '503', '429', '401', '403', '404',
-        'quota', 'no_device', 'premium', 'malformed'. ``method`` limits it to GET or POST."""
+        'quota', 'no_device', 'premium', 'malformed', 'restricted', '302', 'bad_queue', and for
+        /api/token also 'invalid_client' and 'unauthorized_client'. ``method`` limits it to GET or POST."""
         self.faults.append((path, kind, method.upper()))
 
     def _fault(self, path, method):
@@ -89,6 +90,12 @@ class MockSpotify:
         if fault == 'timeout':
             raise TransportError('Spotify did not answer in time.', sent=None)
         if path == '/api/token':
+            if fault == '429':
+                return _json(429, {'error': 'rate_limited'}, {'retry-after': '7'})
+            if fault in ('invalid_client', 'unauthorized_client'):
+                return _json(400, {'error': fault, 'error_description': 'Invalid client'})
+            if fault in ('503', '500', '502'):
+                return _json(int(fault), {'error': 'server_error'})
             return self._token(data or {})
         if not headers.get('Authorization', '').startswith('Bearer mock-access-'):
             return _json(401, {'error': {'status': 401, 'message': 'Invalid access token'}})
@@ -106,6 +113,15 @@ class MockSpotify:
                                          'reason': 'PREMIUM_REQUIRED'}})
         if fault == '403':
             return _json(403, {'error': {'status': 403, 'message': 'Forbidden'}})
+        if fault == '302':
+            if method == 'POST' and path == '/v1/me/player/queue':
+                self.adds += 1                          # a redirect gives no proof either way
+            return Response(302, {'location': 'https://example.invalid/elsewhere'}, b'')
+        if fault == 'restricted':
+            return _json(403, {'error': {'status': 403, 'message': 'Player command failed: Restricted device',
+                                         'reason': 'UNKNOWN'}})
+        if fault == 'bad_queue':
+            return _json(200, {'currently_playing': None, 'queue': 'not a list'})
         if fault == 'malformed':
             return Response(200, {'content-type': 'application/json'}, b'{"tracks": "nope"')
         no_device = fault == 'no_device' or not any(d['is_active'] for d in self.devices)

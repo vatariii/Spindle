@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Optional, Protocol
 
 KEYRING_SERVICE = 'Spindle Spotify harness (experimental)'
@@ -49,12 +50,22 @@ class Tokens:
         return cls(access, refresh, now + lifetime, scope)
 
 
+class Cleared(Enum):
+    DELETED = 'deleted'         # it was there and is now gone (checked by reading it back)
+    ABSENT = 'absent'           # nothing was stored
+    FAILED = 'failed'           # it could not be removed, or is still there
+
+
+class StoreFailure(RuntimeError):
+    """The credential store refused a read or write. The message never contains a token."""
+
+
 class TokenStore(Protocol):
     persistent: bool
 
     def load_refresh(self) -> Optional[str]: ...
     def save_refresh(self, refresh_token: str) -> None: ...
-    def clear(self) -> None: ...
+    def clear(self) -> Cleared: ...
 
 
 class MemoryTokenStore:
@@ -70,7 +81,8 @@ class MemoryTokenStore:
         self._refresh = refresh_token
 
     def clear(self):
-        self._refresh = None
+        had, self._refresh = self._refresh is not None, None
+        return Cleared.DELETED if had else Cleared.ABSENT
 
 
 class StoreUnavailable(RuntimeError):
@@ -110,7 +122,10 @@ class KeyringTokenStore:
             raise StoreUnavailable('Windows Credential Manager did not keep a test value.')
 
     def load_refresh(self):
-        raw = self.backend.get_password(KEYRING_SERVICE, self.account)
+        try:
+            raw = self.backend.get_password(KEYRING_SERVICE, self.account)
+        except Exception:
+            raise StoreFailure('Windows Credential Manager could not be read.') from None
         if not raw:
             return None
         try:
@@ -120,13 +135,28 @@ class KeyringTokenStore:
         return value if isinstance(value, str) and value else None
 
     def save_refresh(self, refresh_token):
-        self.backend.set_password(KEYRING_SERVICE, self.account, json.dumps({'refresh_token': refresh_token}))
+        try:
+            self.backend.set_password(KEYRING_SERVICE, self.account, json.dumps({'refresh_token': refresh_token}))
+        except Exception:
+            raise StoreFailure('Windows Credential Manager refused to save the sign-in.') from None
 
-    def clear(self):
+    def clear(self) -> Cleared:
+        """Delete the stored sign-in and read it back to be sure it is gone."""
+        try:
+            present = self.backend.get_password(KEYRING_SERVICE, self.account) is not None
+        except Exception:
+            present = None                      # unknown; try to delete anyway
         try:
             self.backend.delete_password(KEYRING_SERVICE, self.account)
         except Exception:
-            pass
+            pass                                # deleting nothing raises in keyring; checked below
+        try:
+            still = self.backend.get_password(KEYRING_SERVICE, self.account) is not None
+        except Exception:
+            return Cleared.FAILED
+        if still:
+            return Cleared.FAILED
+        return Cleared.ABSENT if present is False else Cleared.DELETED
 
 
 def open_store(account: str, backend=None) -> TokenStore:

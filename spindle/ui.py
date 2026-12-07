@@ -574,7 +574,7 @@ class SpindleWindow(QMainWindow):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         r = QRectF(0, 0, side, side)
-        image = self.thumbs.image(v.track_id)
+        image = self.thumbs.image(v.artwork_id)
         if image is not None:
             p.setClipPath(rounded(r, 6))
             p.drawImage(r, image)
@@ -680,7 +680,7 @@ class SpindleWindow(QMainWindow):
         if changed and track is not None and old_views:
             match = next((v for v in old_views if played_track_match(v.title, v.artist, track)), None)
             if match is not None:
-                image = self.thumbs.image(match.track_id)
+                image = self.thumbs.image(match.artwork_id)
                 if image is not None:
                     key = (track.title, track.artist, track.album)
                     self.session.set_track(track)
@@ -793,7 +793,7 @@ class SpindleWindow(QMainWindow):
             self.attribution_now = views.attribution(self.track, pending, self.history.recent(limit=20))
             self.now_page.hero.attribution.set(self.attribution_now.kind, self.attribution_now.who,
                                                self.attribution_now.detail)
-        self.thumbs.request([v.track_id for v in self._views[:30]] + [v.track_id for v in self._past[:5]])
+        self.thumbs.request([v.artwork_id for v in self._views[:30]] + [v.artwork_id for v in self._past[:5]])
         self._update_signals()
         self._update_numbers()
         self._refresh_compact()
