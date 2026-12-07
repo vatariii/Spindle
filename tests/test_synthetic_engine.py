@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -20,8 +21,9 @@ from spindle.providers.contracts import APPLE_MUSIC, ProviderId, Rating
 from spindle.providers.fake import ALL_CAPABILITIES, FakeProvider
 from spindle.providers.session import (APPLE_PROFILE, ProviderActivationRefused, ProviderCatalog, ProviderProfile,
                                        ProviderSession, ProviderSwitchBlocked, RATING_TO_EXPLICITNESS)
-from spindle.queue_store import QueueStore
+from spindle.queue_store import QueueStore, StoreMigrationError
 from spindle.settings import Settings
+DEV = frozenset({'apple_music', 'synthetic'})   # stores here may hold synthetic requests
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location('synthetic_provider_demo', ROOT / 'tools' / 'synthetic_provider_demo.py')
@@ -124,7 +126,7 @@ def test_links_from_another_service_are_refused_not_converted(env):
 
 
 def test_apple_mode_refuses_a_foreign_link_without_searching_for_it(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     searched = []
 
     class Catalog:
@@ -232,6 +234,11 @@ def test_retrying_an_uncertain_add_needs_acknowledgement_then_sends_once(env):
     env.step()
     with pytest.raises(Exception, match='explicit decision'):
         env.store.retry_uncertain(rid)
+    assert not env.store.retry_uncertain(rid, acknowledge_duplicate_risk=True)   # still being checked
+    for _ in range(4):
+        env.clock.advance(31)
+        env.step()
+    assert state(env, rid)['delivery_phase'] == 'quarantined'
     assert env.store.retry_uncertain(rid, acknowledge_duplicate_risk=True)
     env.worker.wake(rid)
     env.step()
@@ -252,9 +259,15 @@ def test_marking_it_resolved_sends_nothing_and_frees_the_line(env):
 
 def test_stopped_after_the_claim_goes_back_in_line_and_is_sent_once(env):
     rid = request(env, 'a', '!sr slow orbit')
-    assert env.store.claim(rid, 'synthetic')                 # the process stopped right here
+    assert env.store.claim(rid, 'synthetic', owner='old-run')  # the process stopped right here
     again = env.restart()
     try:
+        again.step(2)
+        # Another worker's fresh claim is left alone: it may still be about to send.
+        assert state(again, rid)['delivery_phase'] == 'claimed' and again.provider.submissions == 0
+        old = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        again.store.conn.execute('UPDATE song_requests SET updated_at=? WHERE id=?', (old, rid))
+        again.store.conn.commit()
         again.step(2)
         assert state(again, rid)['status'] == 'queued' and again.provider.submissions == 1
     finally:
@@ -323,11 +336,18 @@ def test_played_songs_are_noticed_and_playback_is_polled_sparingly(env):
     env.provider.advance()                                  # Slow Orbit starts
     env.clock.advance(16)
     env.step()
-    assert state(env, a)['status'] == 'played' and state(env, b)['status'] == 'queued'
+    # A matching song playing is evidence, not proof that this copy is the one playing.
+    assert state(env, a)['status'] == 'queued'
+    assert state(env, a)['observation']['observation'] == 'matching_track_playing'
+    env.provider.advance()                                  # playback moves on to Glass Harbour
+    env.clock.advance(16)
+    env.step()
+    assert (state(env, a)['status'], state(env, a)['delivery_phase']) == ('played', 'observed_retired')
+    assert state(env, b)['status'] == 'queued'
 
 
 def test_apple_mode_never_delivers_another_providers_request(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     store.add(Track('Slow Orbit', 'Juniper & Ash', track_id='syn0004', provider='synthetic'), 'v', 'n',
               cooldown_seconds=0)
 
@@ -383,12 +403,14 @@ def _synthetic(provider):
 
 
 def test_apple_music_is_the_default_everywhere(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     assert CommandEngine(store, object(), Settings()).session.profile is APPLE_PROFILE
     assert AutoQueueService(store, None, lambda: True).session is None
     store.close()
     ui = (ROOT / 'spindle' / 'ui.py').read_text(encoding='utf-8')
-    assert 'provider_session' not in ui and 'fake' not in ui.lower()
+    # The window builds an Apple Music session and nothing else; it never names another provider.
+    assert 'ProviderSession.apple(' in ui and 'ProviderSession.synthetic' not in ui
+    assert 'fake' not in ui.lower() and 'synthetic' not in ui.lower()
 
 
 def test_a_synthetic_session_needs_an_explicit_request():
@@ -401,10 +423,12 @@ def test_a_synthetic_session_needs_an_explicit_request():
 def test_a_packaged_build_refuses_the_synthetic_provider(monkeypatch, tmp_path):
     p = FakeProvider()
     session = ProviderSession.synthetic(*_synthetic(p), allow_synthetic=True)
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
     with pytest.raises(ProviderActivationRefused):
         ProviderSession.synthetic(*_synthetic(p), allow_synthetic=True)
-    store = QueueStore(tmp_path / 'requests.db')
+    with pytest.raises(StoreMigrationError):        # nor can it keep synthetic requests
+        QueueStore(tmp_path / 'other.db', providers=DEV)
     with pytest.raises(ProviderActivationRefused):
         CommandEngine(store, None, Settings(), provider_session=session)
     with pytest.raises(ProviderActivationRefused):
@@ -414,7 +438,7 @@ def test_a_packaged_build_refuses_the_synthetic_provider(monkeypatch, tmp_path):
 
 def test_a_hand_made_session_or_another_provider_is_refused(tmp_path):
     p = FakeProvider()
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     hand_made = ProviderSession(demo.synthetic_profile(), ProviderCatalog(p, 'Synthetic'), p)
     with pytest.raises(ProviderActivationRefused):
         CommandEngine(store, None, Settings(), provider_session=hand_made)

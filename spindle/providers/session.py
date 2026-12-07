@@ -11,8 +11,8 @@ A provider session bundles what the request engine needs from a provider:
 * ``catalog``  turns a viewer's text or link into a :class:`spindle.models.Track`
 * ``provider`` for append-only providers, the :class:`MusicProvider` that takes submissions
 
-Apple Music keeps its existing catalog and native queue bridge exactly as they are; its
-session just names them.
+Apple Music keeps its existing catalog and native queue bridge; its session owns them through
+:class:`spindle.providers.apple.AppleMusicProvider`.
 """
 from __future__ import annotations
 
@@ -97,8 +97,13 @@ class ProviderSession:
         return self.profile.name
 
     @classmethod
-    def apple(cls, catalog) -> 'ProviderSession':
-        return cls(APPLE_PROFILE, catalog)
+    def apple(cls, catalog, native_queue=None, now_playing=None, provider=None) -> 'ProviderSession':
+        """Apple Music: the catalog, the native queue bridge and the media session behind one
+        :class:`~spindle.providers.apple.AppleMusicProvider`."""
+        from .apple import AppleMusicProvider
+        if provider is None:
+            provider = AppleMusicProvider(catalog, native_queue, now_playing)
+        return cls(APPLE_PROFILE, provider.catalog if provider.catalog is not None else catalog, provider)
 
     @classmethod
     def synthetic(cls, profile: ProviderProfile, catalog, provider, *, allow_synthetic: bool = False

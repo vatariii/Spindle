@@ -24,6 +24,7 @@ from .auto_queue import AutoQueueService
 from .catalog import Catalog
 from .commands import CommandEngine
 from .native_queue import NativeQueueBridge, played_track_match
+from .providers.session import ProviderSession
 from .queue_store import QueueStore
 from .settings import Settings, data_dir
 from .twitch import TwitchClient
@@ -89,8 +90,11 @@ class SpindleWindow(QMainWindow):
         self.native_queue.background_alpha = self.settings.effective_background_alpha
         self.syncing_ids: set[int] = set()
         self.sync_lock = threading.Lock()
-        self.engine = CommandEngine(self.store, Catalog(), self.settings, self.bus.queue_changed.emit,
-                                    native_queue=self.native_queue, on_status=self.bus.status.emit)
+        # Apple Music: the catalog, the native bridge and the media session behind one provider adapter.
+        self.provider_session = ProviderSession.apple(Catalog(), self.native_queue)
+        self.engine = CommandEngine(self.store, self.provider_session.catalog, self.settings,
+                                    self.bus.queue_changed.emit, native_queue=self.native_queue,
+                                    on_status=self.bus.status.emit, provider_session=self.provider_session)
         # No per-request approval: Twitch commands enter the durable queue
         # immediately, and the background worker delivers in FIFO order.
         self.auto_queue = AutoQueueService(
@@ -101,7 +105,9 @@ class SpindleWindow(QMainWindow):
             alpha_enabled=lambda: self.settings.effective_background_alpha,
             on_interference=self.bus.background_paused.emit,
             now_playing=self.engine.get_current,
+            provider_session=self.provider_session,
         )
+        self.provider_session.provider.now_playing = self.engine.get_current
         self.engine.deferred_native_delivery = True
         self.engine.on_request_accepted = self.auto_queue.wake
         self.monitor = AppleMusicMonitor(self.on_media, self.bus.status.emit, on_details=self.bus.details.emit)

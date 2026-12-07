@@ -92,7 +92,7 @@ def build(folder: Path, *, provider=None, clock: FakeClock | None = None, queue_
     profile = synthetic_profile()
     session = ProviderSession.synthetic(profile, ProviderCatalog(provider, profile.display_name), provider,
                                         allow_synthetic=True)
-    store = QueueStore(Path(folder) / 'requests.db')
+    store = QueueStore(Path(folder) / 'requests.db', providers={'apple_music', 'synthetic'})
     settings = Settings(cooldown_seconds=0, max_per_viewer=5)
     statuses: list = []
     engine = CommandEngine(store, None, settings, provider_session=session, on_status=statuses.append)

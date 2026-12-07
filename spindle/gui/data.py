@@ -86,6 +86,9 @@ def _other_provider_label(r, name: str, active_name: str, held: bool):
     """Labels for a request of a provider other than Apple Music (developer tools only)."""
     if held:
         return 'held', f'Waiting: {name} is not the active provider ({active_name} is)', 'Held'
+    if r.status == 'queued' and 'matching_track_playing' in (getattr(r, 'observation', '') or ''):
+        return ('next', f'Matching track observed playing in {name}. That is not proof this copy is the one '
+                        'playing', 'Matching track seen')
     if r.status == 'queued':
         return ('next', f'Accepted by {name}. That is not proof it is in the queue or will play next',
                 'Accepted')

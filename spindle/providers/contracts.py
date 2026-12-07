@@ -37,6 +37,14 @@ class ProviderMismatch(ProviderError):
     """A track from one provider was offered to another."""
 
 
+class NotSubmitted(ProviderError):
+    """Raised by a provider's ``submit`` only when it is certain nothing reached the service
+    (for example it refused locally during a rate-limit pause, or could not open a connection).
+
+    This is the only exception the delivery worker reads as "nothing was added". Any other
+    exception from ``submit`` may have happened after the service acted, so it is uncertain."""
+
+
 @dataclass(frozen=True)
 class ProviderId:
     """A provider's stable machine name, such as ``apple_music``."""
@@ -136,6 +144,12 @@ class Capability(Enum):
     ADD_TO_QUEUE = 'add_to_queue'           # appended to the provider's own queue; position not guaranteed
     REMOVE_FROM_QUEUE = 'remove_from_queue'
     REORDER_QUEUE = 'reorder_queue'
+    # Apple Music on Windows: a read-only check that one particular song is in Playing Next. It is
+    # not a full queue read, so it never claims READ_QUEUE.
+    VERIFY_PLACEMENT = 'verify_placement'
+    # The provider calls a gate right before its one irreversible action, so the caller can commit
+    # "about to send" durably at the last safe moment (Apple Music's background delivery).
+    GATED_SUBMIT = 'gated_submit'
 
 
 @dataclass(frozen=True)
@@ -155,6 +169,11 @@ class PlaybackSnapshot:
     is_playing: bool = False
     progress_ms: Optional[int] = None
     device: Optional[Device] = None
+    # Providers that report playback by name only (Apple Music's media session has no catalog ID)
+    # fill these instead of ``item``.
+    title: str = ''
+    artist: str = ''
+    album: str = ''
 
     def age(self, now: float) -> float:
         return max(0.0, now - self.observed_at)
@@ -222,17 +241,27 @@ def require(provider: MusicProvider, capability: Capability) -> None:
         raise Unsupported(f'{provider.id} cannot {capability.value.replace("_", " ")}.')
 
 
-def submit(provider: MusicProvider, ref: TrackRef, capability: Capability) -> SubmitResult:
-    """Send one track to the provider it belongs to, with one placement it supports.
-
-    Refuses before anything is sent when the track belongs to a different provider or the
-    placement is not one the provider offers.
-    """
+def preflight(provider: MusicProvider, ref: TrackRef, capability: Capability) -> None:
+    """Everything that can refuse a submission before anything is sent: the track belongs to a
+    different provider, or the placement is not one the provider offers. Call it before the
+    write intent is saved; it never contacts the provider."""
+    if not isinstance(ref, TrackRef):
+        raise ValueError('A submission needs a track reference.')
     if ref.provider != provider.id:
         raise ProviderMismatch(f'{ref} cannot be sent to {provider.id}.')
     if capability not in (Capability.PLAY_NEXT, Capability.ADD_TO_QUEUE):
         raise ValueError(f'{capability.value} is not a way to submit a track.')
     require(provider, capability)
+
+
+def submit(provider: MusicProvider, ref: TrackRef, capability: Capability) -> SubmitResult:
+    """Send one track to the provider it belongs to, with one placement it supports.
+
+    Refuses before anything is sent when the track belongs to a different provider or the
+    placement is not one the provider offers. The delivery worker calls :func:`preflight` and
+    ``provider.submit`` separately, so a refusal is never confused with a failure after sending.
+    """
+    preflight(provider, ref, capability)
     return provider.submit(ref, capability)
 
 

@@ -7,7 +7,7 @@ and developer tools.
 import re
 import time
 from dataclasses import replace
-from threading import RLock
+from threading import Lock, RLock
 from .catalog import (Catalog, CatalogError, CatalogUnavailable, MAX_LINK_CHARS, MAX_REQUEST_CHARS, norm,
                       split_clean_request, is_song_url)
 from .models import Track
@@ -40,8 +40,12 @@ class CommandEngine:
                  provider_session: ProviderSession | None = None):
         self.store = store
         # Apple Music unless a caller (a test or developer tool) installs another session.
-        self.session = ensure_usable(provider_session) if provider_session else ProviderSession.apple(catalog)
+        self.session = (ensure_usable(provider_session) if provider_session
+                        else ProviderSession.apple(catalog, native_queue))
         self.catalog = self.session.catalog
+        # Held from the provider check to the saved request, and by a provider switch, so a
+        # request is always saved for the provider it was looked up in.
+        self.intake_lock = Lock()
         self.settings = settings
         self.on_change = on_change or (lambda: None)
         self._current: Track | None = None
@@ -68,19 +72,28 @@ class CommandEngine:
             self._current = current
             if key is not None:
                 self._previous_playing_key = key
-        if previous and key and previous != key:
+        if previous and key and previous != key and current.provider == 'apple_music':
             # A track can start playing before Windows exposes its queued
             # row. Count the playback transition as completion even when
             # Add to Queue previously had an uncertain verification outcome.
-            # Only requests of the provider that is playing can match it.
-            provider = current.provider
-            by_id = provider != 'apple_music' and bool(current.track_id)
-            for requested in self.store.queued(provider) + self.store.verifying(provider):
-                if (requested.track_id == current.track_id if by_id
-                        else played_track_match(requested.title, requested.artist, current)):
+            # Apple Music only: for an append-only provider a matching song playing is evidence,
+            # not proof, and the delivery worker records it as such (never as played here).
+            for requested in self.store.queued('apple_music') + self.store.verifying('apple_music'):
+                if played_track_match(requested.title, requested.artist, current):
                     if self.store.change(requested.id, 'played'):
                         self.on_change()
                     break
+
+    def use_session(self, session: ProviderSession) -> None:
+        """Take requests for another provider from now on. Call with ``intake_lock`` held (the
+        provider runtime does), so no request in progress is saved under the wrong provider."""
+        self.session = ensure_usable(session)
+        self.catalog = session.catalog
+        with self._lock:
+            self._current = None
+            self._previous_playing_key = None
+            self._catalog_paused_until = 0.0
+            self._listings.clear()
 
     def get_current(self) -> Track | None:
         with self._lock:
@@ -107,7 +120,7 @@ class CommandEngine:
             return f'♫ Now playing: {current.title} — {current.artist}'
 
         if command == '!queue':
-            active = self.store.active()
+            active = self.store.active(self.session.name)
             now = time.monotonic()
             with self._lock:
                 if len(self._listings) > 200:
@@ -124,6 +137,7 @@ class CommandEngine:
             return f'♫ Requests: {len(active)} total, {verified} {state}. {excerpt}' + (' | more in Spindle' if len(active) > 3 else '')
 
         if command in ('!sr', '!request'):
+            session = self.session
             if arg.casefold() in ('on', 'off') and is_moderator:
                 self.settings.requests_enabled = arg.casefold() == 'on'
                 self.settings.save()
@@ -151,13 +165,13 @@ class CommandEngine:
                     # Limits first: a request that would be refused costs no catalog search.
                     self.store.check_admission(
                         user_id, max_queue=self.settings.max_queue, max_per_viewer=self.settings.max_per_viewer,
-                        cooldown_seconds=self.settings.cooldown_seconds)
+                        cooldown_seconds=self.settings.cooldown_seconds, provider=self.session.name)
                     held = self._search_hold(user_id)
                     if held:
                         return held
                 track = self._lookup(query, clean_requested, user_id, is_broadcaster)
                 # A direct link to a clean recording is an explicit choice too.
-                if track.provider != self.session.name:
+                if track.provider != session.name:
                     return f'That song is not from {player}.'      # never sent across providers
                 if clean_requested or track.explicitness == 'cleaned' and is_link:
                     track = replace(track, clean_requested=True)
@@ -169,10 +183,13 @@ class CommandEngine:
                     # which it cannot do past this length; the request would never go in.
                     return (f'{track.title} — {track.artist} has a title and artist too long for Spindle to search '
                             'in Apple Music, so it cannot be requested while background delivery is on.')
-                request_id, position = self.store.add(track, user_id, user_name,
-                    max_queue=self.settings.max_queue, max_per_viewer=self.settings.max_per_viewer,
-                    cooldown_seconds=self.settings.cooldown_seconds,
-                    is_broadcaster=is_broadcaster)
+                with self.intake_lock:
+                    if self.session is not session:
+                        return 'Spindle just switched music service. Please send your request again.'
+                    request_id, position = self.store.add(track, user_id, user_name,
+                        max_queue=self.settings.max_queue, max_per_viewer=self.settings.max_per_viewer,
+                        cooldown_seconds=self.settings.cooldown_seconds,
+                        is_broadcaster=is_broadcaster)
                 self.on_change()
                 if self.settings.native_queue_enabled and self.deferred_native_delivery:
                     self.on_request_accepted(request_id)
@@ -211,7 +228,7 @@ class CommandEngine:
                 position = int(arg)
             except ValueError:
                 return 'Usage: !remove 2 (the number shown by !queue)'
-            active = self.store.active()          # the same list and numbers as !queue
+            active = self.store.active(self.session.name)   # the same list and numbers as !queue
             with self._lock:
                 listing = self._listings.get(user_id)
             if listing and time.monotonic() - listing[0] < LISTING_KEEP_SECONDS:

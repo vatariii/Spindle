@@ -45,3 +45,6 @@ class Request:
     provider: str = 'apple_music'
     delivery_outcome: str = ''
     observation: str = ''
+    checks: int = 0                     # automatic read-only checks of an uncertain add
+    updated_at: str = ''
+    attempts: int = 0

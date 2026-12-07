@@ -73,7 +73,17 @@ _V1_COLUMNS = (
     ('observation', "TEXT NOT NULL DEFAULT ''"),         # last read-only evidence, short JSON
     ('attempts', 'INTEGER NOT NULL DEFAULT 0'),          # writes actually sent for this request
     ('attempt_started_at', "TEXT NOT NULL DEFAULT ''"),
+    ('checks', 'INTEGER NOT NULL DEFAULT 0'),            # automatic read-only checks of an uncertain add
+    ('claim_owner', "TEXT NOT NULL DEFAULT ''"),         # the delivery worker that holds the claim
 )
+# A claim made by another delivery worker is left alone for this long: that worker may be about
+# to commit add_in_flight. Its token still guards the write if the lease runs out first.
+CLAIM_LEASE_SECONDS = 120.0
+# Requests of every provider share the viewer cooldown (switching provider never resets it), and
+# all live requests together are capped at this many times the per-provider queue limit, so held
+# requests of an inactive provider cannot grow without bound.
+RETAINED_ACTIVE_FACTOR = 3
+APPLE_ONLY = frozenset({'apple_music'})
 _CREATE_TABLE = '''CREATE TABLE IF NOT EXISTS song_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
@@ -118,11 +128,22 @@ def backup_path(db: Path, version: int, stamp: str) -> Path:
 
 
 class QueueStore:
-    def __init__(self, path: Path | str, *, disk_usage=shutil.disk_usage, timeout: float = 5.0):
+    def __init__(self, path: Path | str, *, disk_usage=shutil.disk_usage, timeout: float = 5.0,
+                 providers=APPLE_ONLY):
+        """``providers``: the providers whose requests this store may take. Apple Music only unless
+        a test or the developer preview (never a packaged build) asks for more, so a normal profile
+        can never hold another provider's requests (which Spindle 0.7.0 would misread)."""
         self.path = str(path)
         self.lock = RLock()
         self.backup: Path | None = None     # the copy made before an upgrade, if one was needed
         self._disk_usage = disk_usage
+        self._timeout = timeout
+        providers = frozenset(providers)
+        if providers != APPLE_ONLY:
+            import sys
+            if getattr(sys, 'frozen', False):
+                raise StoreMigrationError('This build only keeps Apple Music requests.')
+        self.providers = providers
         try:
             self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=timeout)
         except sqlite3.Error as exc:
@@ -130,12 +151,19 @@ class QueueStore:
         self.conn.row_factory = sqlite3.Row
         try:
             with self.lock:
+                # The version is read before anything is written, so a database from a newer
+                # Spindle is refused without even its journal mode being touched.
+                self._refuse_future()
+                self._migrate()
+                # Spindle 0.7.0 used the same two settings, so they change nothing for its databases.
                 self.conn.execute('PRAGMA journal_mode=WAL')
                 # FULL sync: the add_in_flight commit must survive a crash or
                 # power loss that happens during the Apple Music Add call.
                 self.conn.execute('PRAGMA synchronous=FULL')
-                self._migrate()
                 self._prune_metadata()
+        except sqlite3.OperationalError as exc:
+            self.conn.close()
+            raise self._locked_or_failed(exc) from None
         except BaseException:
             self.conn.close()
             raise
@@ -145,24 +173,46 @@ class QueueStore:
         with self.lock:
             return int(self.conn.execute('PRAGMA user_version').fetchone()[0])
 
+    def _refuse_future(self) -> None:
+        version = self.schema_version()
+        if version > SCHEMA_VERSION:
+            raise StoreMigrationError(
+                f'This request database was made by a newer Spindle (schema {version}). Use that version, or '
+                'restore the backup it made before upgrading. Nothing was changed.')
+
+    def _layout(self):
+        existing = {row[1] for row in self.conn.execute('PRAGMA table_info(song_requests)')}
+        wanted = {name for name, _ in _ADDED_COLUMNS + _V1_COLUMNS}
+        return existing, self.schema_version() == SCHEMA_VERSION and wanted <= existing
+
     def _migrate(self) -> None:
+        """Upgrade to the current schema, safely against other processes using the same file.
+
+        1. A quick look without any lock: most opens find the schema current and stop here.
+        2. ``BEGIN IMMEDIATE`` reserves the database for writing. Other writers (another Spindle,
+           a second migrator) now wait; readers still read the last committed data.
+        3. Under that reservation the version and layout are read again: another process may
+           have upgraded it meanwhile, or written more requests.
+        4. The backup is made through a *separate* read connection with SQLite's backup API. It
+           sees exactly the committed data the upgrade starts from, and because it never takes
+           part in this connection's write transaction it cannot deadlock against it.
+        5. The backup is verified, then every upgrade statement runs in the same transaction.
+           Any failure rolls all of it back; the database is never reset or replaced.
+        """
         try:
-            version = self.schema_version()
-            if version > SCHEMA_VERSION:
-                raise StoreMigrationError(
-                    f'This request database was made by a newer Spindle (schema {version}). Use that version, or '
-                    'restore the backup it made before upgrading. Nothing was changed.')
-            existing = {row[1] for row in self.conn.execute('PRAGMA table_info(song_requests)')}
-            wanted = {name for name, _ in _ADDED_COLUMNS + _V1_COLUMNS}
-            if version == SCHEMA_VERSION and wanted <= existing:
+            existing, current = self._layout()
+            if current:
                 return
-            rows = self.conn.execute('SELECT COUNT(*) FROM song_requests').fetchone()[0] if existing else 0
-            if rows:
-                self.backup = self._make_backup(version, rows)
             self.conn.execute('BEGIN IMMEDIATE')
             try:
-                for statement in _v1_statements(existing):
-                    self.conn.execute(statement)
+                self._refuse_future()
+                existing, current = self._layout()
+                if not current:
+                    rows = self.conn.execute('SELECT COUNT(*) FROM song_requests').fetchone()[0] if existing else 0
+                    if rows:
+                        self.backup = self._make_backup(self.schema_version(), rows)
+                    for statement in _v1_statements(existing):
+                        self.conn.execute(statement)
                 self.conn.commit()
             except BaseException:
                 self.conn.rollback()
@@ -170,13 +220,16 @@ class QueueStore:
         except StoreMigrationError:
             raise
         except sqlite3.OperationalError as exc:
-            if 'locked' in str(exc) or 'busy' in str(exc):
-                raise StoreMigrationError('Another program is using the request database, so Spindle could not '
-                                          'upgrade it. Close other copies of Spindle and try again. Nothing was '
-                                          'changed.') from None
-            raise self._failed(exc) from None
+            raise self._locked_or_failed(exc) from None
         except sqlite3.Error as exc:
             raise self._failed(exc) from None
+
+    def _locked_or_failed(self, exc) -> StoreMigrationError:
+        if 'locked' in str(exc) or 'busy' in str(exc):
+            return StoreMigrationError('Another program is using the request database, so Spindle could not open '
+                                       'or upgrade it. Close other copies of Spindle and try again. Nothing was '
+                                       'changed.')
+        return self._failed(exc)
 
     def _failed(self, exc) -> StoreMigrationError:
         where = f' A backup made before the upgrade is at {self.backup}.' if self.backup else ''
@@ -186,7 +239,7 @@ class QueueStore:
     def _make_backup(self, version: int, rows: int) -> Path:
         """A consistent copy of the live database, committed WAL content included, made with
         SQLite's backup API (never a file copy of a database that may have a WAL beside it)."""
-        db = Path(self.path)
+        db = Path(self.path).resolve()
         size = sum(f.stat().st_size for f in (db, db.with_name(db.name + '-wal')) if f.exists())
         free = self._disk_usage(db.parent).free
         if free < 2 * size + 10 * 1024 * 1024:
@@ -194,13 +247,20 @@ class QueueStore:
                                       'upgrading it. Free some space and start Spindle again. Nothing was changed.')
         target = backup_path(db, version, utcnow().strftime('%Y%m%dT%H%M%SZ'))
         try:
-            dest = sqlite3.connect(str(target))
+            # A separate, read-only connection: this one holds the write reservation, and a backup
+            # read through it would sit inside its transaction. The reader sees the last committed
+            # data, which nobody else can change while the reservation is held.
+            source = sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=self._timeout)
             try:
-                self.conn.backup(dest)
-                # The copy inherits WAL mode; make it one self-contained file.
-                dest.execute('PRAGMA journal_mode=DELETE')
+                dest = sqlite3.connect(str(target))
+                try:
+                    source.backup(dest)
+                    # The copy inherits WAL mode; make it one self-contained file.
+                    dest.execute('PRAGMA journal_mode=DELETE')
+                finally:
+                    dest.close()
             finally:
-                dest.close()
+                source.close()
             check = sqlite3.connect(target.as_uri() + '?mode=ro', uri=True)
             try:
                 ok = check.execute('PRAGMA integrity_check').fetchone()[0]
@@ -286,24 +346,45 @@ class QueueStore:
         """Persist the in-flight state BEFORE invoking an external queue action."""
         return self.claim(request_id, backend) is not None
 
-    def claim(self, request_id: int, backend: str = 'legacy') -> str | None:
+    def claim(self, request_id: int, backend: str = 'legacy', owner: str = '') -> str | None:
         """Claim a pending request for one delivery attempt.
 
         Returns a fresh attempt token, or None if the request was not pending.
         The token ties a later add_in_flight commit to this exact attempt, so a
         timed-out attempt that is still running cannot commit after the request
-        has been released and claimed again.
+        has been released and claimed again. ``owner`` names the worker, so another
+        worker leaves a fresh claim alone (see :meth:`release_stale_claim`).
         """
         token = uuid.uuid4().hex
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET status='verifying', delivery_phase='claimed', "
-                "attempt_token=?, delivery_backend=?, before_snapshot='', updated_at=? "
+                "attempt_token=?, delivery_backend=?, before_snapshot='', updated_at=?, claim_owner=? "
                 "WHERE id=? AND status='pending' AND delivery_phase<>'set_aside'",
-                (token, backend, utcnow().isoformat(), request_id),
+                (token, backend, utcnow().isoformat(), owner, request_id),
             )
             self.conn.commit()
             return token if cur.rowcount > 0 else None
+
+    def release_stale_claim(self, request_id: int, owner: str, lease_seconds: float = CLAIM_LEASE_SECONDS,
+                            *, now=None) -> bool:
+        """Put back a claim that never reached add_in_flight, when it is safe to.
+
+        A claim of this worker (``owner``) that is not running any more is released at once. A
+        claim of another worker is released only after ``lease_seconds``: that worker may be
+        alive and about to commit add_in_flight. Even then its token no longer matches, so the
+        late commit is refused and it sends nothing."""
+        now = now or utcnow()
+        cutoff = (now - timedelta(seconds=lease_seconds)).isoformat()
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET status='pending', delivery_phase='', attempt_token='', claim_owner='', "
+                "updated_at=? WHERE id=? AND status='verifying' AND delivery_phase='claimed' "
+                "AND (claim_owner=? OR updated_at<?)",
+                (now.isoformat(), request_id, owner, cutoff),
+            )
+            self.conn.commit()
+            return cur.rowcount > 0
 
     def mark_add_in_flight(self, request_id: int, token: str, before_snapshot) -> bool:
         """Durably record that Add to Queue is about to be invoked.
@@ -371,6 +452,71 @@ class QueueStore:
             self.conn.commit()
             return cur.rowcount > 0
 
+    def record_check(self, request_id: int, observation: dict | None, *, automatic: bool = True) -> int | None:
+        """Store one read-only check of an uncertain add and return how many automatic checks it
+        has had, kept in the database so a restart never starts the count again. A check the
+        streamer asked for is stored but not counted. None if the request is not being checked."""
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET observation=?, checks=checks+?, updated_at=? "
+                "WHERE id=? AND status='verifying' AND delivery_phase IN ('add_in_flight','quarantined')",
+                (_observation(observation), 1 if automatic else 0, utcnow().isoformat(), request_id),
+            )
+            self.conn.commit()
+            if cur.rowcount == 0:
+                return None
+            return int(self.conn.execute('SELECT checks FROM song_requests WHERE id=?',
+                                         (request_id,)).fetchone()[0])
+
+    # The streamer's own decisions ------------------------------------------------------------
+    # Each one is a compare-and-set against the state the streamer saw. If the worker (or another
+    # window) changed the request in the meantime, nothing happens and the caller is told.
+    def _expect(self, expect) -> tuple[str, list]:
+        if not expect:
+            return '', []
+        status, phase = expect
+        return ' AND status=? AND delivery_phase=?', [status, phase]
+
+    def owner_mark_played(self, request_id: int, expect=None) -> bool:
+        """The streamer says the song played. Recorded as their decision, not as Spindle's proof."""
+        extra, params = self._expect(expect)
+        with self.lock:
+            cur = self.conn.execute(
+                f"UPDATE song_requests SET status='played', delivery_phase='owner_played', attempt_token='', "
+                f"last_reason='Marked played by the streamer.', updated_at=? "
+                f"WHERE id=? AND status IN {_ACTIVE} AND delivery_phase NOT IN ('claimed')" + extra,
+                [utcnow().isoformat(), request_id, *params])
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def owner_resolve(self, request_id: int, provider_name: str = 'the player', expect=None) -> bool:
+        """Stop tracking an uncertain request. This neither cancels nor confirms anything in the
+        player: a song that did go in stays there."""
+        extra, params = self._expect(expect)
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET status='removed', delivery_phase='owner_resolved', attempt_token='', "
+                "last_reason=?, updated_at=? "
+                "WHERE id=? AND status='verifying' AND delivery_phase IN ('add_in_flight','quarantined')" + extra,
+                [f'Marked resolved by the streamer. Spindle stopped tracking it; nothing was cancelled in '
+                 f'{provider_name}.'[:500], utcnow().isoformat(), request_id, *params])
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def retire_observed(self, request_id: int, reason: str, phase: str = 'observed_retired') -> bool:
+        """Take an accepted request of an append-only provider off the live list after Spindle saw
+        evidence (a matching song playing) or after it was kept long enough. The history keeps
+        why, so it never reads as proof that this copy played."""
+        if phase not in ('observed_retired', 'expired_unobserved'):
+            raise ValueError(phase)
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET status='played', delivery_phase=?, last_reason=?, updated_at=? "
+                "WHERE id=? AND status='queued' AND delivery_phase='accepted'",
+                (phase, str(reason)[:500], utcnow().isoformat(), request_id))
+            self.conn.commit()
+            return cur.rowcount > 0
+
     def mark_uncertain(self, request_id: int, token: str, reason: str) -> bool:
         """The add may have reached the provider. The row stays in add_in_flight: it is only
         ever observed, never sent again automatically."""
@@ -403,21 +549,23 @@ class QueueStore:
             self.conn.commit()
             return cur.rowcount > 0
 
-    def retry_uncertain(self, request_id: int, *, acknowledge_duplicate_risk: bool = False) -> bool:
+    def retry_uncertain(self, request_id: int, *, acknowledge_duplicate_risk: bool = False, expect=None) -> bool:
         """Put an unresolved uncertain request back in line, on the streamer's explicit decision.
 
         The earlier add may already be in the player's queue, so sending it again can play the
         song twice. Refused unless the caller passes ``acknowledge_duplicate_risk=True`` after
-        warning the streamer."""
+        warning the streamer, and only once Spindle has stopped checking it on its own
+        (quarantined): while an add is in flight or still being checked, nothing is retried."""
         if not acknowledge_duplicate_risk:
             raise QueueError('The earlier add may already be in the queue. Retrying can add the song twice, so it '
                              'needs an explicit decision.')
+        extra, params = self._expect(expect)
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET status='pending', delivery_phase='', delivery_outcome='', attempt_token='', "
-                "last_reason='Sent again by the streamer after an uncertain add.', updated_at=? "
-                "WHERE id=? AND status='verifying' AND delivery_phase IN ('add_in_flight','quarantined')",
-                (utcnow().isoformat(), request_id),
+                "checks=0, claim_owner='', last_reason='Sent again by the streamer after an uncertain add.', "
+                "updated_at=? WHERE id=? AND status='verifying' AND delivery_phase='quarantined'" + extra,
+                [utcnow().isoformat(), request_id, *params],
             )
             self.conn.commit()
             return cur.rowcount > 0
@@ -445,7 +593,8 @@ class QueueStore:
         with self.lock:
             row = self.conn.execute(
                 'SELECT status, delivery_phase, attempt_token, before_snapshot, '
-                'delivery_backend, last_reason, provider, delivery_outcome, observation, attempts '
+                'delivery_backend, last_reason, provider, delivery_outcome, observation, attempts, '
+                'checks, claim_owner, updated_at '
                 'FROM song_requests WHERE id=?',
                 (request_id,),
             ).fetchone()
@@ -480,11 +629,29 @@ class QueueStore:
             self.conn.commit()
             return cur.rowcount > 0
 
-    def _check_limits(self, pending, viewer_id, max_queue, max_per_viewer, cooldown_seconds):
-        """Numeric request limits for viewers and moderators (never the broadcaster)."""
-        if len(pending) >= max_queue:
+    def _admit(self, provider, viewer_id, max_queue, max_per_viewer, cooldown_seconds, is_broadcaster,
+               track_id=None):
+        """The one set of request limits, used by the check before a catalog search and again when
+        the request is saved, so both always agree. Returns this provider's live requests.
+
+        * Queue size, per-viewer limit and duplicates count only requests of ``provider``: requests
+          held for another provider never use up the active provider's room.
+        * The viewer cooldown counts every provider, so switching provider never resets it.
+        * All live requests together are capped (``RETAINED_ACTIVE_FACTOR`` x the queue limit).
+        * The broadcaster is exempt from the numeric limits, never from the duplicate check.
+        """
+        live = self.active()
+        mine = [r for r in live if r.provider == provider]
+        if track_id is not None and any(r.track_id == track_id for r in mine):
+            # IDs are compared only within one provider, never across providers.
+            raise QueueError('That song is already in the request queue.')
+        if is_broadcaster:
+            return mine
+        if len(mine) >= max_queue:
             raise QueueError('The request queue is full right now.')
-        if sum(p.viewer_id == viewer_id for p in pending) >= max_per_viewer:
+        if len(live) >= max_queue * RETAINED_ACTIVE_FACTOR:
+            raise QueueError('Spindle is holding too many requests right now. Try again later.')
+        if sum(r.viewer_id == viewer_id for r in mine) >= max_per_viewer:
             raise QueueError(f'You already have {max_per_viewer} pending requests.')
         if cooldown_seconds:
             last = self.conn.execute(
@@ -495,14 +662,23 @@ class QueueStore:
                 elapsed = (utcnow() - datetime.fromisoformat(last['created_at'])).total_seconds()
                 if elapsed < cooldown_seconds:
                     raise QueueError(f'Please wait {int(cooldown_seconds - elapsed) + 1}s before requesting again.')
+        return mine
 
     def check_admission(self, viewer_id: str, max_queue=30, max_per_viewer=2, cooldown_seconds=90,
-                        *, is_broadcaster: bool = False) -> None:
+                        *, is_broadcaster: bool = False, provider: str = 'apple_music') -> None:
         """The limits add() would apply, checked before a catalog search. add() checks them again."""
         if is_broadcaster:
             return
         with self.lock:
-            self._check_limits(self.active(), viewer_id, max_queue, max_per_viewer, cooldown_seconds)
+            self._admit(provider, viewer_id, max_queue, max_per_viewer, cooldown_seconds, False)
+
+    def held_counts(self, active_provider: str) -> dict:
+        """Live requests per provider other than ``active_provider`` (they wait, never move)."""
+        with self.lock:
+            rows = self.conn.execute(
+                f'SELECT provider, COUNT(*) FROM song_requests WHERE status IN {_ACTIVE} AND provider<>? '
+                'GROUP BY provider', (active_provider,)).fetchall()
+        return {row[0]: int(row[1]) for row in rows}
 
     def add(self, track: Track, viewer_id: str, viewer_name: str,
             max_queue=30, max_per_viewer=2, cooldown_seconds=90,
@@ -511,22 +687,14 @@ class QueueStore:
             provider = ProviderId(track.provider).name
         except (ValueError, TypeError):
             raise QueueError('That song does not say which music service it belongs to.') from None
+        if provider not in self.providers:
+            raise QueueError('Spindle only takes Apple Music requests.')
         if not track.track_id or not track.title or not track.artist:
             raise QueueError('Song metadata is incomplete. Please try an Apple Music song link.'
                              if provider == 'apple_music' else 'Song metadata is incomplete.')
         with self.lock:
-            pending = self.active()
-            # Stream owners are exempt from all *numeric* request limits.
-            # Regular viewers and moderators retain the configured safeguards.
-            # Keep duplicate-track protection so uncertain retries never
-            # accidentally queue the same track twice. A track is the same only
-            # within one provider: IDs from different providers are never compared.
-            if not is_broadcaster and len(pending) >= max_queue:
-                raise QueueError('The request queue is full right now.')
-            if any(p.provider == provider and p.track_id == track.track_id for p in pending):
-                raise QueueError('That song is already in the request queue.')
-            if not is_broadcaster:
-                self._check_limits(pending, viewer_id, max_queue, max_per_viewer, cooldown_seconds)
+            mine = self._admit(provider, viewer_id, max_queue, max_per_viewer, cooldown_seconds, is_broadcaster,
+                               track_id=track.track_id)
             cursor = self.conn.execute('''INSERT INTO song_requests
                 (title,artist,album,duration_ms,track_id,url,viewer_id,viewer_name,status,created_at,
                  explicitness,clean_requested,provider)
@@ -535,7 +703,7 @@ class QueueStore:
                  viewer_id,viewer_name,'pending',utcnow().isoformat(),
                  track.explicitness, int(bool(track.clean_requested)), provider))
             self.conn.commit()
-            return int(cursor.lastrowid), len(pending) + 1
+            return int(cursor.lastrowid), len(mine) + 1
 
     def change(self, request_id: int, status: str) -> bool:
         if status not in ('played', 'removed'):

@@ -16,6 +16,7 @@ from legacy_v070.queue_store import QueueStore as OldStore
 from spindle import queue_store as qs
 from spindle.models import Track
 from spindle.queue_store import QueueError, QueueStore, SCHEMA_VERSION, StoreMigrationError
+DEV = frozenset({'apple_music', 'synthetic'})   # stores here may hold synthetic requests
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_COLUMNS = ('id', 'title', 'artist', 'album', 'duration_ms', 'track_id', 'url', 'viewer_id', 'viewer_name',
@@ -72,7 +73,7 @@ def test_a_070_database_upgrades_with_every_field_kept_and_apple_named(tmp_path)
     legacy_db(db)
     before = rows(db)
     assert version(db) == 0 and 'provider' not in before[0]
-    store = QueueStore(db)
+    store = QueueStore(db, providers=DEV)
     store.close()
     after = rows(db)
     assert version(db) == SCHEMA_VERSION == 1
@@ -86,7 +87,7 @@ def test_the_backup_is_a_consistent_copy_including_uncheckpointed_wal(tmp_path):
     old = legacy_db(db, keep_open=True)              # 0.7.0 still has it open: data sits in the WAL
     assert (tmp_path / 'requests.db-wal').exists() and (tmp_path / 'requests.db-wal').stat().st_size > 0
     expected = rows(db)
-    store = QueueStore(db)
+    store = QueueStore(db, providers=DEV)
     assert store.backup is not None and store.backup in backups(tmp_path)
     assert store.backup.name.startswith('requests.db.pre-v0-') and store.backup.suffix == '.bak'
     copy = sqlite3.connect(store.backup)
@@ -105,16 +106,16 @@ def test_the_backup_is_a_consistent_copy_including_uncheckpointed_wal(tmp_path):
 def test_upgrading_again_changes_nothing_and_makes_no_second_backup(tmp_path):
     db = tmp_path / 'requests.db'
     legacy_db(db)
-    QueueStore(db).close()
+    QueueStore(db, providers=DEV).close()
     snapshot = rows(db)
-    store = QueueStore(db)
+    store = QueueStore(db, providers=DEV)
     assert store.backup is None
     store.close()
     assert rows(db) == snapshot and len(backups(tmp_path)) == 1
 
 
 def test_a_new_profile_needs_no_backup(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     assert store.backup is None and store.schema_version() == 1 and not backups(tmp_path)
     store.close()
 
@@ -126,24 +127,24 @@ def test_a_failed_upgrade_rolls_back_and_keeps_the_backup(tmp_path, monkeypatch)
     real = qs._v1_statements
     monkeypatch.setattr(qs, '_v1_statements', lambda existing: real(existing)[:-2] + ['NOT VALID SQL'])
     with pytest.raises(StoreMigrationError, match='rolled back') as info:
-        QueueStore(db)
+        QueueStore(db, providers=DEV)
     assert version(db) == 0 and rows(db) == before                 # not half-upgraded, not emptied
     assert len(backups(tmp_path)) == 1 and str(backups(tmp_path)[0]) in str(info.value)
     monkeypatch.undo()
-    QueueStore(db).close()                                          # and the next start upgrades it
+    QueueStore(db, providers=DEV).close()                                          # and the next start upgrades it
     assert version(db) == 1
 
 
 def test_a_database_from_a_newer_spindle_is_refused_untouched(tmp_path):
     db = tmp_path / 'requests.db'
-    QueueStore(db).close()
+    QueueStore(db, providers=DEV).close()
     conn = sqlite3.connect(db)
     conn.execute('PRAGMA user_version=7')
     conn.commit()
     conn.close()
     before = db.read_bytes()
     with pytest.raises(StoreMigrationError, match='newer Spindle'):
-        QueueStore(db)
+        QueueStore(db, providers=DEV)
     assert db.read_bytes() == before
 
 
@@ -154,7 +155,7 @@ def test_a_locked_database_is_reported_not_reset(tmp_path):
     holder.execute('BEGIN IMMEDIATE')                # another process is writing
     try:
         with pytest.raises(StoreMigrationError, match='Another program'):
-            QueueStore(db, timeout=0.2)
+            QueueStore(db, timeout=0.2, providers=DEV)
     finally:
         holder.rollback()
         holder.close()
@@ -193,7 +194,7 @@ def test_a_backup_that_does_not_verify_is_deleted_and_nothing_changes(tmp_path, 
         return Truncating(conn) if str(target).endswith('.bak?mode=ro') else conn
     monkeypatch.setattr(qs.sqlite3, 'connect', connect)
     with pytest.raises(StoreMigrationError, match='did not verify'):
-        QueueStore(db)
+        QueueStore(db, providers=DEV)
     assert version(db) == 0 and not backups(tmp_path)
 
 
@@ -201,7 +202,7 @@ def test_restoring_the_backup_brings_back_the_070_database(tmp_path):
     db = tmp_path / 'requests.db'
     legacy_db(db)
     original = rows(db)
-    store = QueueStore(db)
+    store = QueueStore(db, providers=DEV)
     backup = store.backup
     store.close()
     for f in (db, tmp_path / 'requests.db-wal', tmp_path / 'requests.db-shm'):
@@ -217,20 +218,20 @@ def test_restoring_the_backup_brings_back_the_070_database(tmp_path):
 def test_spindle_070_can_still_open_an_upgraded_database(tmp_path):
     db = tmp_path / 'requests.db'
     legacy_db(db)
-    QueueStore(db).close()
+    QueueStore(db, providers=DEV).close()
     old = OldStore(db)                               # going back to 0.7.0 after trying 0.8 development
     titles = [r.title for r in old.active()]
     rid, _ = old.add(OldTrack('Back Again', 'Old Build', track_id='4242'), 'v9', 'nine', cooldown_seconds=0)
     old.close()
     assert len(titles) == 4
-    new = QueueStore(db)
+    new = QueueStore(db, providers=DEV)
     assert new.backup is None and [r for r in new.active() if r.id == rid][0].provider == 'apple_music'
     new.close()
 
 
 def test_finished_requests_lose_their_delivery_evidence_after_thirty_days(tmp_path):
     db = tmp_path / 'requests.db'
-    store = QueueStore(db)
+    store = QueueStore(db, providers=DEV)
     old_id, _ = store.add(Track('Old', 'A', track_id='1'), 'v1', 'one', cooldown_seconds=0)
     new_id, _ = store.add(Track('New', 'B', track_id='2'), 'v2', 'two', cooldown_seconds=0)
     live_id, _ = store.add(Track('Live', 'C', track_id='3'), 'v3', 'three', cooldown_seconds=0)
@@ -243,7 +244,7 @@ def test_finished_requests_lose_their_delivery_evidence_after_thirty_days(tmp_pa
     store.conn.execute('UPDATE song_requests SET updated_at=? WHERE id=?', (stale, old_id))
     store.conn.commit()
     store.close()
-    store = QueueStore(db)
+    store = QueueStore(db, providers=DEV)
     assert store.delivery_state(old_id)['before_snapshot'] is None
     assert store.delivery_state(new_id)['before_snapshot'] == {'queue': ['someone else’s song']}
     assert store.delivery_state(live_id)['before_snapshot'] is not None       # live requests keep it
@@ -251,7 +252,7 @@ def test_finished_requests_lose_their_delivery_evidence_after_thirty_days(tmp_pa
 
 
 def test_the_cooldown_and_active_queries_use_the_new_indexes(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     plan = lambda sql, *a: ' '.join(r[-1] for r in store.conn.execute('EXPLAIN QUERY PLAN ' + sql, a))  # noqa
     assert 'song_requests_viewer' in plan(
         'SELECT created_at FROM song_requests WHERE viewer_id=? ORDER BY id DESC LIMIT 1', 'v')
@@ -268,7 +269,7 @@ def test_backups_are_ignored_by_git(tmp_path):
 # Provider identity ----------------------------------------------------------------------------
 
 def test_the_same_id_in_two_providers_is_two_different_songs(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     a, _ = store.add(Track('Song', 'Artist', track_id='12345'), 'v1', 'one', cooldown_seconds=0)
     b, _ = store.add(Track('Song', 'Artist', track_id='12345', provider='synthetic'), 'v2', 'two',
                      cooldown_seconds=0)
@@ -283,7 +284,7 @@ def test_the_same_id_in_two_providers_is_two_different_songs(tmp_path):
 
 
 def test_a_request_must_name_a_valid_provider(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     for bad in ('', 'Apple Music', 'x', None):
         with pytest.raises(QueueError):
             store.add(Track('Song', 'Artist', track_id='1', provider=bad), 'v', 'n', cooldown_seconds=0)
@@ -293,7 +294,7 @@ def test_a_request_must_name_a_valid_provider(tmp_path):
 # Delivery outcomes ----------------------------------------------------------------------------
 
 def test_outcome_transitions_are_guarded_by_the_attempt_token(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     rid, _ = store.add(Track('Song', 'Artist', track_id='syn1', provider='synthetic'), 'v', 'n', cooldown_seconds=0)
     token = store.claim(rid, 'synthetic')
     assert store.mark_add_in_flight(rid, token, None)
@@ -309,7 +310,7 @@ def test_outcome_transitions_are_guarded_by_the_attempt_token(tmp_path):
 
 
 def test_an_uncertain_write_is_never_released_and_retry_needs_a_decision(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     rid, _ = store.add(Track('Song', 'Artist', track_id='syn1', provider='synthetic'), 'v', 'n', cooldown_seconds=0)
     token = store.claim(rid, 'synthetic')
     store.mark_add_in_flight(rid, token, None)
@@ -320,6 +321,10 @@ def test_an_uncertain_write_is_never_released_and_retry_needs_a_decision(tmp_pat
     with pytest.raises(QueueError, match='explicit decision'):
         store.retry_uncertain(rid)
     assert store.delivery_state(rid)['status'] == 'verifying'
+    # While Spindle is still checking it, even an acknowledged retry is refused.
+    assert not store.retry_uncertain(rid, acknowledge_duplicate_risk=True)
+    assert store.quarantine(rid, 'checks used up')
+    assert not store.retry_uncertain(rid, acknowledge_duplicate_risk=True, expect=('verifying', 'add_in_flight'))
     assert store.retry_uncertain(rid, acknowledge_duplicate_risk=True)
     state = store.delivery_state(rid)
     assert state['status'] == 'pending' and state['delivery_outcome'] == '' and 'Sent again' in state['last_reason']
@@ -327,7 +332,7 @@ def test_an_uncertain_write_is_never_released_and_retry_needs_a_decision(tmp_pat
 
 
 def test_a_proven_refusal_returns_the_request_to_its_place(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     rid, _ = store.add(Track('Song', 'Artist', track_id='syn1', provider='synthetic'), 'v', 'n', cooldown_seconds=0)
     token = store.claim(rid, 'synthetic')
     store.mark_add_in_flight(rid, token, None)
@@ -342,7 +347,7 @@ def test_a_proven_refusal_returns_the_request_to_its_place(tmp_path):
 
 
 def test_observations_are_capped(tmp_path):
-    store = QueueStore(tmp_path / 'requests.db')
+    store = QueueStore(tmp_path / 'requests.db', providers=DEV)
     rid, _ = store.add(Track('Song', 'Artist', track_id='1'), 'v', 'n', cooldown_seconds=0)
     store.record_observation(rid, {'blob': 'x' * 10_000})
     raw = store.conn.execute('SELECT observation FROM song_requests WHERE id=?', (rid,)).fetchone()[0]
