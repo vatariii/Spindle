@@ -1,0 +1,110 @@
+# Policy memo: Spotify and Spindle
+
+Prepared for the owner on 7 December 2026. This memo is not legal advice. It reads Spotify's
+public developer terms as published, and flags where a written answer from Spotify is needed.
+
+## Short answer
+
+- **Technical access is not permission.** The Web API can technically read a listener's queue
+  and add songs to it. Being able to do that says nothing about whether a product may do it.
+- **Personal listening harness: appears permitted.** The Stage 1 harness is one developer
+  controlling their own playback, in development mode, for personal and non-commercial use.
+  That matches how Spotify describes development mode.
+- **Spindle's Twitch song requests with Spotify: likely not permitted** without Spotify's written
+  authorization. Several Developer Policy terms point against it (below). Until Spotify answers
+  in writing, nothing from Spotify goes into Spindle's Twitch pipeline, not even behind a hidden setting.
+- **Music licensing is a separate question.** Even if Spotify allowed the integration, that
+  would not license Spotify music for broadcast on Twitch. Spindle must never suggest that it does.
+
+## What the terms say (paraphrased)
+
+From the Spotify Developer Policy and Developer Terms (version 10, dated 15 May 2025):
+
+| Section | Paraphrase | Bearing on Twitch song requests |
+| --- | --- | --- |
+| Policy III.4 | No broadcasting or webcasting of Spotify content | A stream carries the music being played |
+| Policy III.5 | Do not build a product integrated with streams or content from another service | Twitch chat and streams are another service's content, and requests come from them |
+| Policy III.6 | Do not synchronise Spotify content with visual media | A live video stream with music under it |
+| Policy III.10 and Terms IV.2 | Personal, non-commercial use only. No commercial use of the platform | Streams are often monetised. Spindle is distributed to other streamers |
+| Policy II.4 and IV.2.1 | Attribute Spotify, link back to it, and do not alter artwork | Display rules if any Spotify metadata were ever shown |
+| Policy IV.3 | Cache only what is needed, briefly | No long-term storage of Spotify metadata |
+| Policy (user data) | Delete personal data when it is no longer needed (within 5 days of a request) | Request history that holds Spotify IDs |
+
+**Development mode.** The app owner needs Premium. Up to five allow-listed users may sign in. The
+mode is framed for personal, non-commercial use. Quota is pooled across a developer account's
+Client IDs. Extended quota is open only to organisations that meet stated requirements. A
+streamer-facing feature distributed to the public would not fit development mode.
+
+**Endpoints.** The harness uses only documented endpoints: search, get track, playback state,
+available devices, get queue and add to queue. Add to Queue answers "command received". It does
+not promise a position, and the API cannot remove or reorder queue items.
+
+## What is unclear
+
+1. Whether III.5 covers a tool where the *streamer* chooses to queue a song, prompted by chat,
+   onto their *own* Spotify player. In that case the API is used for the account holder's own
+   playback, but the trigger comes from another service.
+2. Whether a streamer's personal, unmonetised use would count differently from monetised streams.
+3. Whether showing the current song as text on a stream overlay counts as webcasting Spotify content.
+4. Whether Spotify Soloist (announced in August 2026) has terms that differ for this case.
+
+These are questions for Spotify. Nothing in this branch depends on the answers.
+
+## Proposed question to Spotify (not sent)
+
+The owner would send this themselves, either through the Spotify for Developers community forum
+or to the legal contact address in section X.6 of the Developer Terms. Nothing has been sent.
+
+> **Subject: Does the Developer Policy allow a streamer to queue chat song requests on their own Spotify player?**
+>
+> Hello,
+>
+> I develop Spindle, a free Windows desktop app for Twitch streamers. Today it works only with the
+> Apple Music app. Viewers type a song request in Twitch chat. Spindle looks the song up, and the
+> streamer's own copy of Apple Music plays it from the streamer's own subscription.
+>
+> I would like to know whether a Spotify version would be allowed. In that version, a streamer
+> would sign in with their own Spotify Premium account. A viewer's chat request would add one
+> track to the *streamer's own* playback queue, through the Web API Add Item to Playback Queue
+> endpoint. The streamer's stream may carry the audio, as it does with Apple Music today. Spindle
+> would not host, record, cache or retransmit any audio. It would show the song title and artist as text.
+>
+> Having read the Developer Policy, especially sections III.4, III.5, III.6 and III.10, I believe
+> this is likely not permitted. I would rather ask than assume. Specifically:
+>
+> 1. Is this integration permitted under the Developer Policy and Terms, in any form or quota mode?
+> 2. If not, is there an approved route, for example a partnership, an agreement or Spotify Soloist?
+> 3. If the answer is no, may Spindle keep a private, personal-listening test harness that is never
+>    connected to Twitch, in development mode?
+>
+> I will not release or advertise Spotify support unless I have your written answer.
+>
+> Thank you.
+
+## What stays mocked
+
+- **Mocked only, with synthetic data:** anything that combines Spotify with Twitch, OBS, chat
+  bots, overlays, viewer events or the released app.
+- **Live harness:** only the owner's own listening, run by the owner, following the checklist
+  in [README.md](README.md). It is never used while streaming or recording.
+- **Nothing published:** no Spotify-enabled build is published or advertised, and nothing is
+  sent to Spotify automatically.
+
+## Sources
+
+All sources are official Spotify pages, as consulted in this work. Re-check them before relying on this memo.
+
+- Developer Policy: <https://developer.spotify.com/policy>
+- Developer Terms: <https://developer.spotify.com/terms>
+- Quota modes (development mode, Premium, allow-list): <https://developer.spotify.com/documentation/web-api/concepts/quota-modes>
+- Developer access update, Feb 2026: <https://developer.spotify.com/blog/2026-02-06-update-on-developer-access-and-platform-security>
+- Web API changes, Feb 2026 (search limit 10, batch lookups removed): <https://developer.spotify.com/documentation/web-api/references/changes/february-2026>
+- Quota updates, Jul 2026 (quota pooled per developer account): <https://developer.spotify.com/blog/2026-07-23-web-api-quota-updates>
+- Spotify Soloist, Aug 2026: <https://developer.spotify.com/blog/2026-08-13-introducing-spotify-soloist>
+- Authorization Code with PKCE: <https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow>
+- Redirect URIs (loopback IP, no `localhost`, exact match): <https://developer.spotify.com/documentation/web-api/concepts/redirect_uri>
+- Rate limits: <https://developer.spotify.com/documentation/web-api/concepts/rate-limits>
+- Add Item to Playback Queue: <https://developer.spotify.com/documentation/web-api/reference/add-to-queue>
+- Get the User's Queue: <https://developer.spotify.com/documentation/web-api/reference/get-queue>
+- Get Playback State: <https://developer.spotify.com/documentation/web-api/reference/get-information-about-the-users-current-playback>
+- Community forum: <https://community.spotify.com/t5/Spotify-for-Developers/bd-p/Spotify_Developer>
