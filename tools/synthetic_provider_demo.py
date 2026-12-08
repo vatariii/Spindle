@@ -180,7 +180,7 @@ def demo(folder: Path, opened: list) -> None:
         print(f'   refused: {exc}')
 
     print('\n-- The streamer looks in the player, sees Static Bloom there and marks it played')
-    env.store.change(stuck.id, 'played')
+    env.store.owner_mark_played(stuck.id, expect=(stuck.status, stuck.delivery_phase))
     _drain(env, steps=3)
     _show(env, 'The line moves again')
 
@@ -191,7 +191,7 @@ def demo(folder: Path, opened: list) -> None:
         env.clock.advance(20)
         env.step()
         print(f'   now playing: {env.provider.current.title if env.provider.current else "(nothing)"}')
-    _show(env, 'Requests leave the list when a matching song starts (by track, not by who queued it)')
+    _show(env, 'A matching track seen playing is noted as evidence, and the request leaves the list once playback moves on (matched by track, which does not prove this copy was the one played)')
 
 
 def main() -> int:

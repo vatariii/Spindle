@@ -842,12 +842,12 @@ class AutoQueueService:
         playing (the listener or another app may have queued the same song). So it is recorded
         as "matching track observed playing", never as played; the request leaves the live list
         once playback moves on from that song, and history says why."""
-        accepted = self.store.queued(session.name)
         provider = session.provider
-        if not accepted or Capability.PLAYBACK_SNAPSHOT not in provider.capabilities:
-            return
         now = self.clock()
-        if now < self._next_watch:
+        if now < self._next_watch or Capability.PLAYBACK_SNAPSHOT not in provider.capabilities:
+            return
+        accepted = self.store.queued(session.name)
+        if not accepted:
             return
         self._next_watch = now + PLAYBACK_WATCH_SECONDS
         generation = self._generation

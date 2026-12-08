@@ -632,26 +632,33 @@ class QueueStore:
     def _admit(self, provider, viewer_id, max_queue, max_per_viewer, cooldown_seconds, is_broadcaster,
                track_id=None):
         """The one set of request limits, used by the check before a catalog search and again when
-        the request is saved, so both always agree. Returns this provider's live requests.
+        the request is saved, so both always agree.
 
         * Queue size, per-viewer limit and duplicates count only requests of ``provider``: requests
           held for another provider never use up the active provider's room.
         * The viewer cooldown counts every provider, so switching provider never resets it.
         * All live requests together are capped (``RETAINED_ACTIVE_FACTOR`` x the queue limit).
         * The broadcaster is exempt from the numeric limits, never from the duplicate check.
+
+        Returns how many live requests ``provider`` has (before this one).
         """
-        live = self.active()
-        mine = [r for r in live if r.provider == provider]
-        if track_id is not None and any(r.track_id == track_id for r in mine):
+        # Counted in SQL on the status index: every chat request runs this, and the live list can
+        # be long (held requests of another provider), so rows are never loaded just to count them.
+        if track_id is not None and self.conn.execute(
+                f'SELECT 1 FROM song_requests WHERE status IN {_ACTIVE} AND provider=? AND track_id=? LIMIT 1',
+                (provider, track_id)).fetchone():
             # IDs are compared only within one provider, never across providers.
             raise QueueError('That song is already in the request queue.')
+        live, mine, viewer = self.conn.execute(
+            f'SELECT COUNT(*), COALESCE(SUM(provider=?), 0), COALESCE(SUM(provider=? AND viewer_id=?), 0) '
+            f'FROM song_requests WHERE status IN {_ACTIVE}', (provider, provider, viewer_id)).fetchone()
         if is_broadcaster:
             return mine
-        if len(mine) >= max_queue:
+        if mine >= max_queue:
             raise QueueError('The request queue is full right now.')
-        if len(live) >= max_queue * RETAINED_ACTIVE_FACTOR:
+        if live >= max_queue * RETAINED_ACTIVE_FACTOR:
             raise QueueError('Spindle is holding too many requests right now. Try again later.')
-        if sum(r.viewer_id == viewer_id for r in mine) >= max_per_viewer:
+        if viewer >= max_per_viewer:
             raise QueueError(f'You already have {max_per_viewer} pending requests.')
         if cooldown_seconds:
             last = self.conn.execute(
@@ -703,7 +710,7 @@ class QueueStore:
                  viewer_id,viewer_name,'pending',utcnow().isoformat(),
                  track.explicitness, int(bool(track.clean_requested)), provider))
             self.conn.commit()
-            return int(cursor.lastrowid), len(mine) + 1
+            return int(cursor.lastrowid), mine + 1
 
     def change(self, request_id: int, status: str) -> bool:
         if status not in ('played', 'removed'):
