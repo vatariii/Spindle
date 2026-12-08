@@ -8,13 +8,13 @@ from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
 
-from . import fonts, icons
+from . import data as requests_data, fonts, icons
 from .atmosphere import qcolor
 from .covers import CoverView, placeholder, rounded
 from .data import action_text, duration_text, player_of
 from .theme import TEXT
 from .thread import ACTION_LABELS, STATUS_TONE, VIEW_ROLE, RequestModel, request_menu, spoken
-from .widgets import Panel, Progress, SignalLine, button, hbox, rule, text, tone_color, vbox
+from .widgets import Panel, Progress, Segmented, SignalLine, button, hbox, rule, text, tone_color, vbox
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
@@ -545,6 +545,18 @@ class Inspector(Panel):
         self.thumb.setPixmap(pm)
 
 
+# What an empty history tab says under each filter: where such requests are, and never that
+# "seen" or "expired" means played.
+HISTORY_EMPTY = {
+    'confirmed': {'played': 'No played requests are confirmed or marked by you yet.',
+                  'removed': 'Requests you marked resolved appear here.'},
+    'seen': {'played': 'No request was retired after a matching track was seen playing. Seen is not proof it played.',
+             'removed': 'Requests seen but not attributed are listed under Played, as seen (not proof).'},
+    'expired': {'played': 'Expired requests were never confirmed playing, so they are listed under Removed.',
+                'removed': 'No accepted request expired unobserved.'},
+}
+
+
 class StudioPage(QWidget):
     TABS = (('next', 'Up next'), ('look', 'Needs a look'), ('held', 'Held'), ('played', 'Played'), ('removed', 'Removed'),
             ('chat', 'Chat'))
@@ -602,6 +614,20 @@ class StudioPage(QWidget):
         self.search.addAction(icons.icon('search', qcolor(TEXT, 0.55), 16), QLineEdit.ActionPosition.LeadingPosition)
         tabs.addWidget(self.search)
         left.addLayout(tabs)
+        # History filter (Played and Removed): narrows the rows already loaded; nothing is re-read.
+        self.history_row = QWidget()
+        hrow = hbox(self.history_row, spacing=10)
+        # '&&' shows a literal '&' on a button (a single one would be read as a shortcut mark).
+        choices = [(key, label.replace('&', '&&')) for key, label, _tip in requests_data.HISTORY_FILTERS]
+        self.history_filter = Segmented(choices, 'all', 'Show history')
+        for key, label, tip in requests_data.HISTORY_FILTERS:
+            self.history_filter.buttons[key].setToolTip(tip)
+            self.history_filter.buttons[key].setAccessibleName(f'Show history: {label}')
+        self.history_filter.changed.connect(lambda _v: self.refresh())
+        hrow.addWidget(self.history_filter)
+        hrow.addStretch(1)
+        self.history_row.hide()
+        left.addWidget(self.history_row)
         self.stack = QStackedWidget()
         table_page = QWidget()
         tcol = vbox(table_page, spacing=0)
@@ -642,6 +668,8 @@ class StudioPage(QWidget):
         self.rules = vbox(spacing=3)
         delivery_col.addLayout(self.rules)
         delivery_col.addStretch(1)
+        self.provider_box = vbox(spacing=0)       # provider diagnostics (only while another provider is active)
+        delivery_col.addLayout(self.provider_box)
         diag = hbox(spacing=8)
         self.inspect_button = button('Inspect Apple Music', icon='inspect',
                                      tip='Save a read-only, privacy-redacted report of Apple Music controls. '
@@ -669,6 +697,22 @@ class StudioPage(QWidget):
         self.stack.setCurrentIndex(1 if key == 'chat' else 0)
         self.refresh()
 
+    def show_apple_diagnostics(self, shown: bool):
+        self.inspect_button.setVisible(shown)
+
+    def set_provider_panel(self, panel):
+        self.provider_box.addWidget(panel)
+
+    def select_request(self, request_id: int) -> bool:
+        """Select a request in the table (the inspector follows), if it is in the current tab."""
+        model = self.table.model_
+        for row, v in enumerate(model.views):
+            if v.id == request_id:
+                self.table.setCurrentIndex(model.index(row))
+                self.table.scrollTo(model.index(row))
+                return True
+        return False
+
     def show_tab(self, key):
         self.tab_buttons[key].setChecked(True)
 
@@ -680,7 +724,9 @@ class StudioPage(QWidget):
             return not query or query in v.title.lower() or query in v.artist.lower() or query in v.viewer.lower() \
                 or query in v.who.lower()
         active = ctx.request_views()
-        past = ctx.past_views()
+        group = self.history_filter.value() or 'all'
+        past = requests_data.filter_history(ctx.past_views(), group)
+        self.history_row.setVisible(self.current_tab in ('played', 'removed'))
         sets = {
             'next': [v for v in active if v.key not in ('look', 'held')],
             'look': [v for v in active if v.key == 'look'],
@@ -709,6 +755,8 @@ class StudioPage(QWidget):
                      'held': 'No requests are held for another provider.',
                      'played': 'Played requests appear here.',
                      'removed': 'Requests removed from Spindle appear here.'}[self.current_tab]
+            if group != 'all' and self.current_tab in ('played', 'removed') and not sets[self.current_tab]:
+                empty = HISTORY_EMPTY[group][self.current_tab]
             self.empty.setText(('No requests match “%s”.' % self.search.text()) if query and sets[self.current_tab] else empty)
             self.empty.setVisible(not views)
             player = ctx.player_name() if hasattr(ctx, 'player_name') else 'Apple Music'

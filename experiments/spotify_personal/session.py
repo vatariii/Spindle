@@ -51,6 +51,7 @@ class Session:
     pending: Optional[Pending] = None
     clock: Callable[[], float] = time.monotonic
     note: UnresolvedNote = field(default_factory=UnresolvedNote)
+    outcomes: dict = field(default_factory=dict)    # add outcome -> count, for the sanitized report
 
     def __post_init__(self):
         saved = self.note.load()
@@ -142,6 +143,7 @@ class Session:
         except SpotifyError:
             before = None
         result = self.provider.submit(track.ref, Capability.ADD_TO_QUEUE)
+        self.outcomes[result.outcome.value] = self.outcomes.get(result.outcome.value, 0) + 1
         lines = [_outcome_line(result)]
         if result.outcome is Outcome.UNCERTAIN:
             # Remember it before anything else can fail, so a crash or exit cannot hide it.

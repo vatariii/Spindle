@@ -45,6 +45,7 @@ class RequestView:
 
 
 APPLE = 'apple_music'
+AMBIGUOUS = 'same_track_ambiguous'      # evidence: the same song seen again, a new play not told from a replay
 ACTION_ORDER = ('open', 'wake', 'check', 'played', 'retry', 'resolve', 'remove')
 _APPLE_URLS = ('https://music.apple.com/', 'https://itunes.apple.com/')
 
@@ -143,10 +144,53 @@ def _past_label(request) -> tuple[str, str]:
     if phase == 'observed_retired':
         return 'played', 'Matching track seen playing (not proof)'
     if phase == 'expired_unobserved':
+        if AMBIGUOUS in (getattr(request, 'observation', '') or ''):
+            return 'removed', 'No longer tracked (same song seen again, could not tell; not proof)'
         return 'removed', 'No longer tracked (never seen playing)'
     if request.status == 'played':
         return 'played', 'Played'
     return 'removed', 'Removed from Spindle'
+
+
+# History filters: how a request left the live list, told apart by what Spindle actually knows.
+# Only the first group is ever counted as played or confirmed; "seen" and "expired" are evidence
+# Spindle kept, never proof that a request played.
+HISTORY_FILTERS = (
+    ('all', 'All', 'Every request that left the live list.'),
+    ('confirmed', 'Confirmed & owner actions',
+     'Confirmed in Apple Music, played, or marked played or resolved by you.'),
+    ('seen', 'Seen, not attributed',
+     'A matching track was seen playing, but Spindle cannot tell it was this request. Not proof it played.'),
+    ('expired', 'Expired / unobserved',
+     'Accepted, then no longer tracked: never seen playing, or seen too ambiguously to tell. Not proof either way.'),
+)
+
+
+def history_group(v) -> str:
+    """'confirmed', 'seen', 'expired' or '' (only in All) for a history row, from its stored status
+    and phase only: the same rules the stats use, so nothing seen or expired counts as played."""
+    phase = getattr(v, 'phase', '') or ''
+    if phase == 'observed_retired':
+        return 'seen'
+    if phase == 'expired_unobserved':
+        return 'expired'
+    if phase in ('owner_played', 'owner_resolved'):
+        return 'confirmed'
+    if getattr(v, 'status', '') == 'played':
+        return 'confirmed'          # Apple Music verified, or played as Spindle saw it
+    return ''
+
+
+def filter_history(past, group: str) -> list:
+    """The history rows already loaded, narrowed to one group ('all' keeps them all)."""
+    if not group or group == 'all':
+        return list(past)
+    return [v for v in past if history_group(v) == group]
+
+
+# Live requests the owner may need to settle: sent (or possibly sent) and not yet known to be in the
+# player, or refused and set aside. Held requests wait for their own provider and are not included.
+UNRESOLVED_KEYS = ('look', 'checking')
 
 
 def past_view(request) -> RequestView:
@@ -189,6 +233,9 @@ def _other_provider_label(r, name: str, active_name: str, held: bool):
     """Labels for a request of a provider other than Apple Music (developer tools only)."""
     if held:
         return 'held', f'Waiting: {name} is not the active provider ({active_name} is)', 'Held'
+    if r.status == 'queued' and AMBIGUOUS in (getattr(r, 'observation', '') or ''):
+        return ('next', f'Accepted by {name}. The same song was seen playing again, but Spindle cannot tell a new '
+                        'play from a replay. That is not proof', 'Accepted')
     if r.status == 'queued' and 'matching_track_playing' in (getattr(r, 'observation', '') or ''):
         return ('next', f'Matching track observed playing in {name}. That is not proof this copy is the one '
                         'playing', 'Matching track seen')

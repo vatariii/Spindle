@@ -1,4 +1,4 @@
-"""Provider-aware schema (version 1): migration from a real Spindle 0.7.0 database, the backup made
+"""Provider-aware schema (version 1, now 2): migration from a real Spindle 0.7.0 database, the backup made
 before it, failure handling, downgrade, and provider-scoped identity. Disposable databases only."""
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def test_a_070_database_upgrades_with_every_field_kept_and_apple_named(tmp_path)
     store = QueueStore(db, providers=DEV)
     store.close()
     after = rows(db)
-    assert version(db) == SCHEMA_VERSION == 1
+    assert version(db) == SCHEMA_VERSION == 2
     assert [{k: r[k] for k in OLD_COLUMNS} for r in after] == before            # nothing else changed
     assert {r['provider'] for r in after} == {'apple_music'}
     assert all(r['delivery_outcome'] == '' and r['attempts'] == 0 for r in after)
@@ -116,7 +116,7 @@ def test_upgrading_again_changes_nothing_and_makes_no_second_backup(tmp_path):
 
 def test_a_new_profile_needs_no_backup(tmp_path):
     store = QueueStore(tmp_path / 'requests.db', providers=DEV)
-    assert store.backup is None and store.schema_version() == 1 and not backups(tmp_path)
+    assert store.backup is None and store.schema_version() == SCHEMA_VERSION and not backups(tmp_path)
     store.close()
 
 
@@ -124,15 +124,15 @@ def test_a_failed_upgrade_rolls_back_and_keeps_the_backup(tmp_path, monkeypatch)
     db = tmp_path / 'requests.db'
     legacy_db(db)
     before = rows(db)
-    real = qs._v1_statements
-    monkeypatch.setattr(qs, '_v1_statements', lambda existing: real(existing)[:-2] + ['NOT VALID SQL'])
+    real = qs._upgrade_statements
+    monkeypatch.setattr(qs, '_upgrade_statements', lambda existing: real(existing)[:-2] + ['NOT VALID SQL'])
     with pytest.raises(StoreMigrationError, match='rolled back') as info:
         QueueStore(db, providers=DEV)
     assert version(db) == 0 and rows(db) == before                 # not half-upgraded, not emptied
     assert len(backups(tmp_path)) == 1 and str(backups(tmp_path)[0]) in str(info.value)
     monkeypatch.undo()
     QueueStore(db, providers=DEV).close()                                          # and the next start upgrades it
-    assert version(db) == 1
+    assert version(db) == SCHEMA_VERSION
 
 
 def test_a_database_from_a_newer_spindle_is_refused_untouched(tmp_path):

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QLineEdit, QListWidge
                                QWidget)
 
 from spindle.gui import theme
+from spindle.gui.provider_health import CONNECTION_WORDS, describe
 from spindle.gui.system import dark_title_bar
 from spindle.gui.widgets import Panel, Segmented, button, clear_scroll, hbox, text, vbox
 from spindle.providers.fake import FAULTS
@@ -240,10 +241,13 @@ class SwitchDialog(QDialog):
         name = target.profile.display_name
         summary = world.runtime.summary(target)
         self.blocked = summary.blocked
-        self.setWindowTitle(f'Switch to {name}?')
+        self.reconnect = summary.reconnect
+        heading = ('Can’t switch yet' if self.blocked else f'Reconnect {name}?' if self.reconnect
+                   else f'Switch to {name}?')
+        self.setWindowTitle(heading)
         self.setFixedWidth(540)
         col = vbox(self, (28, 26, 28, 22), 12)
-        col.addWidget(text('Can’t switch yet' if self.blocked else f'Switch to {name}?', 'page', wrap=True))
+        col.addWidget(text(heading, 'page', wrap=True))
         self.sentence = text(summary.sentence(), 'body', None, wrap=True)
         col.addWidget(self.sentence)
         if not self.blocked:
@@ -260,7 +264,7 @@ class SwitchDialog(QDialog):
             actions.addWidget(self.look)
             actions.addWidget(self.close_button)
         else:
-            self.confirm_button = button('Switch')
+            self.confirm_button = button('Reconnect' if self.reconnect else 'Switch')
             self.close_button = button('Cancel', 'primary')
             self.confirm_button.setAutoDefault(False)
             self.close_button.setDefault(True)
@@ -337,25 +341,31 @@ class PreviewPanel(QWidget):
         self.reset.clicked.connect(lambda: self.apply(self.scenario.currentData()))
         col.addWidget(box)
 
-        # Provider ---------------------------------------------------------------------------
-        box, c = section('Provider')
+        # Provider and connection: choose, confirm, connect, then deliver ---------------------
+        box, c = section('Provider and connection',
+                         'Choosing the other provider shows what the switch does before anything changes.')
         self.provider_line = text('', 'body', None, wrap=True)
         c.addWidget(self.provider_line)
+        self.provider_choice = Segmented([('apple_music', 'Apple Music (simulated)'),
+                                          ('synthetic', world.synthetic_session.profile.display_name)],
+                                         'apple_music', 'Active provider')
+        self.provider_choice.changed.connect(self._choose_provider)
+        c.addWidget(self.provider_choice)
         row = hbox(spacing=8)
-        self.choose = button('Choose provider…', tip='Provider onboarding')
-        self.switch = button('Switch…')
+        self.choose = button('Run onboarding…', 'quiet', tip='The first-run provider choice, as a new user sees it')
         row.addWidget(self.choose)
-        row.addWidget(self.switch)
         row.addStretch(1)
         c.addLayout(row)
         self.choose.clicked.connect(self.onboarding)
-        self.switch.clicked.connect(self.switch_dialog)
-        col.addWidget(box)
-
-        # Connection (synthetic) -------------------------------------------------------------
-        box, c = section('Synthetic connection', 'Access and device as the simulated provider reports them.')
+        c.addWidget(text('Synthetic connection', 'small', 'muted'))
         self.access_line = text('', 'body', None, wrap=True)
+        self.access_line.setAccessibleName('Connection')
         c.addWidget(self.access_line)
+        self.deliver_line = text('', 'small', None, wrap=True)
+        self.deliver_line.setAccessibleName('Can deliver now')
+        c.addWidget(self.deliver_line)
+        self.recovery_line = text('', 'small', 'wait', wrap=True)
+        c.addWidget(self.recovery_line)
         row = hbox(spacing=8)
         self.connect_button = button('Connect…')
         self.disconnect_button = button('Disconnect')
@@ -374,9 +384,14 @@ class PreviewPanel(QWidget):
         self.device.changed.connect(self.set_device)
         c.addWidget(self.device)
         row = hbox(spacing=8)
-        self.quota = button('Ask Spindle to wait 30 s', tip='The provider answers "too many requests"')
+        self.quota = button('Wait 30 s on next add', tip='The provider answers the next add with "too many requests" '
+                                                         'and asks Spindle to wait 30 s')
         self.quota.clicked.connect(self.quota_wait)
+        self.quota_read = button('Wait 30 s on next read', tip='The next playback or queue read answers "too many '
+                                                               'requests"')
+        self.quota_read.clicked.connect(self.quota_read_wait)
         row.addWidget(self.quota)
+        row.addWidget(self.quota_read)
         row.addStretch(1)
         c.addLayout(row)
         self.wait_line = text('', 'small', 'wait', wrap=True)
@@ -389,6 +404,14 @@ class PreviewPanel(QWidget):
         r.addWidget(self.retry_note, 1)
         r.addWidget(self.retry)
         c.addWidget(self.retry_row)
+        self.refresh_row = QWidget()
+        r = hbox(self.refresh_row, spacing=8)
+        r.addWidget(text('Part of the window did not update after the last switch. The switch stands.', 'small',
+                         'muted', wrap=True), 1)
+        self.refresh_window = button('Refresh', tip='Tell the window the active provider again')
+        self.refresh_window.clicked.connect(lambda: (world.window.refresh_provider_view(), self.refresh()))
+        r.addWidget(self.refresh_window)
+        c.addWidget(self.refresh_row)
         col.addWidget(box)
 
         # Playback and time ------------------------------------------------------------------
@@ -470,6 +493,7 @@ class PreviewPanel(QWidget):
         dark_title_bar(self)
         world.window.atmosphere.settled.connect(lambda: styled(world.window, self))
         world.window.bus.queue_changed.connect(self._queue_changed)
+        world.window.bus.status.connect(self._queue_changed)     # waits and refusals arrive as status lines
         self._queue_timer = QTimer(self, singleShot=True, interval=0)
         self._queue_timer.timeout.connect(self.refresh)
         self._scenario_note()
@@ -480,10 +504,11 @@ class PreviewPanel(QWidget):
         self._tick.stop()
         self._song_end.stop()
         self._queue_timer.stop()
-        try:
-            self.world.window.bus.queue_changed.disconnect(self._queue_changed)
-        except (RuntimeError, TypeError):
-            pass
+        for signal in (self.world.window.bus.queue_changed, self.world.window.bus.status):
+            try:
+                signal.disconnect(self._queue_changed)
+            except (RuntimeError, TypeError):
+                pass
         self.close()
         self.deleteLater()
 
@@ -537,6 +562,13 @@ class PreviewPanel(QWidget):
         target = w.apple_session if self.synthetic_active else w.synthetic_session
         self._switch_to(target)
 
+    def _choose_provider(self, choice: str):
+        """The selector: the switch summary first; the selector goes back if it is cancelled or refused."""
+        active = 'synthetic' if self.synthetic_active else 'apple_music'
+        if choice != active:
+            self.use(choice)
+        self.refresh()
+
     def _switch_to(self, target) -> bool:
         dialog = SwitchDialog(self.world, target, self.world.window)
         if dialog.blocked:
@@ -545,7 +577,7 @@ class PreviewPanel(QWidget):
         if not self._ask(dialog):
             return False
         try:
-            self.world.runtime.switch(target)
+            self.world.window.switch_provider(target)
         except ProviderSwitchBlocked as exc:
             self.say(str(exc))
             return False
@@ -554,15 +586,24 @@ class PreviewPanel(QWidget):
 
     # ----------------------------------------------------------------------------- connection
     def connect_provider(self):
+        """Connect, approve or reconnect through the simulated consent. An approval is a new session
+        for the same provider: while it is active, that is a reconnect through the runtime, which
+        keeps every request where it is and any wait the provider asked for."""
         p = self.world.provider
         name = self.world.synthetic_session.profile.display_name
+        before = p.connection()
         p.set_access('connecting')
         self.refresh()
         approved = self._ask(ConsentDialog(name, self.world.window))
-        if approved:
-            self.set_access('connected', f'Connected to {name} (simulated).')
-        else:
+        if not approved:
             self.set_access('refused', f'Access to {name} was denied. Nothing was connected.')
+            return
+        if before in ('signed_out', 'expired', 'denied'):
+            try:
+                self.world.reconnect()          # a renewed sign-in: a new session for the same provider
+            except ProviderSwitchBlocked as exc:
+                self.say(str(exc))
+        self.set_access('connected', f'Connected to {name} (simulated).')
 
     def set_access(self, state: str, message: str):
         self.world.provider.set_access(state)
@@ -585,10 +626,28 @@ class PreviewPanel(QWidget):
         self.world.worker.wake()
         QTimer.singleShot(400, self.refresh)
 
+    def quota_read_wait(self):
+        self.world.provider.fail_next('read_rate_limited')
+        self.say('The provider will answer the next read with "too many requests" (wait 30 s).')
+        self.world.worker.wake()
+        QTimer.singleShot(400, self.refresh)
+
+    def deliver_state(self):
+        """Connected is not the same as able to deliver: the simulated truth, in the window's words."""
+        w = self.world
+        p = w.provider
+        health = dict(w.worker.health()) if self.synthetic_active else {}
+        health['device'] = p.device_state()
+        health['paused_for'] = w.synthetic_session.paused_for(w.clock)
+        health['pause_reason'] = w.synthetic_session.pause_reason
+        return describe(w.synthetic_session, health, connection=p.connection(),
+                        native_enabled=w.settings.native_queue_enabled)
+
     def _safe_retry_rows(self):
         """Waiting requests the provider proved it never added (refused or never sent)."""
         w = self.world
-        if not self.synthetic_active or w.provider.access != 'connected' or w.synthetic_session.paused_for(w.clock) > 0:
+        if (not self.synthetic_active or w.provider.connection() != 'connected'
+                or w.synthetic_session.paused_for(w.clock) > 0):
             return []
         return [r for r in w.store.deliverable('synthetic')
                 if r.delivery_outcome in ('not_sent', 'rejected') and r.id in w.worker.next_retry]
@@ -669,18 +728,29 @@ class PreviewPanel(QWidget):
         held = sum(w.store.held_counts(active.name).values())
         self.provider_line.setText(f'Requests go to {active.profile.display_name}.'
                                    + (f' {held} held for another provider.' if held else ''))
-        self.switch.setText('Switch to Apple Music…' if synthetic else 'Switch to synthetic…')
+        self.provider_choice.set('synthetic' if synthetic else 'apple_music')
         p = w.provider
-        access = {'connected': 'Connected', 'signed_out': 'Signed out', 'connecting': 'Waiting for approval…',
-                  'expired': 'Access expired', 'refused': 'Access denied'}[p.access]
+        state = p.connection()
         device = {'active': 'device active', 'none': 'no active device', 'restricted': 'restricted device'}[
             p.device_state()]
-        self.access_line.setText(f'{access}, {device}.' + ('' if synthetic else ' (Not the active provider.)'))
-        self.connect_button.setText('Reconnect…' if p.access in ('expired', 'refused') else 'Connect…')
-        self.connect_button.setEnabled(p.access != 'connected')
-        self.disconnect_button.setEnabled(p.access == 'connected')
-        self.expire_button.setEnabled(p.access == 'connected')
+        self.access_line.setText(f'{CONNECTION_WORDS.get(state, state)}, {device}.'
+                                 + ('' if synthetic else ' (Not the active provider.)'))
+        report = self.deliver_state()
+        if not synthetic:
+            self.deliver_line.setText('Can deliver now: not the active provider; requests go to Apple Music.')
+            self.recovery_line.hide()
+        else:
+            self.deliver_line.setText('Can deliver now: yes.' if report.can_deliver
+                                      else f'Can deliver now: no ({report.blocker}).')
+            self.recovery_line.setText('' if report.can_deliver else report.remedy)
+            self.recovery_line.setVisible(not report.can_deliver)
+        self.connect_button.setText({'pending': 'Approve…', 'expired': 'Reconnect…', 'denied': 'Reconnect…'}.get(
+            state, 'Connect…'))
+        self.connect_button.setEnabled(state != 'connected')
+        self.disconnect_button.setEnabled(state == 'connected')
+        self.expire_button.setEnabled(state == 'connected')
         self.device.set(p.device_state())
+        self.refresh_row.setVisible(bool(getattr(w.window, 'provider_refresh_needed', False)))
         wait = w.synthetic_session.paused_for(w.clock)
         if wait > 0:
             self.wait_line.setText(f'The provider asked Spindle to wait: {int(wait) + 1} s left. Nothing is sent or '

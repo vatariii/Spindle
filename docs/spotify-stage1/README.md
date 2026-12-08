@@ -59,8 +59,10 @@ and never with Twitch, OBS, bots or overlays.
 
    Use `127.0.0.1`, not `localhost`: Spotify does not accept `localhost`, and the address must match exactly.
 3. Under **Which API/SDKs are you planning to use?**, tick **Web API** only. Save.
-4. In **User Management**, add the Spotify account you will sign in with, if it is not the
-   owner's own account. Development mode allows up to five people.
+4. In **Users Management**, add the Spotify account you will sign in with, if it is not the
+   owner's own account. Development mode allows up to five people per app. Use an app made only
+   for this harness: an account may hold up to 25 Client IDs, but they all share one Development
+   Mode quota, so a second app adds no capacity and must not be used to spread calls.
 5. Copy the **Client ID**. Do not copy the client secret. The harness uses PKCE and never asks for
    the secret. Save the Client ID locally:
 
@@ -102,7 +104,12 @@ the test, record each step as pass or fail:
 3. `find <a song you like>`, then `add 1`, then type `yes`: the song appears in Spotify's queue.
    The harness says "Accepted" (Spotify's answer is not proof of placement), plus what the queue showed.
 4. `queue`, then `check`, then `stats`: the call counts look small and sensible.
-5. Quit and start `--live` again. `status` shows you are still signed in, with no browser step.
-6. `unlink`, then remove the app at spotify.com/account/apps.
+5. Quit and start `--live` again. `status` says a saved sign-in was found but not yet used this
+   run. `refresh` proves it with one token call, with no browser step.
+6. `report` prints the sanitized summary (categories and counts only).
+7. `unlink`, then remove the app at spotify.com/account/apps.
+
+The current, sanitized version of this checklist is in
+[../spotify-stage4/README.md](../spotify-stage4/README.md#private-spotify-checklist).
 
 Things to watch for: the harness must never start, pause or skip playback, or switch devices.

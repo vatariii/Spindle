@@ -26,6 +26,16 @@ safe to recover after crashes and timeouts:
 ``delivery_outcome`` keeps what the provider answered (confirmed, accepted,
 uncertain, not_sent, rejected, unavailable) apart from ``observation``, the
 last read-only evidence, which never changes the outcome.
+
+Concurrency guarantee (several windows, workers or processes on one file):
+
+* Admitting a request (duplicate check, every limit, and the insert) is one
+  ``BEGIN IMMEDIATE`` transaction, so admissions are serialized across
+  connections and processes, not only within this object's lock.
+* Every state change is one compare-and-set UPDATE (status, phase and, where it
+  matters, the attempt token), so two writers can never both win.
+* Pacing (a provider's "wait") lives in each process; two processes delivering
+  for the same provider share claims and tokens, not pauses.
 """
 import json
 import shutil
@@ -63,10 +73,17 @@ _ADDED_COLUMNS = (
     ('updated_at', "TEXT NOT NULL DEFAULT ''"),
 )
 
-# Schema version 1 (Spindle 0.8 development): every request names the provider it belongs to,
-# and delivery keeps what the provider answered apart from what Spindle later observed.
-# ``PRAGMA user_version`` records the version; 0 is every database made before it existed.
-SCHEMA_VERSION = 1
+# ``PRAGMA user_version`` records the layout; 0 is every database made before it existed.
+#
+# * 0  Spindle 0.7.0 and earlier (the _ADDED_COLUMNS layout).
+# * 1  Spindle 0.8 development. Two shapes carry this number: Stage 2 (provider, delivery_outcome,
+#      observation, attempts, attempt_started_at) and Stage 3 (also checks and claim_owner).
+# * 2  The Stage 3 layout, under its own number, so the two version-1 shapes are never confused.
+#      The columns are the same as Stage 3; only the number is new.
+#
+# Every upgrade goes straight to the current version from whichever layout it finds. Only change
+# the number when the layout changes, never for an ordinary code change.
+SCHEMA_VERSION = 2
 _V1_COLUMNS = (
     ('provider', "TEXT NOT NULL DEFAULT 'apple_music'"),
     ('delivery_outcome', "TEXT NOT NULL DEFAULT ''"),    # confirmed / accepted / uncertain / not_sent / ...
@@ -102,9 +119,11 @@ METADATA_RETENTION_DAYS = 30
 _ACTIVE = "('pending','verifying','queued')"
 
 
-def _v1_statements(existing: set) -> list:
-    """Every statement that takes a database from any earlier layout to version 1, in order.
-    Run inside one transaction; a module-level function so tests can inject a failure."""
+def _upgrade_statements(existing: set) -> list:
+    """Every statement that takes a database from any earlier layout (0.7.0, either version-1 shape,
+    or a half-made table) to the current version, in order. Only what is missing is added, so it
+    is safe to run again. Run inside one transaction; a module-level function so tests can inject
+    a failure."""
     statements = [_CREATE_TABLE]
     for name, declaration in _ADDED_COLUMNS + _V1_COLUMNS:
         if name not in existing:
@@ -211,8 +230,11 @@ class QueueStore:
                     rows = self.conn.execute('SELECT COUNT(*) FROM song_requests').fetchone()[0] if existing else 0
                     if rows:
                         self.backup = self._make_backup(self.schema_version(), rows)
-                    for statement in _v1_statements(existing):
+                    for statement in _upgrade_statements(existing):
                         self.conn.execute(statement)
+                    after = self.conn.execute('SELECT COUNT(*) FROM song_requests').fetchone()[0]
+                    if after != rows:
+                        raise sqlite3.DatabaseError(f'{after} of {rows} requests after the upgrade')
                 self.conn.commit()
             except BaseException:
                 self.conn.rollback()
@@ -452,15 +474,20 @@ class QueueStore:
             self.conn.commit()
             return cur.rowcount > 0
 
-    def record_check(self, request_id: int, observation: dict | None, *, automatic: bool = True) -> int | None:
+    def record_check(self, request_id: int, observation: dict | None, *, automatic: bool = True,
+                     token: str | None = None) -> int | None:
         """Store one read-only check of an uncertain add and return how many automatic checks it
         has had, kept in the database so a restart never starts the count again. A check the
-        streamer asked for is stored but not counted. None if the request is not being checked."""
+        streamer asked for is stored but not counted. None if the request is not being checked.
+
+        ``token``: the attempt the check looked at. If the request was retried and sent again
+        while the read was under way, the check belongs to the earlier attempt and is not stored."""
+        extra, params = ('', []) if token is None else (' AND attempt_token=?', [token])
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET observation=?, checks=checks+?, updated_at=? "
-                "WHERE id=? AND status='verifying' AND delivery_phase IN ('add_in_flight','quarantined')",
-                (_observation(observation), 1 if automatic else 0, utcnow().isoformat(), request_id),
+                "WHERE id=? AND status='verifying' AND delivery_phase IN ('add_in_flight','quarantined')" + extra,
+                [_observation(observation), 1 if automatic else 0, utcnow().isoformat(), request_id, *params],
             )
             self.conn.commit()
             if cur.rowcount == 0:
@@ -615,6 +642,10 @@ class QueueStore:
     def queued(self, provider: str | None = None) -> list[Request]:
         return self._select("status='queued'", provider=provider)
 
+    def accepted(self) -> list[Request]:
+        """Requests an append-only provider accepted, of every provider (active or held)."""
+        return self._select("status='queued' AND delivery_phase='accepted'")
+
     def active(self, provider: str | None = None) -> list[Request]:
         return self._select(f'status IN {_ACTIVE}', provider=provider)
 
@@ -700,16 +731,28 @@ class QueueStore:
             raise QueueError('Song metadata is incomplete. Please try an Apple Music song link.'
                              if provider == 'apple_music' else 'Song metadata is incomplete.')
         with self.lock:
-            mine = self._admit(provider, viewer_id, max_queue, max_per_viewer, cooldown_seconds, is_broadcaster,
-                               track_id=track.track_id)
-            cursor = self.conn.execute('''INSERT INTO song_requests
-                (title,artist,album,duration_ms,track_id,url,viewer_id,viewer_name,status,created_at,
-                 explicitness,clean_requested,provider)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                (track.title,track.artist,track.album,track.duration_ms,track.track_id,track.url,
-                 viewer_id,viewer_name,'pending',utcnow().isoformat(),
-                 track.explicitness, int(bool(track.clean_requested)), provider))
-            self.conn.commit()
+            if self.conn.in_transaction:
+                self.conn.rollback()        # only ever a failed statement's leftover: every write commits
+            try:
+                # The duplicate check, the limits and the insert are one write transaction, so two
+                # connections (two windows, two processes) can never both pass the same check.
+                self.conn.execute('BEGIN IMMEDIATE')
+            except sqlite3.OperationalError:
+                raise QueueError('Spindle is busy saving another request. Try again in a moment.') from None
+            try:
+                mine = self._admit(provider, viewer_id, max_queue, max_per_viewer, cooldown_seconds, is_broadcaster,
+                                   track_id=track.track_id)
+                cursor = self.conn.execute('''INSERT INTO song_requests
+                    (title,artist,album,duration_ms,track_id,url,viewer_id,viewer_name,status,created_at,
+                     explicitness,clean_requested,provider)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    (track.title,track.artist,track.album,track.duration_ms,track.track_id,track.url,
+                     viewer_id,viewer_name,'pending',utcnow().isoformat(),
+                     track.explicitness, int(bool(track.clean_requested)), provider))
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
             return int(cursor.lastrowid), mine + 1
 
     def change(self, request_id: int, status: str) -> bool:
@@ -742,6 +785,66 @@ class QueueStore:
     def close(self):
         with self.lock:
             self.conn.close()
+
+
+def restore_backup(db: Path | str, backup: Path | str, *, timeout: float = 1.0) -> Path:
+    """Put a backup Spindle made before an upgrade back in place of the request database.
+
+    Run it with Spindle closed. Nothing is deleted: the current database is first copied, through
+    SQLite's backup API, to ``<name>.before-restore-<time>.bak`` beside it and verified; then the
+    backup's content replaces the live database's in one SQLite backup (WAL included), and the
+    result is verified. Refuses, changing nothing, if the backup does not verify or another
+    program is using the database. Returns the path of the copy of the replaced database."""
+    db, backup = Path(db).resolve(), Path(backup).resolve()
+    if not backup.is_file():
+        raise StoreMigrationError(f'There is no backup at {backup}.')
+    try:
+        check = sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)
+        try:
+            ok = check.execute('PRAGMA integrity_check').fetchone()[0]
+            wanted = check.execute('SELECT COUNT(*) FROM song_requests').fetchone()[0]
+        finally:
+            check.close()
+    except sqlite3.Error as exc:
+        raise StoreMigrationError(f'That backup cannot be read ({exc}). Nothing was changed.') from None
+    if ok != 'ok':
+        raise StoreMigrationError(f'That backup does not verify ({ok}). Nothing was changed.')
+    keep = db.with_name(f'{db.name}.before-restore-{utcnow().strftime("%Y%m%dT%H%M%SZ")}.bak')
+    n = 1
+    while keep.exists():
+        n += 1
+        keep = db.with_name(f'{db.name}.before-restore-{utcnow().strftime("%Y%m%dT%H%M%SZ")}-{n}.bak')
+    live = sqlite3.connect(str(db), timeout=timeout)
+    try:
+        try:
+            live.execute('BEGIN IMMEDIATE')     # nobody else may be writing while it is replaced
+            live.rollback()
+        except sqlite3.OperationalError:
+            raise StoreMigrationError('Another program is using the request database. Close Spindle and try '
+                                      'again. Nothing was changed.') from None
+        copy = sqlite3.connect(str(keep))
+        try:
+            live.backup(copy)
+            copy.execute('PRAGMA journal_mode=DELETE')
+            if copy.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                raise StoreMigrationError('The current database could not be kept safely. Nothing was changed.')
+        finally:
+            copy.close()
+        source = sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)
+        try:
+            source.backup(live)
+        finally:
+            source.close()
+        restored = live.execute('SELECT COUNT(*) FROM song_requests').fetchone()[0]
+        if live.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or restored != wanted:
+            raise StoreMigrationError(f'The restored database did not verify. The database it replaced is kept at '
+                                      f'{keep}.')
+    except sqlite3.Error as exc:
+        raise StoreMigrationError(f'The backup could not be restored ({exc}). The current database is kept at '
+                                  f'{keep}.') from None
+    finally:
+        live.close()
+    return keep
 
 
 def _observation(observation: dict | None) -> str:

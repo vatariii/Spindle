@@ -192,7 +192,7 @@ def test_b_other_writers_wait_while_the_upgrade_runs_and_none_is_lost(tmp_path, 
     db = tmp_path / 'requests.db'
     legacy_db(db)
     refused = []
-    real = __import__('spindle.queue_store', fromlist=['_v1_statements'])._v1_statements
+    real = __import__('spindle.queue_store', fromlist=['_upgrade_statements'])._upgrade_statements
 
     def statements(existing):
         # Between the verified backup and the commit, another program tries to write.
@@ -206,7 +206,7 @@ def test_b_other_writers_wait_while_the_upgrade_runs_and_none_is_lost(tmp_path, 
         finally:
             other.close()
         return real(existing)
-    monkeypatch.setattr('spindle.queue_store._v1_statements', statements)
+    monkeypatch.setattr('spindle.queue_store._upgrade_statements', statements)
     store = QueueStore(db)
     try:
         assert refused and 'locked' in refused[0]

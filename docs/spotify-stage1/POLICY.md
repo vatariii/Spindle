@@ -1,7 +1,46 @@
 # Policy memo: Spotify and Spindle
 
-Prepared for the owner on 7 December 2026. This memo is not legal advice. It reads Spotify's
-public developer terms as published, and flags where a written answer from Spotify is needed.
+Prepared for the owner on 7 December 2026, and rechecked against the live official pages in
+Stage 4 on the same date (see "Stage 4 recheck" below). This memo is not legal advice. It reads
+Spotify's public developer terms as published, and flags where a written answer from Spotify is needed.
+
+## Stage 4 recheck (retrieved 7 December 2026)
+
+Every page listed under Sources was loaded again. Nothing was sent to Spotify.
+
+- **Client IDs: the July/February discrepancy is resolved.** The February 2026 migration guide
+  limited new apps to one Client ID. The 23 July 2026 quota update raised this to **25 Client IDs
+  per developer account**, and the current Apps page says 25 apps. The February guide itself now
+  carries a note that the limit was raised in July 2026. The newer rule wins. What did not change:
+  the Development Mode quota is counted **per developer account**, shared by every Development Mode
+  Client ID on it, and going over it returns HTTP 429 with the reason `QUOTA_EXCEEDED`, distinct from
+  ordinary rate limiting. Extra Client IDs are not extra quota, and Spindle must never use them to
+  spread or get around a limit. No numeric quota is published.
+- **Development mode:** the owner needs Premium (the app stops if it lapses); up to five
+  authenticated users per app, each added by hand under Users Management; users who are not
+  added get 403. Extended quota is open only to organisations (since 15 May 2025: registered
+  business, launched service, at least 250k monthly active users, review of up to six weeks).
+- **Add to Queue:** scope `user-modify-playback-state`, Premium only, optional `device_id`, and
+  204 means only "command received". Execution order is not guaranteed alongside other Player
+  calls. Spindle treats 204 as accepted, never as proof of placement or playback.
+- **Get Queue:** the reference page lists `user-read-currently-playing` and
+  `user-read-playback-state`, while the Scopes page maps it only to `user-read-currently-playing`.
+  The harness requests both. The page does not say whether the list is complete or includes
+  autoplay items, so Spindle treats a missing item as "not seen", never as "not queued".
+- **Rate limits:** a rolling 30-second window, 429 with `Retry-After`, no published numbers.
+- **Developer Policy (effective 15 May 2025) and Terms (version 10):** unchanged since Stage 3.
+  §III.4, §III.5, §III.6 and §III.10 are flat prohibitions with no stated approval route. The
+  Compliance Tips page says an app that controls playback is a streaming app, and §IV.2 bars
+  commercial streaming apps. Terms §IX.1 allows a separate written agreement signed by both
+  parties; that is the only general route the documents describe.
+- **Redirect URIs:** loopback IP literal over HTTP (`http://127.0.0.1:PORT`) is allowed;
+  `localhost` is not. The harness already complies.
+- **Contact paths:** the organisation-only Partner Application form (linked from the quota-modes
+  page) and the Spotify for Developers community forum. No developer support email or contact page
+  was found for policy questions. The legal-notice postal address in Terms §X.6 is for formal notices.
+
+The Stage 4 inquiry draft, which replaces the shorter draft below, is in
+[../spotify-stage4/INQUIRY_DRAFT.md](../spotify-stage4/INQUIRY_DRAFT.md). It is **not sent**.
 
 ## Short answer
 
@@ -22,7 +61,7 @@ From the Spotify Developer Policy and Developer Terms (version 10, dated 15 May 
 
 | Section | Paraphrase | Bearing on Twitch song requests |
 | --- | --- | --- |
-| Policy III.4 | No broadcasting or webcasting of Spotify content | A stream carries the music being played |
+| Policy III.4 | No product that includes a non-interactive internet webcasting service (one source to many simultaneous listeners) | A stream carries the music being played |
 | Policy III.5 | Do not build a product integrated with streams or content from another service | Twitch chat and streams are another service's content, and requests come from them |
 | Policy III.6 | Do not synchronise Spotify content with visual media | A live video stream with music under it |
 | Policy III.10 and Terms IV.2 | Personal, non-commercial use only. No commercial use of the platform | Streams are often monetised. Spindle is distributed to other streamers |
@@ -31,9 +70,10 @@ From the Spotify Developer Policy and Developer Terms (version 10, dated 15 May 
 | Policy (user data) | Delete personal data when it is no longer needed (within 5 days of a request) | Request history that holds Spotify IDs |
 
 **Development mode.** The app owner needs Premium. Up to five allow-listed users may sign in. The
-mode is framed for personal, non-commercial use. Quota is pooled across a developer account's
-Client IDs. Extended quota is open only to organisations that meet stated requirements. A
-streamer-facing feature distributed to the public would not fit development mode.
+mode is framed for personal, non-commercial use. An account may hold up to 25 Client IDs (July
+2026), but quota is pooled across all of them. Extended quota is open only to organisations that
+meet stated requirements. A streamer-facing feature distributed to the public would not fit
+development mode.
 
 **Endpoints.** The harness uses only documented endpoints: search, get track, playback state,
 available devices, get queue and add to queue. Add to Queue answers "command received". It does
@@ -47,12 +87,17 @@ not promise a position, and the API cannot remove or reorder queue items.
 2. Whether a streamer's personal, unmonetised use would count differently from monetised streams.
 3. Whether showing the current song as text on a stream overlay counts as webcasting Spotify content.
 4. Whether Spotify Soloist (announced in August 2026) has terms that differ for this case.
+5. Whether a bring-your-own-Client-ID model (each streamer registers their own app) would be
+   accepted as personal use, or seen as a way around quota modes.
+6. Whether a paid, donation-supported or free Spindle changes the answer, since a playback
+   controller is a streaming app under the Compliance Tips page.
 
 These are questions for Spotify. Nothing in this branch depends on the answers.
 
-## Proposed question to Spotify (not sent)
+## Proposed question to Spotify (Stage 1 draft, superseded, not sent)
 
-The owner would send this themselves, either through the Spotify for Developers community forum
+Superseded by the Stage 4 draft linked above, which discloses the commercial model and asks
+about display rules, quota and distribution. The owner would send this themselves, either through the Spotify for Developers community forum
 or to the legal contact address in section X.6 of the Developer Terms. Nothing has been sent.
 
 > **Subject: Does the Developer Policy allow a streamer to queue chat song requests on their own Spotify player?**
@@ -92,14 +137,18 @@ or to the legal contact address in section X.6 of the Developer Terms. Nothing h
 
 ## Sources
 
-All sources are official Spotify pages, as consulted in this work. Re-check them before relying on this memo.
+All sources are official Spotify pages, last retrieved 7 December 2026 (Stage 4). Re-check them before relying on this memo.
 
 - Developer Policy: <https://developer.spotify.com/policy>
 - Developer Terms: <https://developer.spotify.com/terms>
 - Quota modes (development mode, Premium, allow-list): <https://developer.spotify.com/documentation/web-api/concepts/quota-modes>
 - Developer access update, Feb 2026: <https://developer.spotify.com/blog/2026-02-06-update-on-developer-access-and-platform-security>
 - Web API changes, Feb 2026 (search limit 10, batch lookups removed): <https://developer.spotify.com/documentation/web-api/references/changes/february-2026>
-- Quota updates, Jul 2026 (quota pooled per developer account): <https://developer.spotify.com/blog/2026-07-23-web-api-quota-updates>
+- Quota updates, Jul 2026 (25 Client IDs; quota pooled per developer account; `QUOTA_EXCEEDED`): <https://developer.spotify.com/blog/2026-07-23-web-api-quota-updates>
+- Apps (25 apps per developer account): <https://developer.spotify.com/documentation/web-api/concepts/apps>
+- February 2026 migration guide (one Client ID, since superseded on that point): <https://developer.spotify.com/documentation/web-api/tutorials/february-2026-migration-guide>
+- Scopes: <https://developer.spotify.com/documentation/web-api/concepts/scopes>
+- Compliance tips: <https://developer.spotify.com/compliance-tips>
 - Spotify Soloist, Aug 2026: <https://developer.spotify.com/blog/2026-08-13-introducing-spotify-soloist>
 - Authorization Code with PKCE: <https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow>
 - Redirect URIs (loopback IP, no `localhost`, exact match): <https://developer.spotify.com/documentation/web-api/concepts/redirect_uri>

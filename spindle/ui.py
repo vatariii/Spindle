@@ -184,6 +184,8 @@ class SpindleWindow(QMainWindow):
         self.mini_window = None
         self.micro_window = None
         self.inspect_buttons = []
+        self.provider_panels = []           # built only when another provider becomes active (never in a normal run)
+        self.provider_refresh_needed = False
         self.actions = {
             'Open Now': lambda: self.show_page('now'), 'Open Studio': lambda: self.show_page('studio'),
             'Open Activity': lambda: self.show_page('activity'), 'Open Stats': lambda: self.show_page('stats'),
@@ -315,12 +317,22 @@ class SpindleWindow(QMainWindow):
         menu.addAction('Mini player', self.open_mini)
         menu.addAction('Micro player', self.open_micro)
         menu.addSeparator()
+        # The compact players never take keyboard focus; the tray menu reaches the same recovery
+        # menu from the keyboard (Win+B, then the menu key).
+        self._tray_recovery = menu.addMenu('Requests that need you')
+        self._tray_recovery.aboutToShow.connect(self._fill_tray_recovery)
+        menu.addSeparator()
         menu.addAction('Quit Spindle', self.close)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda reason: self.show_dashboard()
                                     if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
         self._tray_menu = menu
         self.tray.show()
+
+    def _fill_tray_recovery(self):
+        from .gui.modes import fill_recovery_menu
+        self._tray_recovery.clear()
+        fill_recovery_menu(self._tray_recovery, self)
 
     def _light_point(self):
         if self.stack.currentWidget() is self.now_page and self.now_page.isVisible():
@@ -501,6 +513,7 @@ class SpindleWindow(QMainWindow):
         self.studio_page.show_tab(tab)
 
     def _refresh_page(self, key):
+        self._update_provider_panels()      # waits and refusals the worker learned since (no polling)
         if key == 'studio':
             self.studio_page.refresh()
         elif key == 'activity':
@@ -575,8 +588,12 @@ class SpindleWindow(QMainWindow):
         stats = self.history.stats('This session', self.session_start)
         if not stats.received:
             return 'No requests since Spindle opened.'
+        if self.provider_session.is_apple:
+            confirmed = f'{stats.confirmed} confirmed in Apple Music, '
+        else:   # only Apple Music can confirm a placement; another provider's adds are never "confirmed"
+            confirmed = f'{stats.confirmed} confirmed in Apple Music earlier, ' if stats.confirmed else ''
         return (f'{stats.received} request{"s" if stats.received != 1 else ""} from {stats.requesters} '
-                f'viewer{"s" if stats.requesters != 1 else ""}; {stats.confirmed} confirmed in Apple Music, '
+                f'viewer{"s" if stats.requesters != 1 else ""}; {confirmed}'
                 f'{stats.played} played, {stats.removed} removed.')
 
     def twitch_summary(self):
@@ -741,13 +758,24 @@ class SpindleWindow(QMainWindow):
     def start_monitor(self):
         threading.Thread(target=lambda: asyncio.run(self.monitor.run()), daemon=True, name='AppleMedia').start()
 
+    def _from_active_provider(self, track) -> bool:
+        """A song reported for a provider that is no longer active (a late answer from before a
+        switch) must not replace the active provider's view. Always true in a normal run."""
+        if track is None or self.runtime is None:
+            return True
+        return getattr(track, 'provider', 'apple_music') == self.runtime.session.name
+
     def on_media(self, track):
+        if not self._from_active_provider(track):
+            return
         self.engine.set_current(track)
         self.bus.track.emit(track)
         # A request may have just started playing: let the next one go in.
         self.auto_queue.wake()
 
     def update_track(self, track):
+        if not self._from_active_provider(track):
+            return          # queued before a switch, delivered after it
         previous = self.track
         old_views = list(self._views)
         self.track = track
@@ -822,6 +850,7 @@ class SpindleWindow(QMainWindow):
             self._queue_redraw.start()      # status lines come in bursts: one redraw per pass
         self._update_signals()
         self._update_numbers()
+        self._update_provider_panels()
 
     def log(self, message: str):
         entry = datetime.now().strftime('%H:%M') + '   ' + message
@@ -875,6 +904,7 @@ class SpindleWindow(QMainWindow):
         self.thumbs.request([v.artwork_id for v in self._views[:30]] + [v.artwork_id for v in self._past[:5]])
         self._update_signals()
         self._update_numbers()
+        self._update_provider_panels()
         self._refresh_compact()
 
     def resolve(self, request_id, action):
@@ -920,6 +950,10 @@ class SpindleWindow(QMainWindow):
 
     def save_diagnostics(self):
         """Collect controls in a background COM worker; leave Apple Music alone."""
+        if not self.provider_session.is_apple:
+            self.log(f'Inspect Apple Music is for Apple Music only. {self.player_name()} diagnostics are in '
+                     'Settings and Activity.')
+            return
         for b in self.inspect_buttons:
             b.setEnabled(False)
         self.log('Inspecting Apple Music controls without changing playback…')
@@ -1053,7 +1087,90 @@ class SpindleWindow(QMainWindow):
         else:
             self._changed_before(request_id)
 
+    # ================================================================== recovery from anywhere
+
+    def unresolved_views(self):
+        """Live requests the owner may need to settle (needs a look, being checked), in order. Held
+        requests only wait for their provider and are not listed."""
+        return [v for v in self._views if v.key in views.UNRESOLVED_KEYS]
+
+    def recovery_actions(self, v):
+        """(name, icon, label, tip, enabled) for one request, in the order Now and the Studio use and
+        with their wording. Opening the Apple Music page is left to Now and the Studio. Check is
+        available only where it can run: Apple Music's own check, or a read of the active
+        provider's queue when that provider adds to a queue."""
+        out = []
+        active = self.provider_session
+        for name in views.ACTION_ORDER:
+            if name not in v.actions or name == 'open':
+                continue
+            icon, label, tip = views.action_text(v, name)
+            enabled = True
+            if name == 'check':
+                if v.provider == views.APPLE:
+                    enabled = active.is_apple
+                else:
+                    enabled = v.provider == active.name and active.profile.placement == 'append'
+                if not enabled:
+                    tip = (f'Only the active provider can be checked. {views.player_of(v)} is not active '
+                           f'({active.profile.display_name} is).')
+            elif name == 'retry':
+                enabled = v.phase == 'quarantined'
+            out.append((name, icon, label, tip, enabled))
+        return out
+
+    def open_request_in_studio(self, request_id: int):
+        """The full details of one request: the dashboard, the Studio tab it is in, the row selected."""
+        v = self._view_for(request_id)
+        self.show_dashboard()
+        self.rail.select('studio')
+        self.studio_page.show_tab('look' if v is not None and v.key == 'look' else 'next')
+        self.studio_page.select_request(request_id)
+
     # ================================================================== provider (preview and tests only)
+
+    def _active_session(self):
+        """The provider intake and delivery use now: the runtime's, when there is one."""
+        return self.runtime.session if self.runtime is not None else self.provider_session
+
+    def switch_provider(self, target):
+        """Switch intake, delivery and this window together (developer preview and tests). Raises
+        ProviderSwitchBlocked and changes nothing when the switch is refused. A listener that fails
+        does not undo the switch: it stands, the log says so, and Refresh tells the listeners again."""
+        summary = self.runtime.switch(target)
+        self._report_listener_failures(summary.listener_failures)
+        return summary
+
+    def refresh_provider_view(self):
+        """Tell every listener (this window included) the active provider again."""
+        if self.runtime is None:
+            return ()
+        failures = self.runtime.rebind()
+        if failures:
+            self._report_listener_failures(failures, again=True)
+        else:
+            self.provider_refresh_needed = False
+            self.actions.pop('Refresh provider view', None)
+            self.now_page.command.refresh_actions()
+            self.log(f'The window is up to date: requests go to {self._active_session().profile.display_name}.')
+            self._update_provider_panels()
+        return failures
+
+    def _report_listener_failures(self, failures, again: bool = False):
+        if not failures:
+            return
+        name = self._active_session().profile.display_name
+        n = len(failures)
+        parts = f'{n} part{"s" if n != 1 else ""} of the window'
+        if again:
+            self.log(f'Refresh did not finish: {parts} still could not update. Requests still go to {name}.')
+        else:
+            self.log(f'Requests now go to {name}, but {parts} could not update, so some labels may still show '
+                     'the previous provider. The switch stands. Choose Refresh to update the window.')
+        self.provider_refresh_needed = True
+        self.actions['Refresh provider view'] = self.refresh_provider_view
+        self.now_page.command.refresh_actions()
+        self._update_provider_panels()
 
     def _provider_listener(self, session):
         """ProviderRuntime calls this on the thread that switched; the window rebinds on its own."""
@@ -1063,21 +1180,87 @@ class SpindleWindow(QMainWindow):
         else:
             self.bus.provider.emit(session)
 
-    def _provider_switched(self, session):
+    def _provider_switched(self, session=None):
         """Intake and delivery switched together: follow them with the media source, the held filter,
-        covers and every status line. Layout, playback preferences and windows stay as they are."""
-        self.provider_session = session
-        if session.is_apple:
-            session.provider.now_playing = self.engine.get_current
+        covers and every status line. Layout, playback preferences and windows stay as they are.
+
+        The runtime's session is the authority: a notification can arrive late (from another thread,
+        after a newer switch), so the session it carries is only a hint. A stale one is ignored."""
+        current = self._active_session() if self.runtime is not None else session
+        if current is None:
+            return
+        previous = self.provider_session
+        if session is not None and session is not current and previous is current:
+            return      # a late notification for a session that is no longer active
+        self.provider_session = current
+        if current.is_apple:
+            current.provider.now_playing = self.engine.get_current
         follow = getattr(self.monitor, 'follow', None)
         self.update_track(None)
         self.details = None
         if callable(follow):
-            follow(session)
-        self.log(f'Requests now go to {session.profile.display_name}. Requests for other providers are held.')
+            follow(current)
+        name = current.profile.display_name
+        if previous is current:
+            self.log(f'The window follows {name} again.')
+        elif previous.name == current.name:
+            self.log(f'Reconnected to {name}. Every request stays where it is.')
+        else:
+            self.log(f'Requests now go to {name}. Requests for other providers are held.')
+        self._apply_provider_diagnostics()
         self.refresh_queue()
-        if self.stack.currentWidget() is self.studio_page:
-            self.studio_page.refresh()
+        # The page on screen rewords itself for the new provider (Studio, Activity, Stats, Settings).
+        shown = next((key for key, page in self.pages.items() if page is self.stack.currentWidget()), None)
+        if shown is not None:
+            self._refresh_page(shown)
+
+    def _apply_provider_diagnostics(self):
+        """Apple Music: its inspection, exactly as before. Another provider: no Apple Music controls,
+        and the provider diagnostics panel instead."""
+        apple = self.provider_session.is_apple
+        for b in self.inspect_buttons:
+            b.setVisible(apple)
+        for page in (self.studio_page, self.activity_page, self.settings_page):
+            page.show_apple_diagnostics(apple)
+        if apple:
+            self.actions['Inspect Apple Music'] = self.save_diagnostics
+        else:
+            self.actions.pop('Inspect Apple Music', None)
+            if not self.provider_panels:
+                from .gui.provider_health import ProviderHealthPanel
+                for page, compact in ((self.studio_page, True), (self.activity_page, False),
+                                      (self.settings_page, False)):
+                    panel = ProviderHealthPanel(self.tokens, compact=compact)
+                    panel.refresh_requested.connect(self.refresh_provider_view)
+                    page.set_provider_panel(panel)
+                    self.provider_panels.append(panel)
+        for panel in self.provider_panels:
+            panel.setVisible(not apple)
+        self.now_page.command.refresh_actions()
+        self._update_provider_panels()
+
+    def provider_health(self):
+        """The active provider's diagnostics in plain words, or None for Apple Music."""
+        session = self.provider_session
+        if session.is_apple:
+            return None
+        from .gui.provider_health import connection_state, describe
+        return describe(session, self.auto_queue.health(), connection=connection_state(session.provider),
+                        native_enabled=self.settings.native_queue_enabled)
+
+    def _update_provider_panels(self):
+        if not self.provider_panels or self.provider_session.is_apple:
+            return
+        report = self.provider_health()
+        for panel in self.provider_panels:
+            panel.show_report(report, self.provider_refresh_needed)
+        # One update when a wait ends, so the panel never claims a wait that is over. Nothing ticks.
+        wait = self.provider_session.paused_for(self.auto_queue.clock)
+        if wait > 0:
+            if not hasattr(self, '_provider_wait_timer'):
+                self._provider_wait_timer = QTimer(self, singleShot=True)
+                self._provider_wait_timer.timeout.connect(self._update_provider_panels)
+            self._provider_wait_timer.start(int(wait * 1000) + 250)
 
     def _command_entered(self):
         if self.query.run_or_none():

@@ -14,6 +14,7 @@ confirmed), an uncertain add is only ever observed, and only a provider-proven
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -21,10 +22,11 @@ from datetime import datetime, timedelta, timezone
 from .catalog import norm
 from .models import Track
 from .providers.apple import AppleMusicProvider
-from .providers.contracts import (Capability, NotSubmitted, Outcome, ProviderError, ProviderMismatch, SubmitResult,
-                                  TrackRef, Unsupported, preflight)
+from .providers.contracts import (Capability, NotSubmitted, Outcome, ProviderError, ProviderMismatch, RateLimited,
+                                  SubmitResult, TrackRef, Unsupported, preflight)
+from .providers.occurrence import Sample, Transition, classify
 from .providers.reconcile import Observation, observe, sentence, summarize
-from .providers.session import ProviderSession, ProviderSwitchBlocked, ensure_usable
+from .providers.session import ProviderSession, ProviderSwitchBlocked, display_name, ensure_usable
 
 _UNSET = object()
 
@@ -49,10 +51,17 @@ NO_DEVICE_RETRY_SECONDS = 60.0
 PLAYBACK_WATCH_SECONDS = 15.0
 # However often the worker is woken, one uncertain add is read at most this often.
 MIN_CHECK_GAP_SECONDS = 5.0
-# An accepted request that was never seen playing leaves the live list after this long. It stays
-# in history as "no longer tracked", so it is never read as played.
+# An accepted request leaves the live list after this long without Spindle seeing playback move on
+# from it. It stays in history as "no longer tracked" (or "seen playing, then no longer tracked"),
+# never as played. Six hours covers a long stream's backlog of append-only adds; shorter would
+# drop requests still waiting deep in a long queue, longer would keep finished ones on the list.
 ACCEPTED_RETENTION_SECONDS = 6 * 3600.0
 EXPIRY_SWEEP_SECONDS = 60.0
+# Short machine words a provider may report as the cause of a refusal or failure. Anything else is
+# shown as "other", so a provider's own text never reaches the diagnostics.
+_PROBLEMS = frozenset({'no_active_device', 'restricted_device', 'access_expired', 'signed_out', 'rate_limited', 'quota_exceeded',
+                       'read_failed', 'connect_failed', 'timeout', 'server_error', 'refused', 'unavailable',
+                       'no_answer', 'exception', 'not_submitted', 'provider_mismatch'})
 
 
 class AutoQueueService:
@@ -72,13 +81,13 @@ class AutoQueueService:
         self._stepping = False          # run_once(): never block the caller
         self._generation = 0
         self._attempt_lock = threading.Lock()
-        self._accepted_while = {}       # request id -> track id playing when the provider accepted it
-        self._last_playing = _UNSET     # append providers: the track id last seen playing
+        self._sample = None             # append providers: the last playback read (occurrence.Sample)
         self._next_watch = 0.0
         self._observed = {}             # request id -> track id seen playing (matching track observed)
         self._manual_checks = []        # request ids the streamer asked to check once, in order
         self._last_check_at = {}        # request id -> clock() of its last read-only check
         self._next_sweep = 0.0
+        self._health = _fresh_health()
         self.worker_id = uuid.uuid4().hex[:12]
         self._apple_adapter = None
         self.native_queue = native_queue
@@ -294,6 +303,9 @@ class AutoQueueService:
         if not self.is_enabled():
             self._wait(2)
             return
+        # Local only (one indexed read a minute): accepted requests of any append-only provider,
+        # active or not, leave the live list on time even while that provider is unreachable.
+        self._sweep_accepted()
         if self.session is not None and not self.session.is_apple:
             self._append_step(self.session)
             return
@@ -597,13 +609,14 @@ class AutoQueueService:
         self.session = session if session is not None and not session.is_apple else None
         self._generation += 1
         for table in (self.next_retry, self.failure_count, self.permanent_failures, self._last_error,
-                      self._placed_while, self._next_check, self._no_song_since, self._accepted_while,
+                      self._placed_while, self._next_check, self._no_song_since,
                       self._observed, self._last_check_at):
             table.clear()
         self._manual_checks.clear()
-        self._last_playing = _UNSET
+        self._sample = None
         self._next_watch = 0.0
         self._next_sweep = 0.0
+        self._health = _fresh_health()
 
     def request_check(self, request_id: int) -> None:
         """The streamer asked for one read-only check of an uncertain request ("Check queue").
@@ -626,7 +639,6 @@ class AutoQueueService:
         if not self._paused(session):
             # Accepted songs can start playing while an uncertain one is being looked into.
             self._watch_playback(session)
-        self._sweep_accepted(session)
         verifying = self.store.verifying(provider)
         if verifying:
             request = verifying[0]
@@ -662,9 +674,43 @@ class AutoQueueService:
         if Capability.READ_QUEUE not in provider.capabilities or self._paused(session):
             return None
         try:
-            return provider.queue()
-        except Exception:
+            snapshot = provider.queue()
+        except RateLimited as exc:
+            self._pause(session, exc)
             return None
+        except Exception:
+            self._problem('read_failed')
+            return None
+        self._succeeded('queue_read')
+        return snapshot
+
+    # Pacing and health ------------------------------------------------------------------------
+    def _pause(self, session, exc: RateLimited) -> None:
+        """Any call that learns the provider wants Spindle to wait pauses every later call."""
+        session.pause(exc.retry_after, str(exc)[:200] or 'The provider asked Spindle to wait.', self.clock)
+        self._problem(exc.reason if exc.reason in _PROBLEMS else 'rate_limited')
+
+    def _succeeded(self, operation: str) -> None:
+        self._health['last_success'][operation] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+    def _problem(self, word: str) -> None:
+        self._health['last_problem'] = word if word in _PROBLEMS else 'other'
+        self._health['last_problem_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+    def health(self) -> dict:
+        """What the diagnostics may show about the active provider, from calls Spindle already
+        made (it never asks the provider for this): when each kind of call last worked, the last
+        problem as a short word, whether a device was available, and any pause. Plain values only:
+        no song, account or device names, and nothing the provider sent back."""
+        session = self.session
+        out = {'provider': self.provider_name, 'last_success': dict(self._health['last_success']),
+               'last_problem': self._health['last_problem'], 'last_problem_at': self._health['last_problem_at'],
+               'device': self._health['device'], 'paused_for': 0.0, 'pause_reason': ''}
+        if session is not None:
+            out['paused_for'] = round(session.paused_for(self.clock), 1)
+            if out['paused_for'] > 0:
+                out['pause_reason'] = session.pause_reason
+        return out
 
     def _append_deliver(self, session, request):
         name = session.profile.display_name
@@ -689,6 +735,12 @@ class AutoQueueService:
                 return
             self.on_change()
             before = self._snapshot(session)
+            if self._paused(session):
+                # The read just before the write was told to wait: nothing is sent, and the request
+                # goes back to waiting untouched until the pause ends.
+                self.store.release_unsubmitted(request.id, token)
+                self.on_change()
+                return
             # Committed before the write is sent: from here on this request is never sent
             # again automatically, whatever happens to this process.
             if not self.store.mark_add_in_flight(request.id, token, summarize(before, ref)):
@@ -720,15 +772,20 @@ class AutoQueueService:
         outcome = result.outcome
         rid = request.id
         if outcome in (Outcome.ACCEPTED, Outcome.CONFIRMED):
+            self._succeeded('submit')
+            self._health['device'] = 'active'
             after = self._snapshot(session)
             seen = observe(before, after, ref)
-            if not self.store.record_acceptance(rid, token, _evidence(seen, 'after_add'),
+            evidence = _evidence(seen, 'after_add')
+            # Whether this very track was playing when the provider took it, kept with the request so
+            # a restart still knows: a play already under way is never counted as this request's.
+            evidence['playing_same'] = (None if after is None else
+                                        after.current is not None and after.current.ref == ref)
+            if not self.store.record_acceptance(rid, token, evidence,
                                                 'confirmed' if outcome is Outcome.CONFIRMED else 'accepted'):
                 self._changed_meanwhile(request, name, 'accepted the song, so it may be in its queue')
                 return
             if generation == self._generation:
-                current = after.current.ref.native_id if after is not None and after.current is not None else None
-                self._accepted_while[rid] = current
                 for table in (self.next_retry, self.failure_count, self._last_error):
                     table.pop(rid, None)
             word = 'confirmed' if outcome is Outcome.CONFIRMED else 'accepted'
@@ -736,6 +793,9 @@ class AutoQueueService:
             self.on_change()
             self.wake()
             return
+        self._problem(result.detail or 'other')
+        if result.detail in ('no_active_device', 'restricted_device'):
+            self._health['device'] = 'none' if result.detail == 'no_active_device' else 'restricted'
         if outcome is Outcome.UNCERTAIN:
             if not self.store.mark_uncertain(rid, token, result.reason):
                 self._changed_meanwhile(request, name, 'may have taken the song')
@@ -810,9 +870,18 @@ class AutoQueueService:
         after = self._snapshot(session) if ref is not None else None
         if generation != self._generation:
             return          # switched provider while reading: this result belongs to nobody now
+        if after is None and self._paused(session):
+            # The read itself learned that the provider wants Spindle to wait: nothing was seen, so
+            # nothing is recorded or counted, and the pause holds every later call.
+            if not automatic:
+                self.on_status(f'{name} asked Spindle to wait, so request #{rid} could not be checked. Try again '
+                               'shortly.')
+            return
         seen = observe(state.get('before_snapshot'), after, ref) if ref is not None else Observation.UNKNOWN
+        # Tied to the attempt that was read: if the request was retried and sent again meanwhile, this
+        # look at the earlier attempt is not recorded against the new one.
         checks = self.store.record_check(rid, _evidence(seen, 'check' if automatic else 'owner_check'),
-                                         automatic=automatic)
+                                         automatic=automatic, token=state.get('attempt_token', ''))
         if checks is None:
             self.on_change()        # resolved or changed by the streamer meanwhile
             return
@@ -836,12 +905,16 @@ class AutoQueueService:
 
     def _watch_playback(self, session):
         """Evidence about accepted requests from what is playing. Polls only while accepted
-        requests exist, at most every PLAYBACK_WATCH_SECONDS.
+        requests exist, at most every PLAYBACK_WATCH_SECONDS, with the one playback read.
 
         Seeing the requested track start playing does not prove the copy Spindle sent is the one
         playing (the listener or another app may have queued the same song). So it is recorded
         as "matching track observed playing", never as played; the request leaves the live list
-        once playback moves on from that song, and history says why."""
+        once playback moves on from that song, and history says why.
+
+        A track that is already playing can play again (queued twice, chosen again). That counts
+        only when two reads show it ending and beginning again (spindle.providers.occurrence); a
+        seek, a pause or a gap too long to tell is recorded as ambiguous, never as an occurrence."""
         provider = session.provider
         now = self.clock()
         if now < self._next_watch or Capability.PLAYBACK_SNAPSHOT not in provider.capabilities:
@@ -853,59 +926,126 @@ class AutoQueueService:
         generation = self._generation
         try:
             snap = provider.playback()
+        except RateLimited as exc:
+            self._pause(session, exc)
+            return
         except Exception:
+            self._problem('read_failed')
             return
         if generation != self._generation:
             return      # a late answer from a provider that is no longer active
-        # Only a song that is actually playing counts; a pause or a gap is not a song change.
-        if snap is None or snap.item is None or not snap.is_playing:
+        self._succeeded('playback_read')
+        device = getattr(snap, 'device', None) if snap is not None else None
+        self._health['device'] = ('none' if device is None else 'restricted' if device.restricted else 'active')
+        if snap is None or snap.item is None:
+            return      # nothing loaded: not a song change, and the last read stays the comparison
+        sample = Sample.of(snap, self.clock())
+        previous, self._sample = self._sample, sample
+        # Only a song that is actually playing counts; a pause is not a song change.
+        if not sample.playing:
             return
-        current = snap.item.ref.native_id
         for request in accepted:            # observed before a restart: kept in the database
-            if request.id not in self._observed and 'matching_track_playing' in (request.observation or ''):
+            if request.id not in self._observed and _evidence_of(request).get('observation') == MATCHING:
                 self._observed[request.id] = request.track_id
-        previous, self._last_playing = self._last_playing, current
-        if previous is _UNSET or current == previous:
-            return      # no song change seen in this run, so nothing to attribute
-        for rid, track_id in list(self._observed.items()):
-            if track_id != current:
-                if self.store.retire_observed(rid, 'A matching track was seen playing and playback then moved on. '
-                                                   'Spindle cannot tell whether it was this copy.'):
-                    self.on_change()
-                self._observed.pop(rid, None)
-        match = next((r for r in accepted if r.track_id == current and r.id not in self._observed), None)
-        if match is None:
+        current = sample.track
+        transition = classify(previous, sample)
+        if transition is Transition.CHANGED:
+            for rid, track_id in list(self._observed.items()):
+                if track_id != current:
+                    if self.store.retire_observed(rid, 'A matching track was seen playing and playback then moved '
+                                                       'on. Spindle cannot tell whether it was this copy.'):
+                        self.on_change()
+                    self._observed.pop(rid, None)
+        candidates = [r for r in accepted if r.track_id == current and r.id not in self._observed]
+        if not candidates:
             return
-        evidence = {'observation': 'matching_track_playing', 'when': 'playback',
+        if transition is Transition.AMBIGUOUS:
+            for request in candidates:
+                prior = _evidence_of(request)
+                if prior.get('observation') != AMBIGUOUS:
+                    self.store.record_observation(request.id, {
+                        'observation': AMBIGUOUS, 'when': 'playback', 'playing_same': prior.get('playing_same'),
+                        'at': datetime.now(timezone.utc).isoformat(timespec='seconds')})
+                    self.on_change()
+            return
+        match = None
+        if transition in (Transition.CHANGED, Transition.RESTARTED):
+            match = candidates[0]
+        elif transition is Transition.FIRST:
+            # No earlier read in this run (just started, restarted or switched). The track counts only if
+            # it was known not to be playing when the provider accepted it: it has started since.
+            match = next((r for r in candidates if _evidence_of(r).get('playing_same') is False), None)
+        if match is None:
+            return      # the same play continuing, a seek, or progress the provider did not report
+        evidence = {'observation': MATCHING, 'when': 'playback',
                     'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+        if transition is Transition.RESTARTED:
+            evidence['occurrence'] = 'restart'
         if self.store.record_observation(match.id, evidence):
             self._observed[match.id] = current
-            self._accepted_while.pop(match.id, None)
             self.on_status(f'Matching track observed playing for request #{match.id} ({match.title} — {match.artist}). '
                            f'Spindle cannot tell whether it is the copy it sent.')
             self.on_change()
 
-    def _sweep_accepted(self, session):
-        """Accepted requests never seen playing leave the live list after ACCEPTED_RETENTION_SECONDS,
-        so they never pile up. History says they were no longer tracked, not played."""
+    def _sweep_accepted(self):
+        """Accepted requests of append-only providers leave the live list after
+        ACCEPTED_RETENTION_SECONDS, so they never pile up. Local only: it reads the database, never
+        a provider, so it runs on time whether the provider is active, paused, unreachable or not
+        yet read since a restart. History says what Spindle saw, from the evidence kept with each
+        request (not from memory): seen playing, seen ambiguously, or never seen."""
         now = self.clock()
         if now < self._next_sweep:
             return
         self._next_sweep = now + EXPIRY_SWEEP_SECONDS
+        accepted = getattr(self.store, 'accepted', None)
+        if not callable(accepted):
+            return
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=ACCEPTED_RETENTION_SECONDS)
-        for request in self.store.queued(session.name):
-            if request.id in self._observed:
-                continue
+        for request in accepted():
             try:
                 changed = datetime.fromisoformat(request.updated_at or request.created_at)
             except ValueError:
                 continue
             if changed.tzinfo is None:
                 changed = changed.replace(tzinfo=timezone.utc)
-            if changed < cutoff and self.store.retire_observed(
-                    request.id, f'Accepted by {session.profile.display_name} but never seen playing; Spindle stopped '
-                                'tracking it.', phase='expired_unobserved'):
+            if changed >= cutoff:
+                continue
+            name = display_name(request.provider)
+            seen = _evidence_of(request).get('observation')
+            if seen == MATCHING:
+                done = self.store.retire_observed(
+                    request.id, 'A matching track was seen playing; Spindle stopped tracking it before it saw '
+                                'playback move on. It cannot tell whether it was this copy.')
+            elif seen == AMBIGUOUS:
+                done = self.store.retire_observed(
+                    request.id, f'Accepted by {name}. The same song was seen playing again, but Spindle could not '
+                                'tell a new play from a seek or replay, so it stopped tracking it.',
+                    phase='expired_unobserved')
+            else:
+                done = self.store.retire_observed(
+                    request.id, f'Accepted by {name} but never seen playing; Spindle stopped tracking it.',
+                    phase='expired_unobserved')
+            self._observed.pop(request.id, None)
+            if done:
                 self.on_change()
+
+
+MATCHING = 'matching_track_playing'
+AMBIGUOUS = 'same_track_ambiguous'
+
+
+def _fresh_health() -> dict:
+    return {'last_success': {}, 'last_problem': '', 'last_problem_at': '', 'device': 'unknown'}
+
+
+def _evidence_of(request) -> dict:
+    """The evidence stored with a request (its ``observation`` JSON), or {}."""
+    raw = getattr(request, 'observation', '') or ''
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _evidence(seen: Observation, when: str) -> dict:

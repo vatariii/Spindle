@@ -477,7 +477,7 @@ uses PKCE.
 * **Development mode** (quota modes page and the February 2026 migration guide):
   * up to 5 allowlisted users;
   * the app owner must have Premium, and the app stops if it lapses;
-  * new apps get one Client ID;
+  * new apps got one Client ID (February 2026; raised to 25 per developer account on 23 July 2026, with one shared quota; see the Stage 4 recheck);
   * search `limit` is capped at 10 (the harness already uses 10);
   * the Player and queue endpoints are unchanged;
   * extended quota is only for organizations (since 15 May 2025).

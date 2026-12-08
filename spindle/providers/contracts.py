@@ -37,6 +37,18 @@ class ProviderMismatch(ProviderError):
     """A track from one provider was offered to another."""
 
 
+class RateLimited(ProviderError):
+    """The provider asked Spindle to wait (a 429 with Retry-After, or a quota pause). Raised by reads
+    and sign-in requests as well as writes: whichever call learns it, nothing more is sent to that
+    provider until ``retry_after`` seconds have passed. ``reason`` is a short machine word."""
+
+    def __init__(self, message: str = 'The provider asked Spindle to wait.', retry_after: float = 30.0,
+                 reason: str = 'rate_limited'):
+        super().__init__(message)
+        self.retry_after = max(0.0, float(retry_after))
+        self.reason = reason
+
+
 class NotSubmitted(ProviderError):
     """Raised by a provider's ``submit`` only when it is certain nothing reached the service
     (for example it refused locally during a rate-limit pause, or could not open a connection).
@@ -174,6 +186,11 @@ class PlaybackSnapshot:
     title: str = ''
     artist: str = ''
     album: str = ''
+    # Optional signals for telling a new play of the same track from a seek or a replay
+    # (spindle.providers.occurrence). '' means the provider did not say. ``context`` is opaque and
+    # is only ever compared in memory, never stored.
+    repeat: str = ''                # 'off', 'track' or 'context'
+    context: str = ''
 
     def age(self, now: float) -> float:
         return max(0.0, now - self.observed_at)
@@ -271,13 +288,16 @@ class CallMeter:
     calls: dict = field(default_factory=dict)
     errors: dict = field(default_factory=dict)
     total_seconds: float = 0.0
+    seconds_by_operation: dict = field(default_factory=dict)
 
     def record(self, operation: str, seconds: float, error: str = '') -> None:
         self.calls[operation] = self.calls.get(operation, 0) + 1
         self.total_seconds += max(0.0, seconds)
+        self.seconds_by_operation[operation] = self.seconds_by_operation.get(operation, 0.0) + max(0.0, seconds)
         if error:
             self.errors[error] = self.errors.get(error, 0) + 1
 
     def summary(self) -> dict:
+        mean_ms = {op: round(1000 * self.seconds_by_operation.get(op, 0.0) / n, 1) for op, n in self.calls.items() if n}
         return {'calls': dict(self.calls), 'errors': dict(self.errors),
-                'seconds': round(self.total_seconds, 3)}
+                'seconds': round(self.total_seconds, 3), 'mean_ms': mean_ms}

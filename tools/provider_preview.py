@@ -95,7 +95,7 @@ def main(argv=None) -> int:
         import preview_sim as sim
         if args.list:
             for key, (title, desc) in sim.SCENARIOS.items():
-                print(f'{key:14} {title}: {desc}')
+                print(f'{key:18} {title}: {desc}')
             return 0
         if args.scenario not in sim.SCENARIOS:
             raise SystemExit(f'Unknown scenario {args.scenario!r}. Use --list.')

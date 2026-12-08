@@ -12,7 +12,7 @@ import sys
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QAbstractButton, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
+from PySide6.QtWidgets import (QAbstractButton, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMenu, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from . import anim, brand, fonts, icons
@@ -45,6 +45,140 @@ def _next_label(ctx, v, background: bool) -> str:
     if v.key == 'next':
         return 'Next in Apple Music' if background else 'In Apple Music Up Next'
     return 'Up next in Spindle'
+
+
+# ---------------------------------------------------------------------------- recovery (compact players)
+
+RECOVERY_LIMIT = 8          # requests listed in a compact menu; the rest are in the Studio
+
+
+def _menu_text(value: str) -> str:
+    """Menu labels treat '&' as a keyboard accelerator: show it as written."""
+    return (value or '').replace('&', '&&')
+
+
+def unresolved_summary(items) -> str:
+    """'2 requests need you (1 needs a look, 1 being checked)', for tooltips and spoken names."""
+    looks = sum(v.key == 'look' for v in items)
+    checking = sum(v.key == 'checking' for v in items)
+    parts = ([f'{looks} {"needs" if looks == 1 else "need"} a look'] if looks else []) + (
+        [f'{checking} being checked'] if checking else [])
+    n = len(items)
+    return f'{n} request{"s" if n != 1 else ""} {"needs" if n == 1 else "need"} you ({", ".join(parts)})'
+
+
+def fill_recovery_menu(menu, ctx) -> list:
+    """Add the requests that need the owner to ``menu``: one submenu each, with the actions Now and
+    the Studio offer for that request (through the same handler), and "Open in Studio" for the full
+    details. Returns the views listed. Held requests are not listed: they only wait."""
+    items = list(ctx.unresolved_views()) if hasattr(ctx, 'unresolved_views') else []
+    if not items:
+        quiet = menu.addAction('Nothing needs you')
+        quiet.setEnabled(False)
+        return []
+    # A plain disabled line, not addSection: the styled menu draws a section as a bare rule.
+    heading = menu.addAction(unresolved_summary(items))
+    heading.setEnabled(False)
+    color = qcolor(TEXT, 0.86)
+    for v in items[:RECOVERY_LIMIT]:
+        title = QFontMetrics(menu.font()).elidedText(v.title, Qt.TextElideMode.ElideRight, 220)
+        sub = menu.addMenu(icons.icon('diamond' if v.key == 'look' else 'search', color, 16),
+                           _menu_text(f'{title} · {v.short}'))
+        sub.setToolTipsVisible(True)
+        who = f', {v.who}' if v.who else ''
+        sub.menuAction().setToolTip(f'{v.title} by {v.artist}{who}. {v.label}')
+        sub.menuAction().setStatusTip(v.label)
+        sub.setAccessibleName(f'{v.title}: {v.short}')
+        for name, icon, label, tip, enabled in ctx.recovery_actions(v):
+            act = sub.addAction(icons.icon(icon, color, 16), _menu_text(label))
+            act.setToolTip(tip)
+            act.setStatusTip(tip)
+            act.setEnabled(enabled)
+            act.setData(name)
+            act.triggered.connect(lambda _=False, rid=v.id, n=name: ctx._request_action(rid, n))
+        sub.addSeparator()
+        studio = sub.addAction(icons.icon('studio', color, 16), 'Open in Studio')
+        studio.setToolTip('Show this request with its full details in the Studio')
+        studio.setData('studio')
+        studio.triggered.connect(lambda _=False, rid=v.id: ctx.open_request_in_studio(rid))
+    if len(items) > RECOVERY_LIMIT:
+        more = menu.addAction(f'{len(items) - RECOVERY_LIMIT} more in the Studio')
+        more.triggered.connect(lambda: ctx.show_studio_tab('look'))
+    return items[:RECOVERY_LIMIT]
+
+
+def recovery_menu(ctx, parent, window=None):
+    """The compact players' menu (right-click, or the attention control): what needs the owner, then
+    the player's own controls. A plain QMenu: arrow keys move, Enter chooses, Esc closes."""
+    menu = QMenu(parent)
+    menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    menu.setToolTipsVisible(True)
+    menu.setAccessibleName('Spindle player menu')
+    listed = fill_recovery_menu(menu, ctx)
+    if listed:
+        look = menu.addAction(icons.icon('studio', qcolor(TEXT, 0.86), 16), 'Open Needs a look in the Studio')
+        look.triggered.connect(lambda: ctx.show_studio_tab('look'))
+    if window is not None:
+        menu.addSeparator()
+        window.add_menu_actions(menu)
+    menu.listed = listed
+    return menu
+
+
+class AttentionButton(QAbstractButton):
+    """Shown only while a request needs the owner: a diamond and a count. Opens the recovery menu.
+    Like everything in the compact players it never takes keyboard focus (the game keeps it); the
+    same menu is in the tray icon's menu for keyboard use."""
+
+    def __init__(self, ctx, parent=None, height=22):
+        super().__init__(parent)
+        self.ctx = ctx
+        self.count = 0
+        self.tone = 'bad'
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedHeight(height)
+        self.hide()
+
+    def set_items(self, items):
+        self.count = len(items)
+        self.tone = 'bad' if any(v.key == 'look' for v in items) else 'wait'
+        if not items:
+            self.hide()
+            return
+        summary = unresolved_summary(items)
+        self.setToolTip(f'{summary}. Click for actions, or right-click the player.')
+        self.setAccessibleName(f'{summary}. Open the recovery menu')
+        fm = QFontMetrics(fonts.font('number_small', 11))
+        self.setFixedWidth(self.height() + 6 + fm.horizontalAdvance(str(min(self.count, 99))) + 2)
+        self.show()
+        self.update()
+
+    def enterEvent(self, event):
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        from .widgets import tone_color
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = tone_color(self.ctx.tokens(), self.tone)
+        r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        fill = QColor(color)
+        fill.setAlphaF(0.20 if (self.underMouse() or self.isDown()) else 0.12)
+        p.setPen(QPen(QColor(color.red(), color.green(), color.blue(), 110), 1))
+        p.setBrush(fill)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        side = self.height() - 10
+        icons.paint(p, 'diamond', QRectF(6, 5, side, side), color, 1.5)
+        p.setFont(fonts.font('number_small', 11))
+        p.setPen(qcolor(TEXT, 0.92))
+        p.drawText(QRectF(6 + side + 3, 0, self.width() - side - 9, self.height()),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, str(min(self.count, 99)))
+        p.end()
 
 
 # ---------------------------------------------------------------------------- rail
@@ -530,6 +664,7 @@ class Compact(QWidget):
         self.field = Field(ctx.atmosphere, self, surface='compact')
         self.field.setGeometry(0, 0, size.width(), size.height())
         self._drag = None
+        self.menu = None            # the last menu opened (right-click or the attention control)
         self.on_top = getattr(ctx.prefs, f'{name}_on_top', True)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.on_top)
 
@@ -578,21 +713,48 @@ class Compact(QWidget):
     def lights(self):
         return self.ctx.light_states()
 
+    # Recovery: the same requests and actions as Now and the Studio, without a dashboard here.
+    def contextMenuEvent(self, event):
+        self.show_menu(event.globalPos())
+
+    def show_menu(self, pos=None):
+        """Open the player's menu at ``pos`` (global), or under the attention control."""
+        menu = recovery_menu(self.ctx, self, window=self)
+        if hasattr(self.ctx, 'style_dialog'):
+            self.ctx.style_dialog(menu)
+        if pos is None:
+            anchor = self.attention if self.attention.isVisible() else self
+            pos = anchor.mapToGlobal(QPoint(0, anchor.height() + 2))
+        self.menu = menu
+        menu.popup(pos)
+        return menu
+
+    def add_menu_actions(self, menu):
+        top = menu.addAction(icons.icon('pin', qcolor(TEXT, 0.86), 16), 'Keep on top')
+        top.setCheckable(True)
+        top.setChecked(self.on_top)
+        top.toggled.connect(self.pin.setChecked)
+        menu.addAction(icons.icon('expand', qcolor(TEXT, 0.86), 16), 'Open the dashboard', self.expand.emit)
+
+    def _place_attention(self, items):
+        self.attention.set_items(items)
+
 
 class StatusStrip(QWidget):
     """Twitch, delivery, requests waiting and attention, as shapes with tooltips, not colour alone."""
 
     ICONS = {'twitch': 'twitch', 'delivery': 'delivery', 'waiting': 'studio', 'attention': 'diamond'}
 
-    def __init__(self, ctx, parent=None, size=16):
+    def __init__(self, ctx, parent=None, size=16, skip=()):
         super().__init__(parent)
         self.ctx = ctx
         self.size_px = size
+        self.skip = tuple(skip)     # items another control shows (the compact players' attention control)
         self.items = []
         self.setMouseTracking(True)
 
     def refresh(self):
-        self.items = self.ctx.status_items()
+        self.items = [item for item in self.ctx.status_items() if item[0] not in self.skip]
         names = '; '.join(label for _key, _state, _count, label in self.items)
         self.setAccessibleName('Status: ' + names)
         width = sum(self.size_px + (12 if count else 0) + 8 for _k, _s, count, _l in self.items)
@@ -698,7 +860,9 @@ class MiniWindow(Compact):
         self.progress.setGeometry(22, 404, 276, 30)
         self.next_line = NextLine(ctx, self)
         self.next_line.setGeometry(14, 436, 292, 38)
-        self.status = StatusStrip(ctx, self)
+        self.status = StatusStrip(ctx, self, skip=('attention',))
+        self.attention = AttentionButton(ctx, self)
+        self.attention.clicked.connect(lambda: self.show_menu())
         self.badge = _badge(ctx, self, short=True)
         if self.badge is not None:
             self.badge.move(104, 11)
@@ -719,8 +883,15 @@ class MiniWindow(Compact):
             _elide(self.album, track.album, 276)       # shown only when the player reports one
         self.progress.setVisible(track is not None)
         self.status.refresh()
-        self.next_line.refresh(self.status.width())
+        self._place_attention(ctx.unresolved_views() if hasattr(ctx, 'unresolved_views') else [])
+        reserved = self.status.width() + (self.attention.width() + 6 if self.attention.isVisible() else 0)
+        self.next_line.refresh(reserved)
         self.status.move(self.WIDTH - 16 - self.status.width(), 436 + (38 - self.status.height()) // 2)
+        self.attention.move(self.status.x() - 6 - self.attention.width(), 436 + (38 - self.attention.height()) // 2)
+
+    def add_menu_actions(self, menu):
+        super().add_menu_actions(menu)
+        menu.addAction(icons.icon('micro', qcolor(TEXT, 0.86), 16), 'Micro player', self.smaller.emit)
 
 
 class NextLine(QWidget):
@@ -799,7 +970,9 @@ class MicroWindow(Compact):
         self.times = text('', 'number_small', 'muted')
         self.times.setParent(self)
         self.times.setGeometry(288, 78, 84, 20)
-        self.status = StatusStrip(ctx, self, size=14)
+        self.status = StatusStrip(ctx, self, size=14, skip=('attention',))
+        self.attention = AttentionButton(ctx, self, height=20)
+        self.attention.clicked.connect(lambda: self.show_menu())
         self.pin = IconButton('pin', 'Keep on top', 26, self, checkable=True)
         self.pin.setChecked(self.on_top)
         self.pin.toggled.connect(self.set_on_top)
@@ -854,4 +1027,11 @@ class MicroWindow(Compact):
         self.progress.setVisible(track is not None)
         self.status.refresh()
         self.status.move(122, 98)
+        self._place_attention(ctx.unresolved_views() if hasattr(ctx, 'unresolved_views') else [])
+        self.attention.move(122 + self.status.width() + 2, 98)
         self._tick_times()
+
+    def add_menu_actions(self, menu):
+        super().add_menu_actions(menu)
+        if hasattr(self.ctx, 'open_mini'):
+            menu.addAction(icons.icon('mini', qcolor(TEXT, 0.86), 16), 'Mini player', self.ctx.open_mini)

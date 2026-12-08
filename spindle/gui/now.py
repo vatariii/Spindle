@@ -348,6 +348,12 @@ class CommandField(QLineEdit):
         self._just_ran = False
         self.clear()
 
+    def refresh_actions(self):
+        """The actions changed (for example a provider's own): offer the current ones."""
+        model = self.completer().model()
+        if hasattr(model, 'setStringList'):
+            model.setStringList(sorted(self.actions))
+
     def run_or_none(self) -> bool:
         if getattr(self, '_just_ran', False):
             return True

@@ -40,6 +40,7 @@ HELP = """\
 Commands
   status            sign-in state, mode and call count
   login             sign in to Spotify in your browser (live mode)
+  refresh           prove the saved sign-in still works (one token refresh; prints no token)
   unlink            forget the sign-in on this PC
   devices           your Spotify devices (never switches them)
   now               what is playing
@@ -50,6 +51,7 @@ Commands
   check             look at the queue for the last unresolved add (observes only, never resends)
   forget, resolve   stop tracking it once you have looked in Spotify (sends nothing, undoes nothing)
   stats             calls made this session, by type, without their content
+  report            a sanitized pass/fail summary to paste into notes (no songs, IDs, devices, tokens)
   quit
 Mock mode only
   fault <kind>      make the next add fail: lost, timeout, connect, 503, 429, quota, no_device,
@@ -104,8 +106,14 @@ class Harness:
     def cmd_status(self, _):
         store = 'Windows Credential Manager' if self.auth.store.persistent else 'memory only (forgotten on exit)'
         paused = self.client.pause.remaining()
+        if not self.auth.signed_in:
+            state = 'no'
+        elif self.auth.used_this_run:
+            state = 'yes (used this run)'
+        else:
+            state = 'a saved sign-in was found but has not been used this run; run "refresh" to test it'
         lines = [f'Mode: {self.mode}{" (pretend Spotify, no network)" if self.mode == "mock" else ""}',
-                 f'Signed in: {"yes" if self.auth.signed_in else "no"}; sign-in kept in {store}',
+                 f'Signed in: {state}; sign-in kept in {store}',
                  f'Spotify calls this session: {sum(self.client.meter.calls.values())}']
         if self.auth.storage_warning:
             lines.append(self.auth.storage_warning)
@@ -139,6 +147,36 @@ class Harness:
             on_ready()
             return CallbackResult(code='mock-code')
         self.auth.login(self.port, config.CALLBACK_PATH, wait=wait)
+
+    def cmd_refresh(self, _):
+        facts = self.auth.refresh_now()
+        minutes = facts['expires_in'] // 60
+        return [f'Refresh worked: Spotify issued a new access token (valid about {minutes} min). '
+                + ('It also replaced the refresh token, and the new one was saved. ' if facts['rotated'] else
+                   'The refresh token was kept. ')
+                + f'The sign-in is kept in {facts["kept_in"]}.']
+
+    def cmd_report(self, _):
+        """Outcome categories and counts only: safe to copy into notes or a review."""
+        s = self.client.meter.summary()
+        calls = ', '.join(f'{k} {v}' for k, v in sorted(s['calls'].items())) or 'none'
+        latency = ', '.join(f'{k} {v} ms' for k, v in sorted(s['mean_ms'].items())) or 'none'
+        errors = ', '.join(f'{k} {v}' for k, v in sorted(s['errors'].items())) or 'none'
+        outcomes = ', '.join(f'{k} {v}' for k, v in sorted(self.session.outcomes.items())) or 'none'
+        scopes = ', '.join(self.auth.granted_scopes) or 'not signed in this run'
+        pause = self.client.pause.remaining()
+        return ['Sanitized report (no songs, IDs, device names, account details or tokens)',
+                f'  mode: {self.mode}',
+                f'  sign-in kept in: {"Windows Credential Manager" if self.auth.store.persistent else "memory only"}',
+                f'  scopes granted: {scopes}',
+                f'  refresh proven this run: {"yes" if self.auth.refresh_checked else "no"}'
+                f' (refreshes {self.auth.refreshes}, refresh token replaced {self.auth.rotations}x)',
+                f'  calls by type: {calls}',
+                f'  mean time per call: {latency}',
+                f'  errors by kind: {errors}',
+                f'  add outcomes: {outcomes}',
+                f'  unresolved add: {"yes" if self.session.blocked else "no"}',
+                f'  waiting on a pause now: {"yes (" + ("quota" if self.client.pause.quota else "rate") + ")" if pause > 0 else "no"}']
 
     def cmd_unlink(self, _):
         return [self.auth.unlink().message]
@@ -212,19 +250,27 @@ class Harness:
 
 # ----------------------------------------------------------------------------------------------
 def build_mock(ask=input, say=print) -> Harness:
+    from . import limits
     mock = MockSpotify()
-    auth = Auth(MOCK_CLIENT_ID, config.Config().redirect_uri, mock.transport, open_browser=lambda url: True)
-    client = SpotifyClient(auth, mock.transport, sleep=lambda s: None)
+    pause = limits.Pause()          # one pause for sign-in and API calls alike
+    auth = Auth(MOCK_CLIENT_ID, config.Config().redirect_uri, mock.transport, open_browser=lambda url: True,
+                pause=pause)
+    client = SpotifyClient(auth, mock.transport, sleep=lambda s: None, pause=pause)
     return Harness('mock', auth, client, mock, ask=ask, say=say)
 
 
 def build_live(cfg: config.Config, ask=input, say=print) -> Harness:
+    from . import limits
     from .tokens import open_store
     from .transport import RequestsTransport
     transport = RequestsTransport()
-    auth = Auth(cfg.client_id, cfg.redirect_uri, transport, store=open_store(cfg.client_id))
+    # One pause shared by sign-in (token endpoint) and API calls: a 429 or QUOTA_EXCEEDED learned
+    # by either stops both, so the harness never keeps calling while Spotify asked it to wait.
+    pause = limits.Pause()
+    auth = Auth(cfg.client_id, cfg.redirect_uri, transport, store=open_store(cfg.client_id), pause=pause)
     note = UnresolvedNote(config.folder() / 'unresolved.json')
-    return Harness('live', auth, SpotifyClient(auth, transport), port=cfg.port, ask=ask, say=say, note=note)
+    return Harness('live', auth, SpotifyClient(auth, transport, pause=pause), port=cfg.port, ask=ask, say=say,
+                   note=note)
 
 
 DEMO = ('status', 'login', 'devices', 'now', 'find lanterns', 'add 2', 'queue',

@@ -14,6 +14,10 @@ from .widgets import Panel, Segmented, button, hbox, rule, text, tone_color, vbo
 ROLE = Qt.ItemDataRole.UserRole + 7
 
 
+APPLE_FOOTNOTE = ('“Confirmed” means Spindle read the song in Apple Music’s Playing Next after placing it. '
+                  'Requests you add yourself are not counted as viewers.')
+
+
 class ActivityModel(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -109,12 +113,15 @@ class ActivityPage(QWidget):
         side.setMinimumWidth(300)
         col = vbox(side, (22, 22, 22, 22), 10)
         col.addWidget(text('Diagnostics', 'body_strong'))
-        col.addWidget(text('Inspect Apple Music saves a read-only, privacy-redacted report of its controls, so delivery '
-                           'problems can be diagnosed. It never changes playback and nothing is uploaded.',
-                           'small', 'muted', wrap=True))
+        self.inspect_note = text('Inspect Apple Music saves a read-only, privacy-redacted report of its controls, so '
+                                 'delivery problems can be diagnosed. It never changes playback and nothing is uploaded.',
+                                 'small', 'muted', wrap=True)
+        col.addWidget(self.inspect_note)
         self.inspect_button = button('Inspect Apple Music', icon='inspect')
         self.folder_button = button('Open diagnostics folder', icon='folder')
         col.addWidget(self.inspect_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.provider_box = vbox(spacing=0)       # provider diagnostics (only while another provider is active)
+        col.addLayout(self.provider_box)
         col.addWidget(self.folder_button, 0, Qt.AlignmentFlag.AlignLeft)
         col.addSpacing(10)
         col.addWidget(rule())
@@ -124,6 +131,13 @@ class ActivityPage(QWidget):
         col.addWidget(self.recap)
         col.addStretch(1)
         outer.addWidget(side)
+
+    def show_apple_diagnostics(self, shown: bool):
+        self.inspect_note.setVisible(shown)
+        self.inspect_button.setVisible(shown)
+
+    def set_provider_panel(self, panel):
+        self.provider_box.addWidget(panel)
 
     def refresh(self):
         entries = self.ctx.activity_entries()
@@ -206,6 +220,7 @@ class StatsPage(QWidget):
         outer.addSpacing(18)
         numbers = hbox(spacing=0)
         self.values = {}
+        self.captions = {}
         for key, caption in (('received', 'requests received'), ('confirmed', 'confirmed in Apple Music'),
                              ('played', 'played'), ('removed', 'removed in Spindle'),
                              ('requesters', 'viewers requested songs')):
@@ -213,7 +228,8 @@ class StatsPage(QWidget):
             value = text('0', 'number', None)
             value.setFont(fonts.font('number', 44, 400))
             cell.addWidget(value)
-            cell.addWidget(text(caption, 'small', 'muted'))
+            self.captions[key] = text(caption, 'small', 'muted')
+            cell.addWidget(self.captions[key])
             numbers.addLayout(cell, 1)
             self.values[key] = value
         outer.addLayout(numbers)
@@ -226,10 +242,19 @@ class StatsPage(QWidget):
         lists.addWidget(self.artists, 1)
         lists.addWidget(self.requesters, 1)
         outer.addLayout(lists, 1)
-        outer.addWidget(text('“Confirmed” means Spindle read the song in Apple Music’s Playing Next after placing it. '
-                             'Requests you add yourself are not counted as viewers.', 'caption', 'faint', wrap=True))
+        self.footnote = text(APPLE_FOOTNOTE, 'caption', 'faint', wrap=True)
+        outer.addWidget(self.footnote)
 
     def refresh(self):
+        # Only Apple Music can confirm a placement. With another provider active the number still
+        # counts earlier Apple Music confirmations, and the wording says so.
+        name = getattr(self.ctx, 'player_name', lambda: 'Apple Music')()
+        apple = name == 'Apple Music'
+        self.captions['confirmed'].setText('confirmed in Apple Music' if apple else 'confirmed in Apple Music (earlier)')
+        self.footnote.setText(APPLE_FOOTNOTE if apple else (
+            f'“Confirmed” applies to Apple Music only: Spindle read the song in its Playing Next after placing it. '
+            f'{name} only accepts adds, so its requests are never counted as confirmed. '
+            'Requests you add yourself are not counted as viewers.'))
         stats = self.ctx.stats_for(self.window_choice.value())
         for key, widget in self.values.items():
             widget.setText(str(getattr(stats, key)))

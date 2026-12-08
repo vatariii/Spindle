@@ -10,7 +10,7 @@ import time
 from typing import Callable, Iterable, Optional
 
 from .contracts import (Availability, Capability, Device, Outcome, PlaybackSnapshot, ProviderError,
-                        ProviderId, ProviderTrack, Provenance, QueueSnapshot, Rating, SubmitResult,
+                        ProviderId, ProviderTrack, Provenance, QueueSnapshot, RateLimited, Rating, SubmitResult,
                         SYNTHETIC, TrackRef, Unsupported, require)
 
 _SONGS = (
@@ -27,9 +27,14 @@ _SONGS = (
 ALL_CAPABILITIES = frozenset({Capability.SEARCH, Capability.RESOLVE_LINK, Capability.PLAYBACK_SNAPSHOT,
                               Capability.DEVICES, Capability.READ_QUEUE, Capability.ADD_TO_QUEUE})
 
-# Failures a test can ask for on the next submission.
+# Failures a test can ask for on the next submission, or (READ_FAULTS) on the next read.
+READ_FAULTS = ('queue_unreadable', 'read_rate_limited', 'read_failed')
 FAULTS = ('not_sent', 'rejected', 'no_device', 'rate_limited', 'lost_after_write', 'lost_before_write',
-          'unavailable', 'server_error', 'raise_after_write', 'queue_unreadable')
+          'unavailable', 'server_error', 'raise_after_write', 'access_expired', 'restricted_device') + READ_FAULTS
+
+
+# How the synthetic sign-in stands. Only 'connected' can read or send; the rest refuse locally.
+CONNECTION_STATES = ('connected', 'pending', 'signed_out', 'denied', 'expired')
 
 
 class FakeProvider:
@@ -49,6 +54,12 @@ class FakeProvider:
         self.devices_list = [Device('dev-desk', 'Desk speakers', 'computer', active=True)]
         self.current: Optional[ProviderTrack] = self.catalog['syn0001']
         self.upcoming: list[ProviderTrack] = []
+        # Simulated playback position. Tests move it by hand; nothing advances on its own.
+        self.progress_ms: Optional[int] = 0
+        self.paused = False
+        self.repeat = ''                # '' (not reported), 'off', 'track' or 'context'
+        self.context = ''
+        self.connection_state = 'connected'
         self.submissions = 0        # every call that reached submit(), whatever happened
         self._faults: list[str] = []
 
@@ -57,6 +68,19 @@ class FakeProvider:
         if fault not in FAULTS:
             raise ValueError(fault)
         self._faults.append(fault)
+
+    def set_connection(self, state: str) -> None:
+        if state not in CONNECTION_STATES:
+            raise ValueError(state)
+        self.connection_state = state
+
+    def connection(self) -> str:
+        """The simulated sign-in state (see CONNECTION_STATES). Reading it calls nothing."""
+        return self.connection_state
+
+    def _require_connection(self) -> None:
+        if self.connection_state != 'connected':
+            raise ProviderError('Not signed in.')
 
     def track(self, native_id: str) -> ProviderTrack:
         return self.catalog[native_id]
@@ -68,6 +92,18 @@ class FakeProvider:
     def set_device_active(self, active: bool) -> None:
         self.devices_list = [Device(d.native_id, d.name, d.kind, active=active, restricted=d.restricted)
                              for d in self.devices_list]
+
+    def set_device_restricted(self, restricted: bool) -> None:
+        self.devices_list = [Device(d.native_id, d.name, d.kind, active=d.active, restricted=restricted)
+                             for d in self.devices_list]
+
+    def _read_fault(self, names) -> None:
+        """Raise the next read failure a test asked for, if it is one of ``names``."""
+        if self._faults and self._faults[0] in names:
+            fault = self._faults.pop(0)
+            if fault == 'read_rate_limited':
+                raise RateLimited('Too many requests.', 30.0)
+            raise ProviderError('The provider could not be read.')
 
     # Provider surface ------------------------------------------------------------------------
     def search(self, query: str, limit: int = 10) -> list[ProviderTrack]:
@@ -90,10 +126,13 @@ class FakeProvider:
 
     def playback(self) -> Optional[PlaybackSnapshot]:
         require(self, Capability.PLAYBACK_SNAPSHOT)
+        self._require_connection()
+        self._read_fault(('read_rate_limited', 'read_failed'))
         active = next((d for d in self.devices_list if d.active), None)
         if active is None:
             return None
-        return PlaybackSnapshot(self.id, self.clock(), self.current, self.current is not None, 0, active)
+        return PlaybackSnapshot(self.id, self.clock(), self.current, self.current is not None and not self.paused,
+                                self.progress_ms, active, repeat=self.repeat, context=self.context)
 
     def devices(self) -> list[Device]:
         require(self, Capability.DEVICES)
@@ -101,9 +140,8 @@ class FakeProvider:
 
     def queue(self) -> QueueSnapshot:
         require(self, Capability.READ_QUEUE)
-        if self._faults and self._faults[0] == 'queue_unreadable':
-            self._faults.pop(0)
-            raise ProviderError('The queue could not be read.')
+        self._require_connection()
+        self._read_fault(READ_FAULTS)
         shown = self.upcoming if self.queue_view_limit is None else self.upcoming[:self.queue_view_limit]
         complete = self.queue_view_limit is None or len(self.upcoming) <= self.queue_view_limit
         return QueueSnapshot(self.id, self.clock(), self.current, tuple(shown), complete)
@@ -117,15 +155,26 @@ class FakeProvider:
         if capability is not Capability.ADD_TO_QUEUE:
             raise Unsupported(capability.value)
         self.submissions += 1
-        fault = self._faults.pop(0) if self._faults and self._faults[0] != 'queue_unreadable' else ''
+        fault = self._faults.pop(0) if self._faults and self._faults[0] not in READ_FAULTS else ''
         track = self.catalog.get(ref.native_id)
         if fault == 'not_sent':
             return SubmitResult(Outcome.NOT_SENT, 'Could not reach the provider.', ref, detail='connect_failed')
+        if self.connection_state != 'connected':
+            # Refused locally before anything is sent: there is no sign-in to send with.
+            word = 'access_expired' if self.connection_state == 'expired' else 'signed_out'
+            return SubmitResult(Outcome.NOT_SENT, 'Not signed in. Reconnect to continue.', ref, detail=word)
+        if fault == 'access_expired':
+            # Refused locally: the sign-in has to be renewed before anything can be sent.
+            return SubmitResult(Outcome.NOT_SENT, 'The sign-in has expired. Reconnect to continue.', ref,
+                                detail='access_expired')
         if fault == 'rate_limited':
             return SubmitResult(Outcome.REJECTED, 'Too many requests.', ref, retry_after=30.0, detail='rate_limited')
         if fault == 'no_device' or not any(d.active for d in self.devices_list):
             return SubmitResult(Outcome.REJECTED, 'No active device. Start playback on a device first.', ref,
                                 detail='no_active_device')
+        if fault == 'restricted_device' or any(d.active and d.restricted for d in self.devices_list):
+            return SubmitResult(Outcome.REJECTED, 'The active device does not accept remote commands.', ref,
+                                detail='restricted_device')
         if fault == 'rejected':
             return SubmitResult(Outcome.REJECTED, 'The provider refused the request.', ref, detail='refused')
         if fault == 'unavailable' or track is None or track.availability is Availability.UNAVAILABLE:
@@ -149,3 +198,4 @@ class FakeProvider:
     def advance(self) -> None:
         """The current song ends and the next queued one starts."""
         self.current = self.upcoming.pop(0) if self.upcoming else None
+        self.progress_ms = 0

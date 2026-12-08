@@ -62,6 +62,8 @@ class Auth:
         self._generation = 0            # bumped by unlink, so a sign-in that finishes later is dropped
         self._unlinked = False          # after unlink, never refresh from the store until a new sign-in
         self.refreshes = 0
+        self.refresh_checked = False    # a refresh actually succeeded in this run (not just a saved token)
+        self.rotations = 0              # refresh answers that carried a new refresh token
         self.storage_warning = ''
 
     # Sign-in -------------------------------------------------------------------------------
@@ -99,7 +101,30 @@ class Auth:
 
     # Tokens --------------------------------------------------------------------------------
     @property
+    def granted_scopes(self) -> tuple:
+        """The scope names Spotify granted for the current access token (names only)."""
+        tokens = self._tokens
+        return tuple(sorted(tokens.scope)) if tokens is not None else ()
+
+    @property
+    def used_this_run(self) -> bool:
+        return self._tokens is not None and bool(self._tokens.access_token)
+
+    def refresh_now(self) -> dict:
+        """Prove that the saved sign-in still works: one refresh-token call, even if the access token
+        is fresh. Returns plain facts (no token): whether Spotify rotated the refresh token, how long
+        the new access token lasts, and where the sign-in is kept."""
+        with self._lock:
+            before = self.rotations
+            tokens = self._refresh_locked()
+            rotated = self.rotations > before
+        return {'rotated': rotated, 'expires_in': max(0, int(tokens.expires_at - self.clock())),
+                'kept_in': 'Windows Credential Manager' if self.store.persistent else 'memory only'}
+
+    @property
     def signed_in(self) -> bool:
+        """True when there is a sign-in to use: a token from this run, or a saved refresh token. A saved
+        token is only a promise until a refresh succeeds (see ``refresh_checked``)."""
         if self._tokens is not None:
             return True
         if self._unlinked:
@@ -152,6 +177,10 @@ class Auth:
             raise AuthRequired('Spotify did not grant: ' + ', '.join(sorted(missing)) + '. Sign in again and allow '
                                'all three permissions.')
         self._tokens = tokens
+        if previous_refresh:
+            self.refresh_checked = True
+            if tokens.refresh_token != previous_refresh:
+                self.rotations += 1
         if tokens.refresh_token != previous_refresh:
             self._save_locked(tokens.refresh_token)
         return tokens

@@ -63,10 +63,13 @@ APPLE_SONGS = (
 
 ACCESS_REASONS = {
     'signed_out': 'Not connected. Connect the provider first.',
-    'connecting': 'Waiting for you to approve access in the browser.',
+    'pending': 'Waiting for you to approve access (simulated).',
     'expired': 'Access expired. Reconnect to continue.',
-    'refused': 'Permission was refused. Reconnect and approve access.',
+    'denied': 'Permission was refused. Reconnect and approve access.',
 }
+# The panel's older words for the connection states (FakeProvider's own words on the right).
+LEGACY_ACCESS = {'connecting': 'pending', 'refused': 'denied'}
+SHOWN_ACCESS = {v: k for k, v in LEGACY_ACCESS.items()}
 
 
 class PreviewClock:
@@ -107,7 +110,7 @@ class PreviewProvider(FakeProvider):
 
     def reset(self) -> None:
         with self.lock:
-            self.access = 'connected'
+            self.connection_state = 'connected'
             self.devices_list = [Device('dev-desk', 'Desk speakers', 'computer', active=True)]
             self.current = self.catalog['syn0002']
             self.upcoming = []
@@ -117,9 +120,15 @@ class PreviewProvider(FakeProvider):
             self._faults.clear()
 
     # Panel controls -------------------------------------------------------------------------
+    # The connection is FakeProvider's own (connection() / set_connection()), so the window's
+    # diagnostics read the same state the provider refuses with. ``access`` keeps the panel's words.
+    @property
+    def access(self) -> str:
+        return SHOWN_ACCESS.get(self.connection_state, self.connection_state)
+
     def set_access(self, state: str) -> None:
         with self.lock:
-            self.access = state
+            self.set_connection(LEGACY_ACCESS.get(state, state))
 
     def set_device(self, state: str) -> None:
         """'active', 'none' (no active device) or 'restricted'."""
@@ -172,19 +181,30 @@ class PreviewProvider(FakeProvider):
     # Provider surface -------------------------------------------------------------------------
     def search(self, query, limit=10):
         with self.lock:
-            if self.access != 'connected':
-                raise ProviderError(ACCESS_REASONS.get(self.access, 'Not connected.'))
+            if self.connection_state != 'connected':
+                raise ProviderError(ACCESS_REASONS.get(self.connection_state, 'Not connected.'))
             return super().search(query, limit)
 
     def resolve(self, link):
         with self.lock:
-            if self.access != 'connected':
-                raise ProviderError(ACCESS_REASONS.get(self.access, 'Not connected.'))
+            if self.connection_state != 'connected':
+                raise ProviderError(ACCESS_REASONS.get(self.connection_state, 'Not connected.'))
             return super().resolve(link)
 
     def playback(self):
+        """The worker's read: refused without a connection, and it takes an armed read fault
+        (a rate limit, or a failed read)."""
         with self.lock:
-            if self.access != 'connected':
+            if self.connection_state != 'connected':
+                raise ProviderError(ACCESS_REASONS.get(self.connection_state, 'Not connected.'))
+            self._read_fault(('read_rate_limited', 'read_failed'))
+            return self.peek()
+
+    def peek(self):
+        """What the simulated player is doing, for the preview's own media monitor. It never takes a
+        fault meant for the worker's reads."""
+        with self.lock:
+            if self.connection_state != 'connected':
                 return None
             active = next((d for d in self.devices_list if d.active), None)
             if active is None:
@@ -198,20 +218,12 @@ class PreviewProvider(FakeProvider):
 
     def queue(self):
         with self.lock:
-            if self.access != 'connected':
-                raise ProviderError(ACCESS_REASONS.get(self.access, 'Not connected.'))
-            return super().queue()
+            return super().queue()          # refuses without a connection; takes armed read faults
 
     def submit(self, ref, capability):
         with self.lock:
-            if self.access != 'connected':
-                # Refused before anything left this PC: provably nothing was added.
-                raise NotSubmitted(ACCESS_REASONS.get(self.access, 'Not connected.'))
-            active = next((d for d in self.devices_list if d.active), None)
-            if active is not None and active.restricted:
-                self.submissions += 1
-                return SubmitResult(Outcome.REJECTED, 'This device does not take remote requests. Pick another '
-                                    'device.', ref, detail='restricted_device')
+            # Without a connection FakeProvider refuses before sending (NOT_SENT, 'signed_out' or
+            # 'access_expired'): provably nothing was added. A restricted device is refused too.
             return super().submit(ref, capability)
 
 
@@ -471,7 +483,7 @@ class PreviewMonitor:
                     return None, 0, ''
                 return (replace(t, playing=not w.apple_bridge.paused, source='Apple Music (simulated)'),
                         w.apple_bridge.elapsed_ms(), f'apple_music:{t.track_id}')
-        snap = w.provider.playback()
+        snap = w.provider.peek()
         if snap is None or snap.item is None:
             return None, 0, ''
         item = snap.item
@@ -569,6 +581,29 @@ class PreviewWorld:
     def publish(self):
         if self.monitor is not None:
             self.monitor.publish()
+
+    def new_session(self) -> ProviderSession:
+        """A new session for the same simulated provider, as a renewed sign-in would make."""
+        profile = self.synthetic_session.profile
+        session = ProviderSession.synthetic(profile, ProviderCatalog(self.provider, profile.display_name),
+                                            self.provider, allow_synthetic=True)
+        return ensure_usable(session)
+
+    def reconnect(self):
+        """Connect again with a new session. While the provider is active this goes through the
+        runtime as a reconnect: never blocked by its unresolved requests, and any wait it asked for
+        still applies. Returns the switch summary, or None when it is not the active provider."""
+        old = self.synthetic_session
+        session = self.new_session()
+        with self.provider.lock:
+            self.provider.set_connection('connected')
+        if self.runtime.session is old:
+            summary = self.window.switch_provider(session)      # raises ProviderSwitchBlocked if refused
+            self.synthetic_session = session
+            return summary
+        session.inherit_pause(old)
+        self.synthetic_session = session
+        return None
 
 
 def write_profile(folder: Path) -> None:
@@ -764,7 +799,23 @@ SCENARIOS = {
                   'No active playback device. The provider refuses adds, which proves nothing was added; Spindle '
                   'retries later.'),
     'reconnect': ('Reconnect needed',
-                  'Access expired. Adds are refused before anything is sent. Reconnect from the panel.'),
+                  'Access expired. Adds are refused before anything is sent. Reconnect from the panel: a new '
+                  'session for the same provider, and every request stays where it is.'),
+    'signed_out': ('Signed out',
+                   'Not connected. Requests wait in line and nothing is sent. Connect from the panel.'),
+    'connection_pending': ('Connection pending',
+                           'Spindle is waiting for you to approve access. Approve or deny it from the panel.'),
+    'consent_denied': ('Consent denied',
+                       'Access was denied. Nothing is connected or sent. Reconnect and approve from the panel.'),
+    'restricted_device': ('Restricted device',
+                          'Connected, but the device does not take remote requests. Adds are refused (nothing was '
+                          'added). Choose an active device in the panel.'),
+    'quota_read': ('Quota pause (read)',
+                   'Connected. The next playback read answers "too many requests", so Spindle pauses 30 s and sends '
+                   'nothing meanwhile.'),
+    'uncertain': ('Uncertain adds',
+                  'One add is being checked and another needs a look. The compact players list both, with Check '
+                  'queue, Mark played, Mark resolved and (once Spindle stopped checking) Retry anyway.'),
     'missing_art': ('Missing art',
                     'The playing song has no cover and no known length; requests without covers too.'),
     'long_titles': ('Long titles',
@@ -794,7 +845,7 @@ def apply_scenario(world: PreviewWorld, key: str) -> None:
             with session.lock:
                 session.paused_until, session.pause_reason = 0.0, ''
     if world.runtime.session is not target:
-        world.runtime.switch(target)       # nothing is unresolved now, so this never blocks
+        window.switch_provider(target)     # nothing is unresolved now, so this never blocks
     seed = Seeder(world)
     with worker._attempt_lock:
         _seed(world, seed, key)
@@ -870,6 +921,31 @@ def _seed(world: PreviewWorld, seed: Seeder, key: str) -> None:
         p.play('syn0002')
         p.set_access('expired')
         seed.pending('synthetic', 'syn0003', 'marlowe')
+        return
+    if key in ('signed_out', 'connection_pending', 'consent_denied'):
+        p.play('syn0002')
+        p.set_connection({'signed_out': 'signed_out', 'connection_pending': 'pending',
+                          'consent_denied': 'denied'}[key])
+        seed.pending('synthetic', 'syn0003', 'marlowe')
+        seed.pending('synthetic', 'syn0007', 'harbourlight')
+        return
+    if key == 'restricted_device':
+        p.play('syn0002')
+        p.set_device('restricted')
+        seed.pending('synthetic', 'syn0003', 'marlowe')
+        return
+    if key == 'quota_read':
+        p.play('syn0002')
+        seed.accepted('syn0004', 'quietfox')
+        seed.pending('synthetic', 'syn0003', 'marlowe')
+        p.fail_next('read_rate_limited')        # the worker's next playback read
+        return
+    if key == 'uncertain':
+        p.play('syn0002')
+        p.external_add('syn0005')
+        seed.uncertain('syn0005', 'quietfox', quarantined=True)
+        seed.uncertain('syn0010', 'a_viewer_with_an_exceptionally_long_twitch_name')
+        seed.pending('synthetic', 'syn0004', 'marlowe')
         return
     if key == 'missing_art':
         p.play('syn0009')

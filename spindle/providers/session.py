@@ -122,6 +122,16 @@ class ProviderSession:
             if until > self.paused_until:
                 self.paused_until, self.pause_reason = until, reason
 
+    def inherit_pause(self, other: 'ProviderSession') -> None:
+        """A replacement session for the same provider keeps the wait the provider asked for."""
+        if other is self or other.name != self.name:
+            return
+        with other.lock:
+            until, reason = other.paused_until, other.pause_reason
+        with self.lock:
+            if until > self.paused_until:
+                self.paused_until, self.pause_reason = until, reason
+
     def paused_for(self, clock=time.monotonic) -> float:
         with self.lock:
             return max(0.0, self.paused_until - clock())
