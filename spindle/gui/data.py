@@ -32,7 +32,7 @@ class RequestView:
     created: str = ''        # local HH:MM the request arrived
     url: str = ''
     track_id: str = ''
-    actions: tuple = ()      # subset of: open, played, remove, wake, check
+    actions: tuple = ()      # subset of ACTION_ORDER: open, wake, check, played, retry, resolve, remove
     duration_ms: int = 0
     viewer: str = ''         # the requester's name as stored, for search
     status: str = ''         # the store's own status and delivery phase, unchanged
@@ -40,23 +40,126 @@ class RequestView:
     position: int = 0        # 1-based place in Spindle's order
     provider: str = 'apple_music'
     artwork_id: str = ''     # an Apple Music catalog ID for cover art, or '' (other providers have none here)
+    expect: tuple = ()       # (status, delivery_phase) as shown: the owner's actions compare and set against it
+    art_key: str = ''        # cover key: the Apple catalog ID, or 'provider:id' (never looked up at Apple)
+
+
+APPLE = 'apple_music'
+ACTION_ORDER = ('open', 'wake', 'check', 'played', 'retry', 'resolve', 'remove')
+_APPLE_URLS = ('https://music.apple.com/', 'https://itunes.apple.com/')
 
 
 def _artwork_id(request) -> str:
     # Cover art is fetched from Apple's catalog by ID, so only an Apple Music ID may be used.
-    return request.track_id if getattr(request, 'provider', 'apple_music') == 'apple_music' else ''
+    return request.track_id if getattr(request, 'provider', APPLE) == APPLE else ''
+
+
+def art_key(provider: str, track_id: str) -> str:
+    """The key a request's cover is kept under. Apple Music covers use the bare catalog ID (digits);
+    any other provider's are scoped by provider name, so they can never meet Apple's cache or be
+    looked up there."""
+    track_id = str(track_id or '')
+    if not track_id:
+        return ''
+    return track_id if (provider or APPLE) == APPLE else f'{provider}:{track_id}'
+
+
+def player_of(v) -> str:
+    """The display name of a request view's provider ('Apple Music' unless it says otherwise)."""
+    return display_name(getattr(v, 'provider', APPLE) or APPLE)
+
+
+def action_text(v, name: str) -> tuple[str, str, str]:
+    """(icon, label, tooltip) for one request action, worded for the request's own provider."""
+    provider = getattr(v, 'provider', APPLE) or APPLE
+    apple = provider == APPLE
+    player = display_name(provider)
+    if name == 'open':
+        return 'open', 'Open in Apple Music', 'Open in Apple Music'
+    if name == 'wake':
+        return 'retry', 'Wake delivery', 'Wake delivery (never sends it twice)'
+    if name == 'check':
+        if apple:
+            return 'search', 'Check Playing Next', 'Check Playing Next (read only, never sends it again)'
+        return 'search', 'Check queue', f"Look at {player}'s queue once (read only, never sends it again)"
+    if name == 'played':
+        return 'check', 'Mark played', 'Mark played'
+    if name == 'retry':
+        return ('retry', 'Retry anyway', f'Send it to {player} again. The earlier add may already be there, so the '
+                'song could play twice. Spindle asks before sending.')
+    if name == 'resolve':
+        return ('resolve', 'Mark resolved (stop tracking)', f'Stop tracking this request in Spindle. Nothing is '
+                f'cancelled or removed in {player}: if the song went in, it stays there.')
+    if name == 'remove':
+        status = getattr(v, 'status', '')
+        if status == 'queued' and apple:
+            return ('close', 'Remove from Spindle', "Remove from Spindle. This doesn't remove the song from Apple "
+                    "Music's Playing Next.")
+        if status == 'queued':
+            return 'close', 'Remove from Spindle', f"Remove from Spindle. This doesn't remove the song from {player}."
+        if status == 'pending':
+            return 'close', 'Remove from Spindle', f"Remove from Spindle. Nothing has been sent to {player} for it."
+        return 'close', 'Remove from Spindle', 'Remove from Spindle'
+    return 'info', name, name
+
+
+def _actions(r, *, held: bool, open_link: bool) -> tuple:
+    """The owner's actions for a live request, from its stored status and phase only.
+
+    * claimed: an attempt is starting; nothing but opening it, until it settles.
+    * pending (in line, set aside or held): wake (not while held), mark played, remove from Spindle.
+    * verifying: a read-only check and mark played; once the add may have reached the player
+      (add_in_flight, quarantined), "mark resolved" replaces remove, because removing cannot
+      cancel anything there. "Retry anyway" only once Spindle has stopped checking (quarantined).
+    * queued: mark played, remove from Spindle (the player keeps the song).
+    """
+    out = ['open'] if open_link else []
+    phase = r.delivery_phase or ''
+    if r.status == 'verifying' and phase == 'claimed':
+        return tuple(out)
+    if r.status == 'pending':
+        if not held:
+            out.append('wake')
+        out += ['played', 'remove']
+    elif r.status == 'verifying':
+        out += ['check', 'played']
+        if phase == 'quarantined':
+            out.append('retry')
+        if phase in ('add_in_flight', 'quarantined'):
+            out.append('resolve')
+    elif r.status == 'queued':
+        out += ['played', 'remove']
+    return tuple(out)
+
+
+# History: why a request left the live list, from the phase the store recorded.
+def _past_label(request) -> tuple[str, str]:
+    phase = request.delivery_phase or ''
+    player = display_name(getattr(request, 'provider', APPLE) or APPLE)
+    if phase == 'owner_played':
+        return 'played', 'Marked played by you'
+    if phase == 'owner_resolved':
+        return 'removed', f'Marked resolved. Not cancelled in {player}'
+    if phase == 'observed_retired':
+        return 'played', 'Matching track seen playing (not proof)'
+    if phase == 'expired_unobserved':
+        return 'removed', 'No longer tracked (never seen playing)'
+    if request.status == 'played':
+        return 'played', 'Played'
+    return 'removed', 'Removed from Spindle'
 
 
 def past_view(request) -> RequestView:
     """A played or removed request, for history lists."""
-    key = 'played' if request.status == 'played' else 'removed'
-    label = 'Played' if key == 'played' else 'Removed from Spindle'
-    actions = ('open',) if request.url.startswith(('https://music.apple.com/', 'https://itunes.apple.com/')) else ()
+    key, label = _past_label(request)
+    actions = ('open',) if request.url.startswith(_APPLE_URLS) else ()
+    provider = getattr(request, 'provider', APPLE)
     return RequestView(request.id, request.title, request.artist, request.album, who_of(request), key, label,
                        label, request.last_reason or '', local_time(request.created_at), request.url,
                        request.track_id, actions, request.duration_ms or 0, request.viewer_name,
-                       request.status, request.delivery_phase, 0, getattr(request, 'provider', 'apple_music'),
-                       _artwork_id(request))
+                       request.status, request.delivery_phase, 0, provider,
+                       _artwork_id(request), (request.status, request.delivery_phase or ''),
+                       art_key(provider, request.track_id))
 
 
 def duration_text(ms: int) -> str:
@@ -96,7 +199,7 @@ def _other_provider_label(r, name: str, active_name: str, held: bool):
         return ('look', f'Needs a look: {name} could not take this request. Nothing was added; remove it',
                 'Needs a look')
     if r.delivery_phase == 'quarantined':
-        return ('look', f"Needs a look: check {name}'s queue, then mark it played or remove it. Spindle will not "
+        return ('look', f"Needs a look: check {name}'s queue, then mark it played or resolved. Spindle will not "
                         'send it again on its own', 'Needs a look')
     if r.status == 'verifying' and r.delivery_phase == 'add_in_flight':
         return 'checking', f'Sent to {name}. Checking without sending it again', 'Checking'
@@ -132,14 +235,12 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
                                                           held)
             if key in ('look', 'checking'):
                 detail = detail or r.last_reason
-            actions = ['wake'] if r.status == 'pending' and not held else []
-            if r.status == 'verifying':
-                actions.append('check')
-            actions += ['played', 'remove']
+            actions = _actions(r, held=held, open_link=False)
             views.append(RequestView(r.id, r.title, r.artist, r.album, who_of(r), key, label, short, detail,
-                                     local_time(r.created_at), r.url, r.track_id, tuple(actions),
+                                     local_time(r.created_at), r.url, r.track_id, actions,
                                      r.duration_ms or 0, r.viewer_name, r.status, r.delivery_phase, position,
-                                     provider, _artwork_id(r)))
+                                     provider, _artwork_id(r), (r.status, r.delivery_phase or ''),
+                                     art_key(provider, r.track_id)))
             continue
         if r.status == 'queued':
             key = 'next'
@@ -154,7 +255,7 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
             detail = detail or r.last_reason
         elif r.delivery_phase == 'quarantined':
             key = 'look'
-            label = 'Needs a look: check Playing Next, then mark it played or remove it'
+            label = 'Needs a look: check Playing Next, then mark it played or resolved'
             short = 'Needs a look'
             detail = detail or r.last_reason
         elif r.status == 'verifying' and r.delivery_phase == 'add_in_flight':
@@ -188,16 +289,12 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
             short = 'Waiting'
         if r.status == 'pending':
             first_waiting = False
-        actions = ['open'] if r.url.startswith(('https://music.apple.com/', 'https://itunes.apple.com/')) else []
-        if r.status == 'pending':
-            actions.append('wake')
-        elif r.status == 'verifying':
-            actions.append('check')
-        actions += ['played', 'remove']
+        actions = _actions(r, held=False, open_link=r.url.startswith(_APPLE_URLS))
         views.append(RequestView(r.id, r.title, r.artist, r.album, who_of(r), key, label, short, detail,
-                                 local_time(r.created_at), r.url, r.track_id, tuple(actions),
+                                 local_time(r.created_at), r.url, r.track_id, actions,
                                  r.duration_ms or 0, r.viewer_name, r.status, r.delivery_phase, position,
-                                 provider, _artwork_id(r)))
+                                 provider, _artwork_id(r), (r.status, r.delivery_phase or ''),
+                                 art_key(provider, r.track_id)))
     return views
 
 
@@ -366,7 +463,9 @@ class History:
                                top_requesters=list(kept[1].top_requesters))
             row = conn.execute(
                 'SELECT COUNT(*) AS received, '
-                "SUM(delivery_phase='verified') AS confirmed, SUM(status='played') AS played, "
+                "SUM(delivery_phase='verified' OR (provider='apple_music' AND delivery_outcome='confirmed' "
+                "AND delivery_phase NOT IN ('observed_retired','expired_unobserved'))) AS confirmed, "
+                "SUM(status='played' AND delivery_phase NOT IN ('observed_retired','expired_unobserved')) AS played, "
                 "SUM(status='removed') AS removed, "
                 f"COUNT(DISTINCT CASE WHEN viewer_id != '{LOCAL_VIEWER}' THEN viewer_id END) AS requesters "
                 f'FROM song_requests {where}', params).fetchone()

@@ -553,3 +553,47 @@ def rounded_path(rect: QRectF, radius: float) -> QPainterPath:
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
     return path
+
+
+class Badge(QWidget):
+    """A small, still label that says what kind of window this is (for example a development
+    build). Painted on the surface it sits on, in the album's own tones; it never moves or blinks.
+    The full sentence is its tooltip and accessible name, whichever text is shown."""
+
+    def __init__(self, tokens, label: str, shown: str | None = None, parent=None, compact: bool = False):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.label = label
+        self.shown = shown or label
+        self.setToolTip(label)
+        self.setAccessibleName(label)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        from PySide6.QtGui import QFontMetrics
+        fm = QFontMetrics(fonts.font('caption'))
+        height = max(16, fm.height() + 3) if compact else max(20, fm.height() + 8)
+        self.setFixedSize(fm.horizontalAdvance(self.shown) + 30, height)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tk = self.tokens()
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(qcolor(TEXT, 0.18), 1))
+        p.setBrush(qcolor(tk.base, 0.72))
+        p.drawPath(rounded_path(r, r.height() / 2))
+        # A hollow diamond in the waiting tone: "not the real thing", without alarm.
+        c = QPointF(12, r.center().y())
+        diamond = QPainterPath()
+        diamond.moveTo(c.x(), c.y() - 4)
+        diamond.lineTo(c.x() + 4, c.y())
+        diamond.lineTo(c.x(), c.y() + 4)
+        diamond.lineTo(c.x() - 4, c.y())
+        diamond.closeSubpath()
+        p.setPen(QPen(tone_color(tk, 'wait'), 1.3))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(diamond)
+        p.setFont(fonts.font('caption'))
+        p.setPen(qcolor(TEXT, 0.86))
+        p.drawText(QRectF(21, 0, self.width() - 26, self.height()), Qt.AlignmentFlag.AlignVCenter, self.shown)
+        p.end()

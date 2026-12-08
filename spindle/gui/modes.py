@@ -21,7 +21,30 @@ from .atmosphere import Field, qcolor
 from .covers import CoverView, placeholder, rounded
 from .now import TitleLabel
 from .theme import TEXT
-from .widgets import IconButton, Progress, SignalLine, Dot, button, hbox, text, vbox
+from .widgets import Badge, IconButton, Progress, SignalLine, Dot, button, hbox, text, vbox
+
+
+def _player(ctx) -> str:
+    return ctx.player_name() if hasattr(ctx, 'player_name') else 'Apple Music'
+
+
+def _badge(ctx, parent, short: bool = False, compact: bool = False):
+    """The window's edition label (a development preview says so in every window), or None."""
+    label = getattr(ctx, 'preview_label', None)
+    if not label:
+        return None
+    shown = (getattr(ctx, 'preview_short', None) or 'Preview') if short else label
+    badge = Badge(ctx.tokens, label, shown, parent, compact=compact)
+    badge.show()
+    return badge
+
+
+def _next_label(ctx, v, background: bool) -> str:
+    if v.key == 'next' and v.provider != 'apple_music':
+        return f'Accepted by {_player(ctx)}'
+    if v.key == 'next':
+        return 'Next in Apple Music' if background else 'In Apple Music Up Next'
+    return 'Up next in Spindle'
 
 
 # ---------------------------------------------------------------------------- rail
@@ -274,6 +297,7 @@ class ListenWindow(QWidget):
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=self.close)
         QShortcut(QKeySequence(Qt.Key.Key_F11), self, activated=self.toggle_full)
         self._controls_visible = True
+        self.badge = _badge(ctx, self)
         ctx.atmosphere.settled.connect(self.refresh)
 
     def _text_rects(self):
@@ -408,6 +432,9 @@ class ListenWindow(QWidget):
         self.controls.adjustSize()
         self.controls.move(40, 24)
         self.signals.setGeometry(w - 560, 26, 520, 24)
+        if self.badge is not None:
+            self.badge.move(40, h - self.badge.height() - 28)
+            self.badge.raise_()
         self._fit_lines()
         self._place_next()
         self.field.geometry_changed()
@@ -439,7 +466,7 @@ class ListenWindow(QWidget):
         retitled = ('Nothing playing' if track is None else track.title) != getattr(self.title, '_full', None)
         if track is None:
             self.title.setText('Nothing playing')
-            self._artist_full, self._album_full = 'Play something in Apple Music.', ''
+            self._artist_full, self._album_full = f'Play something in {_player(ctx)}.', ''
             self.attribution.setText('')
         else:
             self.title.setText(track.title)
@@ -452,8 +479,13 @@ class ListenWindow(QWidget):
             s = f"font-family:'{serif.family()}'; font-style:italic; font-size:{serif.pixelSize()}px; color:{muted};"
             hs = f"font-family:'{handle.family()}'; font-weight:600; font-size:{handle.pixelSize()}px; color:{accent};"
             if att.kind == 'viewer':
+                who, room = att.who, self.attribution.width()
+                if room > 1:        # a long handle is shortened to the line, never clipped
+                    lead = QFontMetrics(serif).horizontalAdvance('requested by ')
+                    who = QFontMetrics(handle).elidedText(who, Qt.TextElideMode.ElideRight, max(40, room - lead - 6))
+                self.attribution.setToolTip(att.who if who != att.who else '')
                 self.attribution.setText(f'<span style="{s}">requested by </span>'
-                                         f'<span style="{hs}">{html.escape(att.who)}</span>')
+                                         f'<span style="{hs}">{html.escape(who)}</span>')
             elif att.kind == 'you':
                 self.attribution.setText(f'<span style="{s}">added by </span><span style="{hs}">you</span>')
             else:
@@ -465,7 +497,8 @@ class ListenWindow(QWidget):
             accent = 'rgb({},{},{})'.format(*tk.accent[:3])
             muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
             who = f' for <span style="color:{accent}; font-weight:600">{html.escape(nxt.who)}</span>' if nxt.who else ''
-            label = 'Next in Apple Music' if nxt.key == 'next' else 'Up next'
+            label = (f'Accepted by {_player(ctx)}' if nxt.key == 'next' and nxt.provider != 'apple_music'
+                     else 'Next in Apple Music' if nxt.key == 'next' else 'Up next')
             self.next_who.setText(f'<span style="color:{muted}">{label}</span>{who}')
             self.next_title.setText(nxt.title)
             self.next_artist.setText(nxt.artist)
@@ -666,6 +699,9 @@ class MiniWindow(Compact):
         self.next_line = NextLine(ctx, self)
         self.next_line.setGeometry(14, 436, 292, 38)
         self.status = StatusStrip(ctx, self)
+        self.badge = _badge(ctx, self, short=True)
+        if self.badge is not None:
+            self.badge.move(104, 11)
         self.finish()
         self.field.cover_rect = lambda: self.cover._cover_rect().translated(QPointF(self.cover.pos()))
         ctx.atmosphere.settled.connect(self.refresh)
@@ -717,7 +753,7 @@ class NextLine(QWidget):
             p.end()
             return
         thumb = QRectF(8, 7, 28, 28)
-        image = self.ctx.thumbs.image(v.artwork_id) if self.ctx.thumbs else None
+        image = self.ctx.thumbs.image(v.art_key) if self.ctx.thumbs else None
         if image is not None:
             p.save()
             p.setClipPath(rounded(thumb, 4))
@@ -726,8 +762,7 @@ class NextLine(QWidget):
         else:
             placeholder(p, thumb, tk, v.title, 4)
         x = thumb.right() + 9
-        label = 'Next in Apple Music' if v.key == 'next' and self.ctx.background_line() else (
-            'In Apple Music Up Next' if v.key == 'next' else 'Up next in Spindle')
+        label = _next_label(self.ctx, v, self.ctx.background_line())
         p.setFont(fonts.font('caption'))
         p.setPen(qcolor(tk.muted))
         p.drawText(QRectF(x, 5, right - x, 15), Qt.AlignmentFlag.AlignLeft, label)
@@ -774,6 +809,10 @@ class MicroWindow(Compact):
         self.big.move(346, 36)
         self._clock = QTimer(self, interval=1000)
         self._clock.timeout.connect(self._tick_times)
+        # Bottom right, below the times (which end at y 98) and right of the status icons.
+        self.badge = _badge(ctx, self, short=True, compact=True)
+        if self.badge is not None:
+            self.badge.move(380 - 12 - self.badge.width(), 120 - 4 - self.badge.height())
         self.finish()
         self.field.cover_rect = lambda: QRectF(self.cover.geometry())
         ctx.atmosphere.settled.connect(self.refresh)

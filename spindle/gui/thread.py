@@ -18,19 +18,38 @@ from . import anim, fonts, icons
 from .anim import MOTION
 from .atmosphere import qcolor
 from .covers import placeholder, rounded
-from .data import duration_text
+from .data import ACTION_ORDER, action_text, duration_text
 from .theme import TEXT
 
 VIEW_ROLE = Qt.ItemDataRole.UserRole + 1
+# Apple Music wording, for callers that have no request at hand. Per-request wording (another
+# provider's name, what removing does) comes from data.action_text.
 ACTION_LABELS = {
     'open': ('open', 'Open in Apple Music'),
     'wake': ('retry', 'Wake delivery (never sends it twice)'),
-    'check': ('retry', 'Check Playing Next (read only, never sends it again)'),
+    'check': ('search', 'Check Playing Next (read only, never sends it again)'),
     'played': ('check', 'Mark played'),
+    'retry': ('retry', 'Retry anyway'),
+    'resolve': ('resolve', 'Mark resolved (stop tracking)'),
     'remove': ('close', 'Remove from Spindle'),
 }
+
+
+def request_menu(parent, v, emit):
+    """The context menu of one request: its own actions, worded for its provider."""
+    menu = QMenu(parent)
+    menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    for name in ACTION_ORDER:
+        if name in v.actions:
+            icon, label, tip = action_text(v, name)
+            act = menu.addAction(icons.icon(icon, qcolor(TEXT, 0.86), 16), label)
+            act.setToolTip(tip)
+            act.setStatusTip(tip)
+            act.triggered.connect(lambda _=False, n=name: emit(v.id, n))
+    menu.setToolTipsVisible(True)
+    return menu
 STATUS_TONE = {'next': 'ok', 'look': 'bad', 'checking': 'wait', 'placing': 'wait', 'off': 'faint',
-               'line': 'muted', 'played': 'muted', 'removed': 'faint'}
+               'line': 'muted', 'played': 'muted', 'removed': 'faint', 'held': 'faint'}
 
 
 def spoken(v) -> str:
@@ -105,7 +124,7 @@ class ThreadDelegate(QStyledItemDelegate):
         return QSize(width, base + (lines - 1) * (fm.lineSpacing()) + 12)
 
     def action_rects(self, rect: QRectF, v):
-        names = [a for a in ('open', 'wake', 'check', 'played', 'remove') if a in v.actions]
+        names = [a for a in ACTION_ORDER if a in v.actions]
         size = 28
         rects = []
         x = rect.right() - 8 - size * len(names) - 4 * (len(names) - 1)
@@ -145,7 +164,7 @@ class ThreadDelegate(QStyledItemDelegate):
             self._paint_thread(p, rect, index, v, tk)
         side = self._thumb_side()
         thumb = QRectF(rect.left() + row_left + (6 if not self.past else 0), rect.top() + 12, side, side)
-        image = self.thumbs.image(v.artwork_id) if self.thumbs else None
+        image = self.thumbs.image(v.art_key) if self.thumbs else None
         if image is not None:
             p.save()
             p.setClipPath(rounded(thumb, 6))
@@ -209,7 +228,7 @@ class ThreadDelegate(QStyledItemDelegate):
             p.setPen(QPen(qcolor(TEXT, 0.16), 1))
             p.setBrush(qcolor(tk.base, 0.6))
             p.drawPath(rounded(r, 7))
-            icons.paint(p, ACTION_LABELS[name][0], r.adjusted(7, 7, -7, -7), qcolor(TEXT, 0.86), 1.5)
+            icons.paint(p, action_text(v, name)[0], r.adjusted(7, 7, -7, -7), qcolor(TEXT, 0.86), 1.5)
         p.restore()
 
     def _paint_thread(self, p, rect, index, v, tk):
@@ -285,7 +304,8 @@ class ThreadDelegate(QStyledItemDelegate):
             for name, r in self.action_rects(QRectF(option.rect), v):
                 if r.contains(QPointF(event.pos())):
                     from PySide6.QtWidgets import QToolTip
-                    QToolTip.showText(event.globalPos(), ACTION_LABELS[name][1], view)
+                    _icon, label, tip = action_text(v, name)
+                    QToolTip.showText(event.globalPos(), tip if tip != label else label, view)
                     return True
         return super().helpEvent(event, view, option, index)
 
@@ -423,13 +443,7 @@ class ThreadView(QListView):
             self._menu(v, event.globalPos())
 
     def _menu(self, v, where):
-        menu = QMenu(self)
-        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        for name in ('open', 'wake', 'check', 'played', 'remove'):
-            if name in v.actions:
-                act = menu.addAction(icons.icon(ACTION_LABELS[name][0], qcolor(TEXT, 0.86), 16), ACTION_LABELS[name][1])
-                act.triggered.connect(lambda _=False, n=name: self.action.emit(v.id, n))
-        menu.exec(where)
+        request_menu(self, v, self.action.emit).exec(where)
 
     def content_height(self) -> int:
         total = 0

@@ -24,7 +24,7 @@ from .auto_queue import AutoQueueService
 from .catalog import Catalog
 from .commands import CommandEngine
 from .native_queue import NativeQueueBridge, played_track_match
-from .providers.session import ProviderSession
+from .providers.session import ProviderSession, ensure_usable
 from .queue_store import QueueStore
 from .settings import Settings, data_dir
 from .twitch import TwitchClient
@@ -33,7 +33,7 @@ from .gui.anim import MOTION
 from .gui.artwork import ArtworkSession
 from .gui.atmosphere import Atmosphere, Field
 from .gui.covers import Thumbs
-from .gui.dialogs import AboutDialog, DeviceCodeDialog, SettingsDialog  # noqa: F401  (SettingsDialog is public)
+from .gui.dialogs import AboutDialog, ConfirmDialog, DeviceCodeDialog, SettingsDialog  # noqa: F401  (SettingsDialog is public)
 from .gui.modes import ListenWindow, MicroWindow, MiniWindow, Rail
 from .gui.now import NowPage, classify
 from .gui.pages import ActivityPage, StatsPage
@@ -47,6 +47,7 @@ DELIVERY_WORDS = ('playing next', 'play next', 'apple music', 'request #', 'queu
 
 
 class Bus(QObject):
+    provider = Signal(object)
     status = Signal(str)
     track = Signal(object)
     details = Signal(object)
@@ -68,9 +69,35 @@ class Bus(QObject):
 INTERFACE_SWITCH_INTERVAL = 0.0005
 
 
+# How each state reads when an owner's action finds the request changed meanwhile.
+_STATE_WORDS = {
+    ('pending', 'set_aside'): 'set aside', ('verifying', 'claimed'): 'being sent',
+    ('verifying', 'add_in_flight'): 'being checked', ('verifying', 'quarantined'): 'needs a look',
+    ('played', 'owner_played'): 'marked played', ('removed', 'owner_resolved'): 'marked resolved',
+    ('played', 'observed_retired'): 'no longer tracked', ('played', 'expired_unobserved'): 'no longer tracked',
+}
+_STATUS_WORDS = {'pending': 'waiting in line', 'verifying': 'being checked', 'queued': 'in the player',
+                 'played': 'played', 'removed': 'removed'}
+
+
 class SpindleWindow(QMainWindow):
-    def __init__(self, *, start_services: bool = True, prefs_dir: Path | None = None):
+    """The Spindle window.
+
+    ``services`` is for tests and developer tools only; a normal run passes nothing and gets Apple
+    Music exactly as before. It is any object whose attributes, all optional, replace one piece:
+    ``store``, ``settings``, ``native_queue``, ``apple_session``, ``alternate_session``,
+    ``make_monitor(on_track, on_status, on_details)``, ``artwork(key) -> QImage | None`` (covers
+    for provider-scoped keys), ``network`` (False: no cover or animated-cover lookups),
+    ``twitch`` (False: no chat connection), ``clock`` (the delivery worker's), ``make_runtime``
+    (a ProviderRuntime factory), ``preview_label`` and ``preview_short``. Every session passes
+    ``ensure_usable``, which refuses anything but Apple Music in a packaged build.
+    """
+
+    def __init__(self, *, start_services: bool = True, prefs_dir: Path | None = None, services=None):
         super().__init__()
+        self._services = services
+        self.preview_label = getattr(services, 'preview_label', None) or None
+        self.preview_short = getattr(services, 'preview_short', None) or None
         if sys.getswitchinterval() > INTERFACE_SWITCH_INTERVAL:
             sys.setswitchinterval(INTERFACE_SWITCH_INTERVAL)
         # Album colours are applied one page or window per pass of the event loop (_style_soon).
@@ -82,16 +109,22 @@ class SpindleWindow(QMainWindow):
         self.resize(1440, 900)
         self.setMinimumSize(1100, 700)
         self.bus = Bus()
-        self.settings = Settings.load()
-        self.store = QueueStore(data_dir() / 'requests.db')
-        self.native_queue = NativeQueueBridge()
+        given = (lambda name: getattr(services, name, None)) if services is not None else (lambda name: None)
+        self.settings = given('settings') or Settings.load()
+        self.store = given('store') or QueueStore(data_dir() / 'requests.db')
+        self.native_queue = given('native_queue') or NativeQueueBridge()
         self.native_queue.allow_focus_handoff = self.settings.effective_focus_handoff
         self.native_queue.protect_foreground = self.settings.protect_foreground
         self.native_queue.background_alpha = self.settings.effective_background_alpha
         self.syncing_ids: set[int] = set()
         self.sync_lock = threading.Lock()
         # Apple Music: the catalog, the native bridge and the media session behind one provider adapter.
-        self.provider_session = ProviderSession.apple(Catalog(), self.native_queue)
+        self.apple_session = ensure_usable(given('apple_session') or ProviderSession.apple(Catalog(), self.native_queue))
+        if not self.apple_session.is_apple:
+            raise ValueError('apple_session must be an Apple Music session.')
+        alternate = given('alternate_session')
+        self.alternate_session = ensure_usable(alternate) if alternate is not None else None
+        self.provider_session = self.apple_session
         self.engine = CommandEngine(self.store, self.provider_session.catalog, self.settings,
                                     self.bus.queue_changed.emit, native_queue=self.native_queue,
                                     on_status=self.bus.status.emit, provider_session=self.provider_session)
@@ -106,11 +139,22 @@ class SpindleWindow(QMainWindow):
             on_interference=self.bus.background_paused.emit,
             now_playing=self.engine.get_current,
             provider_session=self.provider_session,
+            clock=given('clock'),
         )
         self.provider_session.provider.now_playing = self.engine.get_current
         self.engine.deferred_native_delivery = True
         self.engine.on_request_accepted = self.auto_queue.wake
-        self.monitor = AppleMusicMonitor(self.on_media, self.bus.status.emit, on_details=self.bus.details.emit)
+        make_monitor = given('make_monitor') or AppleMusicMonitor
+        self.monitor = make_monitor(self.on_media, self.bus.status.emit, on_details=self.bus.details.emit)
+        # One switch for intake, delivery and this window together; only when a second provider
+        # was supplied (never in a normal run).
+        self.runtime = None
+        if self.alternate_session is not None:
+            from .providers.runtime import ProviderRuntime
+            make_runtime = given('make_runtime') or ProviderRuntime
+            self.runtime = make_runtime(self.store, self.engine, self.auto_queue, self.provider_session)
+            self.runtime.listeners.append(self._provider_listener)
+        self.bus.provider.connect(self._provider_switched)
         self.twitch: TwitchClient | None = None
         self.activity = []
 
@@ -119,7 +163,7 @@ class SpindleWindow(QMainWindow):
         self.prefs = UiPrefs.load(prefs_dir)
         MOTION.set_preference(self.prefs.reduce_motion)
         self.session_start = datetime.now(timezone.utc)
-        self.history = views.History(data_dir() / 'requests.db')
+        self.history = views.History(Path(self.store.path))
         self.reasons = views.ReasonTracker()
         self.entries: list[tuple[str, str, str]] = []      # (HH:MM, message, kind), newest first
         self.chat_log: list[dict] = []
@@ -132,8 +176,9 @@ class SpindleWindow(QMainWindow):
         self._past: list = []
         self.details = None
         self.atmosphere = Atmosphere(self.prefs.atmosphere, self.prefs.listen_atmosphere, self)
-        self.session = ArtworkSession(self.prefs, parent=self)
-        self.thumbs = Thumbs(data_dir() / 'MotionCache', self)
+        network = given('network') is not False
+        self.session = ArtworkSession(self.prefs, parent=self, network=network)
+        self.thumbs = Thumbs(data_dir() / 'MotionCache', self, network=network, local=given('artwork'))
         self.thumbs.enabled = self.prefs.artwork_notice_seen
         self.listen_window = None
         self.mini_window = None
@@ -147,6 +192,8 @@ class SpindleWindow(QMainWindow):
             'Inspect Apple Music': self.save_diagnostics, 'Needs a look': lambda: self.show_studio_tab('look'),
         }
         self.build_ui()
+        if self.preview_label:
+            self.setWindowTitle('Spindle · ' + self.preview_label)
         self.bus.status.connect(self.on_status)
         self.bus.track.connect(self.update_track)
         self.bus.details.connect(self.update_details)
@@ -234,8 +281,22 @@ class SpindleWindow(QMainWindow):
         for n, key in enumerate(('now', 'studio', 'activity', 'stats', 'settings'), 1):
             QShortcut(QKeySequence(f'Ctrl+{n}'), self, activated=lambda k=key: self.show_page(k))
         QShortcut(QKeySequence('Ctrl+,'), self, activated=lambda: self.show_page('settings'))
+        self.preview_badge = None
+        if self.preview_label:
+            from .gui.widgets import Badge
+            self.preview_badge = Badge(self.tokens, self.preview_label, parent=self.field)
+            self.preview_badge.show()
         self._restyle()
         self._build_tray()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        badge = getattr(self, 'preview_badge', None)
+        if badge is not None:
+            # Top centre, above every page's header row, so it never covers content.
+            rail = self.rail.width() if getattr(self, 'rail', None) is not None else 0
+            badge.move(rail + (self.field.width() - rail - badge.width()) // 2, 4)
+            badge.raise_()
 
     def _about(self):
         dialog = self.style_dialog(AboutDialog(self))
@@ -467,11 +528,23 @@ class SpindleWindow(QMainWindow):
         return self.delivery_log
 
     def background_line(self) -> bool:
-        return bool(self.settings.effective_background_alpha and not self.auto_queue.alpha_tripped)
+        return bool(self.provider_session.is_apple and self.settings.effective_background_alpha
+                    and not self.auto_queue.alpha_tripped)
+
+    def player_name(self) -> str:
+        """The provider requests go to now ('Apple Music' in a normal run)."""
+        return self.provider_session.profile.display_name
+
+    def active_provider(self) -> str:
+        return self.provider_session.name
 
     def delivery_mode_text(self) -> str:
         if not self.settings.native_queue_enabled:
             return 'automatic requests off'
+        if not self.provider_session.is_apple:
+            if self.provider_session.paused_for(self.auto_queue.clock) > 0:
+                return f'paused: {self.player_name()} asked Spindle to wait'
+            return 'add to queue, one at a time (accepted, not confirmed)'
         if self.background_line():
             return 'background, Play Next one at a time'
         if self.settings.protect_foreground:
@@ -523,7 +596,7 @@ class SpindleWindow(QMainWindow):
 
     def next_view(self):
         """The request that will actually play next: never one that needs a look or is waiting with delivery off."""
-        return next((v for v in self._views if v.key not in ('look', 'off')), None)
+        return next((v for v in self._views if v.key not in ('look', 'off', 'held')), None)
 
     def light_states(self):
         twitch = {'connected': ('ok', 'Twitch chat connected'), 'connecting': ('wait', 'Connecting to Twitch'),
@@ -580,7 +653,7 @@ class SpindleWindow(QMainWindow):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         r = QRectF(0, 0, side, side)
-        image = self.thumbs.image(v.artwork_id)
+        image = self.thumbs.image(v.art_key)
         if image is not None:
             p.setClipPath(rounded(r, 6))
             p.drawImage(r, image)
@@ -686,7 +759,7 @@ class SpindleWindow(QMainWindow):
         if changed and track is not None and old_views:
             match = next((v for v in old_views if played_track_match(v.title, v.artist, track)), None)
             if match is not None:
-                image = self.thumbs.image(match.artwork_id)
+                image = self.thumbs.image(match.art_key)
                 if image is not None:
                     key = (track.title, track.artist, track.album)
                     self.session.set_track(track)
@@ -787,7 +860,7 @@ class SpindleWindow(QMainWindow):
         alpha_line = bool(self.settings.effective_background_alpha and not self.auto_queue.alpha_tripped)
         self._views = views.view_requests(pending, native_enabled=self.settings.native_queue_enabled,
                                           background_line=alpha_line, protect_foreground=self.settings.protect_foreground,
-                                          reasons=self.reasons.reasons)
+                                          reasons=self.reasons.reasons, active_provider=self.provider_session.name)
         self._past = [views.past_view(r) for r in self.history.recent(limit=50)]
         earlier = [v for v in self._past if v.key == 'played'][:3]
         self.now_page.set_requests(self._views, earlier)
@@ -805,9 +878,45 @@ class SpindleWindow(QMainWindow):
         self._refresh_compact()
 
     def resolve(self, request_id, action):
+        if action == 'played':
+            # The owner's decision, compared against the request as it was shown.
+            v = self._view_for(request_id)
+            if self.store.owner_mark_played(request_id, v.expect if v is not None and v.expect else None):
+                self.log(f'Request #{request_id} marked played.')
+                self._queue_redraw.start()  # several marked together are redrawn once
+            else:
+                self._changed_before(request_id)
+            return
         if self.store.change(request_id, action):
             self.log(f'Request #{request_id} marked {action}.')
             self._queue_redraw.start()      # several marked together are redrawn once
+
+    def _view_for(self, request_id):
+        return next((x for x in self._views if x.id == request_id), None)
+
+    def _changed_before(self, request_id):
+        """An owner's action found the request changed since it was shown: say so, change nothing."""
+        state = self.store.delivery_state(request_id)
+        if state is None:
+            now = 'gone'
+        else:
+            now = _STATE_WORDS.get((state['status'], state['delivery_phase'])) or _STATUS_WORDS.get(
+                state['status'], state['status'])
+        self.log(f'Request #{request_id} changed before your action (now {now}). Nothing was done.')
+        self.refresh_queue()
+
+    def confirm_retry(self, v) -> bool:
+        """Ask before sending an uncertain request again. Cancel is the default; closing cancels."""
+        player = views.player_of(v)
+        dialog = self.style_dialog(ConfirmDialog(
+            'Send it again?',
+            f'Spindle could not tell whether “{v.title}” reached {player}. The earlier add may already be '
+            'in the queue, so sending it again could make the song play twice.',
+            'Send again', detail=f'Look in {player} first. If the song is there, choose Cancel and mark it played or '
+                                 'resolved instead.', parent=self))
+        accepted = bool(dialog.exec())          # Accepted is 1; Cancel, Esc and closing are 0
+        dialog.deleteLater()
+        return accepted
 
     def save_diagnostics(self):
         """Collect controls in a background COM worker; leave Apple Music alone."""
@@ -881,17 +990,94 @@ class SpindleWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl(url))
 
     def _request_action(self, request_id: int, name: str):
-        """Every request action maps onto the original handlers."""
+        """Every request action maps onto the original handlers or one store decision. The owner's
+        decisions compare and set against the request as it was shown; nothing here goes around
+        the delivery worker."""
+        v = self._view_for(request_id)
+        apple_row = v is None or v.provider == 'apple_music'
         if name == 'open':
             v = next((x for x in self._views + self._past if x.id == request_id), None)
             if v is not None:
                 self.open_url(v.url)
-        elif name in ('wake', 'check'):
+        elif name == 'wake' or (name == 'check' and apple_row):
             self.send_to_apple_music(request_id)
+        elif name == 'check':
+            self.check_queue(v)
         elif name == 'played':
             self.resolve(request_id, 'played')
         elif name == 'remove':
+            if v is not None and v.status == 'verifying':
+                # It may already be in the player: removing cannot cancel it there.
+                self.log(f'Request #{request_id} may already be in {views.player_of(v)}. Use Mark resolved to stop '
+                         'tracking it; nothing is cancelled there.')
+                return
             self.resolve(request_id, 'removed')
+        elif name == 'resolve':
+            self.resolve_uncertain(v, request_id)
+        elif name == 'retry':
+            self.retry_uncertain(v, request_id)
+
+    def check_queue(self, v):
+        """One read-only look at an append-only provider's queue, on the delivery worker's thread."""
+        if v.provider != self.provider_session.name:
+            self.log(f'Request #{v.id} belongs to {views.player_of(v)}, which is not the active provider. Only the '
+                     'active provider can be checked.')
+            return
+        self.log(f'Checking {views.player_of(v)} once for request #{v.id} (read only).')
+        self.auto_queue.request_check(v.id)
+
+    def resolve_uncertain(self, v, request_id):
+        """Stop tracking a request that may be in the player. Nothing is cancelled there."""
+        player = views.player_of(v) if v is not None else self.player_name()
+        expect = v.expect if v is not None and v.expect else None
+        if self.store.owner_resolve(request_id, player, expect=expect):
+            self.log(f'Request #{request_id} marked resolved. Spindle stopped tracking it; nothing was cancelled '
+                     f'in {player}.')
+            self._queue_redraw.start()
+        else:
+            self._changed_before(request_id)
+
+    def retry_uncertain(self, v, request_id):
+        """Send an uncertain request again, only after the owner confirms the duplicate risk."""
+        if v is None or v.phase != 'quarantined':
+            self._changed_before(request_id)
+            return
+        if not self.confirm_retry(v):
+            self.log(f'Request #{request_id} was not sent again.')
+            return
+        if self.store.retry_uncertain(request_id, acknowledge_duplicate_risk=True, expect=v.expect or None):
+            self.log(f'Request #{request_id} goes back in line at your request. If the earlier add went in, the song '
+                     'may play twice.')
+            self.auto_queue.wake(request_id)
+            self._queue_redraw.start()
+        else:
+            self._changed_before(request_id)
+
+    # ================================================================== provider (preview and tests only)
+
+    def _provider_listener(self, session):
+        """ProviderRuntime calls this on the thread that switched; the window rebinds on its own."""
+        from PySide6.QtCore import QThread
+        if QThread.currentThread() is self.thread():
+            self._provider_switched(session)
+        else:
+            self.bus.provider.emit(session)
+
+    def _provider_switched(self, session):
+        """Intake and delivery switched together: follow them with the media source, the held filter,
+        covers and every status line. Layout, playback preferences and windows stay as they are."""
+        self.provider_session = session
+        if session.is_apple:
+            session.provider.now_playing = self.engine.get_current
+        follow = getattr(self.monitor, 'follow', None)
+        self.update_track(None)
+        self.details = None
+        if callable(follow):
+            follow(session)
+        self.log(f'Requests now go to {session.profile.display_name}. Requests for other providers are held.')
+        self.refresh_queue()
+        if self.stack.currentWidget() is self.studio_page:
+            self.studio_page.refresh()
 
     def _command_entered(self):
         if self.query.run_or_none():
@@ -903,7 +1089,8 @@ class SpindleWindow(QMainWindow):
         if not text: return
         self.add_button.setEnabled(False)
         self.local_feedback.setVisible(True)
-        self.local_feedback.setText('Searching Apple’s catalog…')
+        self.local_feedback.setText('Searching Apple’s catalog…' if self.provider_session.is_apple
+                                    else f'Searching {self.player_name()}…')
 
         def work():
             try:
@@ -962,6 +1149,9 @@ class SpindleWindow(QMainWindow):
         self.refresh_queue()
 
     def connect_twitch(self):
+        if self._services is not None and getattr(self._services, 'twitch', True) is False:
+            self.log('Twitch chat is not connected in this window.')
+            return
         if self.twitch and self.twitch.running:
             return
         if self.twitch is not None and self.twitch_state in ('connecting', 'connected', 'reconnecting'):
@@ -1006,6 +1196,10 @@ class SpindleWindow(QMainWindow):
     def _delivery_signal(self):
         if not self.settings.native_queue_enabled:
             return 'wait', 'Automatic requests off'
+        if not self.provider_session.is_apple:
+            if self.provider_session.paused_for(self.auto_queue.clock) > 0:
+                return 'wait', f'{self.player_name()} asked Spindle to wait'
+            return 'ok', f'Adding to {self.player_name()}'
         if self.background_line():
             return 'ok', 'Background delivery on'
         if self.settings.protect_foreground:
@@ -1017,7 +1211,11 @@ class SpindleWindow(QMainWindow):
                   'connecting': ('wait', 'Connecting to Twitch', False, True),
                   'reconnecting': ('wait', 'Reconnecting to Twitch', False, True)}.get(
             self.twitch_state, ('bad', 'Connect Twitch', True, False))
-        apple = ('ok', 'Apple Music ready') if self.track is not None else ('wait', 'Apple Music not playing')
+        if self.provider_session.is_apple:
+            apple = ('ok', 'Apple Music ready') if self.track is not None else ('wait', 'Apple Music not playing')
+        else:
+            player = self.player_name()
+            apple = ('ok', f'{player} playing') if self.track is not None else ('wait', f'{player} not playing')
         delivery = self._delivery_signal()
         looks = sum(v.key == 'look' for v in self._views)
         for line in (self.now_page.signals, self.studio_page.signals):

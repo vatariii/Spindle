@@ -5,15 +5,15 @@ import html
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QMenu, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
 
 from . import fonts, icons
 from .atmosphere import qcolor
 from .covers import CoverView, placeholder, rounded
-from .data import duration_text
+from .data import action_text, duration_text, player_of
 from .theme import TEXT
-from .thread import ACTION_LABELS, STATUS_TONE, VIEW_ROLE, RequestModel, spoken
+from .thread import ACTION_LABELS, STATUS_TONE, VIEW_ROLE, RequestModel, request_menu, spoken
 from .widgets import Panel, Progress, SignalLine, button, hbox, rule, text, tone_color, vbox
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230))
@@ -85,7 +85,7 @@ class RowDelegate(QStyledItemDelegate):
             p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, str(v.position))
         x, w = cols['Song']
         thumb = QRectF(x, mid - 18, 36, 36)
-        image = self.thumbs.image(v.artwork_id) if self.thumbs else None
+        image = self.thumbs.image(v.art_key) if self.thumbs else None
         if image is not None:
             p.save()
             p.setClipPath(rounded(thumb, 5))
@@ -168,13 +168,18 @@ class RequestTable(QListView):
         v = index.data(VIEW_ROLE) if index.isValid() else None
         if v is None:
             return
-        menu = QMenu(self)
-        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        for name in ('open', 'wake', 'check', 'played', 'remove'):
-            if name in v.actions:
-                act = menu.addAction(icons.icon(ACTION_LABELS[name][0], qcolor(TEXT, 0.86), 16), ACTION_LABELS[name][1])
-                act.triggered.connect(lambda _=False, n=name: self.action.emit(v.id, n))
-        menu.exec(event.globalPos())
+        request_menu(self, v, self.action.emit).exec(event.globalPos())
+
+    def keyPressEvent(self, event):
+        # The menu key (or Shift+F10) opens the same menu for the selected request.
+        index = self.currentIndex()
+        v = index.data(VIEW_ROLE) if index.isValid() else None
+        if v is not None and (event.key() == Qt.Key.Key_Menu or (
+                event.key() == Qt.Key.Key_F10 and event.modifiers() & Qt.KeyboardModifier.ShiftModifier)):
+            rect = self.visualRect(index)
+            request_menu(self, v, self.action.emit).exec(self.viewport().mapToGlobal(rect.center()))
+            return
+        super().keyPressEvent(event)
 
 
 class ChatModel(QAbstractListModel):
@@ -322,24 +327,101 @@ class Journey(QWidget):
 def journey_steps(v, background: bool):
     if v is None:
         return []
+    if v.provider != 'apple_music':
+        return _append_journey(v)
     received = ('done', 'Received in Twitch chat' if v.who.startswith('@') else 'Requested in Spindle', '', v.created)
     matched = ('done', "Matched in Apple's catalog", 'Exact title and artist', '')
     placed_title = 'Placed with Play Next and confirmed in Playing Next' if background else 'Added to Up Next and confirmed'
+    if v.phase == 'owner_resolved':
+        return [received, matched, ('done', 'Marked resolved by you', 'Spindle stopped tracking it. Nothing was '
+                                    'cancelled in Apple Music.', '')]
     if v.key == 'removed':
         return [received, matched, ('done', 'Removed from Spindle', v.detail, '')]
+    if v.phase == 'owner_played':
+        return [received, matched, ('done', 'Marked played by you', 'Your decision; Spindle did not see it play.', '')]
     if v.key == 'played':
         return [received, matched, ('done', placed_title if v.phase == 'verified' else 'In Apple Music', '', ''),
                 ('done', 'Played', '', '')]
+    look_detail = (v.detail or 'It may be in Playing Next. Check, then mark it played or resolved.'
+                   if v.phase == 'quarantined' else
+                   v.detail or 'Nothing was added. Check Playing Next, then mark it played or remove it.')
     waiting = {
         'line': ('current', f"Waiting in Spindle's line, position {v.position}", v.label, 'now'),
         'off': ('current', 'Waiting: automatic requests are off', 'Turn them on in Settings, Delivery.', 'now'),
         'placing': ('current', 'Being placed with Play Next' if background else 'Being added to Apple Music', '', 'now'),
         'checking': ('current', 'Sent to Apple Music, confirming', 'Spindle reads Playing Next and never sends it twice.', 'now'),
-        'look': ('bad', 'Needs a look', v.detail or 'Nothing was added. Check Playing Next, then mark it played or remove it.', 'now'),
+        'look': ('bad', 'Needs a look', look_detail, 'now'),
+        'held': ('current', 'Held while another provider is active', v.label, 'now'),
     }
     if v.key == 'next':
         return [received, matched, ('done', placed_title, '', ''), ('todo', 'Played', '', '')]
     return [received, matched, waiting.get(v.key, waiting['line']), ('todo', placed_title, '', ''), ('todo', 'Played', '', '')]
+
+
+def _append_journey(v):
+    """An append-only provider: an add can be accepted, never confirmed, and playing is never proven."""
+    player = player_of(v)
+    received = ('done', 'Received in Twitch chat' if v.who.startswith('@') else 'Requested in Spindle', '', v.created)
+    matched = ('done', f'Matched in {player}', 'Exact song from its catalog', '')
+    accepted = ('done', f'Accepted by {player}', 'Not proof it is in the queue or plays next', '')
+    if v.phase == 'owner_resolved':
+        return [received, matched, ('done', 'Marked resolved by you', f'Spindle stopped tracking it. Nothing was '
+                                    f'cancelled in {player}.', '')]
+    if v.phase == 'expired_unobserved':
+        return [received, matched, accepted, ('done', 'No longer tracked', 'Never seen playing.', '')]
+    if v.phase == 'observed_retired':
+        return [received, matched, accepted, ('done', 'Matching track seen playing', 'Not proof this copy played.', '')]
+    if v.phase == 'owner_played':
+        return [received, matched, ('done', 'Marked played by you', 'Your decision; Spindle did not see it play.', '')]
+    if v.key == 'removed':
+        return [received, matched, ('done', 'Removed from Spindle', v.detail, '')]
+    if v.key == 'played':
+        return [received, matched, ('done', 'Played', '', '')]
+    if v.key == 'next':
+        seen = 'Matching track seen' in v.short
+        return [received, matched, accepted,
+                ('done' if seen else 'todo', 'Matching track seen playing' if seen else 'Played',
+                 'Not proof this copy is the one playing' if seen else '', '')]
+    waiting = {
+        'line': ('current', f"Waiting in Spindle's line, position {v.position}", v.label, 'now'),
+        'off': ('current', 'Waiting: automatic requests are off', 'Turn them on in Settings, Delivery.', 'now'),
+        'placing': ('current', f'Being sent to {player}', '', 'now'),
+        'checking': ('current', f'Sent to {player}, checking', 'Spindle reads the queue and never sends it twice.',
+                     'now'),
+        'look': ('bad', 'Needs a look', v.detail or f'It may be in {player}. Check, then mark it played or resolved.',
+                 'now'),
+        'held': ('current', 'Held while another provider is active', v.label, 'now'),
+    }
+    return [received, matched, waiting.get(v.key, waiting['line']), ('todo', f'Accepted by {player}', '', ''),
+            ('todo', 'Played', '', '')]
+
+
+def inspector_note(v) -> str:
+    """What the owner's actions on this request do, and what they never do."""
+    player = player_of(v)
+    apple = v.provider == 'apple_music'
+    if v.phase in ('add_in_flight', 'quarantined') and v.status == 'verifying':
+        return (f'It may already be in {player}. Mark resolved stops tracking it in Spindle; nothing is cancelled '
+                f'in {player}.' + (' Retry anyway can add it twice.' if v.phase == 'quarantined' else ''))
+    if v.phase == 'claimed':
+        return f'An attempt is starting. Actions come back once {player} has answered.'
+    if v.key == 'held':
+        return f'Held for {player}. It goes out when {player} is the active provider again.'
+    if v.key == 'next':
+        if apple:
+            return "Removing it here doesn't take it out of Apple Music's Playing Next."
+        return f"Removing it here doesn't take it out of {player}'s queue."
+    if v.key in ('line', 'off', 'look'):
+        if apple:
+            return ("Removing it here doesn't touch Apple Music. It hasn't been sent there yet."
+                    if v.key != 'look' else "Nothing was added to Apple Music for this request.")
+        return (f"Removing it here doesn't touch {player}. It hasn't been sent there yet."
+                if v.key != 'look' else f'Nothing was added to {player} for this request.')
+    if v.key in ('placing', 'checking'):
+        if apple:
+            return 'Spindle confirms what Apple Music shows before marking it; it never sends it twice.'
+        return f'Spindle never sends it to {player} twice on its own.'
+    return ''
 
 
 class Inspector(Panel):
@@ -379,7 +461,7 @@ class Inspector(Panel):
         self.buttons = {}
         grid = hbox(spacing=8)
         for name, label, icon in (('open', 'Open in Apple Music', 'open'), ('wake', 'Wake delivery', 'retry'),
-                                  ('check', 'Check Playing Next', 'retry'), ('played', 'Mark played', 'check')):
+                                  ('check', 'Check Playing Next', 'search'), ('played', 'Mark played', 'check')):
             b = button(label, icon=icon, tip=ACTION_LABELS[name][1])
             b.clicked.connect(lambda _=False, n=name: self._act(n))
             self.buttons[name] = b
@@ -387,10 +469,13 @@ class Inspector(Panel):
         grid.addStretch(1)
         col.addLayout(grid)
         row2 = hbox(spacing=8)
-        remove = button('Remove from Spindle', icon='close', tip=ACTION_LABELS['remove'][1])
-        remove.clicked.connect(lambda: self._act('remove'))
-        self.buttons['remove'] = remove
-        row2.addWidget(remove)
+        for name, label, icon in (('retry', 'Retry anyway', 'retry'), ('resolve', 'Mark resolved (stop tracking)',
+                                                                       'resolve'),
+                                  ('remove', 'Remove from Spindle', 'close')):
+            b = button(label, icon=icon, tip=ACTION_LABELS[name][1])
+            b.clicked.connect(lambda _=False, n=name: self._act(n))
+            self.buttons[name] = b
+            row2.addWidget(b)
         row2.addStretch(1)
         col.addLayout(row2)
         self.note = text('', 'caption', 'faint', wrap=True)
@@ -412,6 +497,12 @@ class Inspector(Panel):
         self.empty.setVisible(not has)
         for name, b in self.buttons.items():
             b.setVisible(has and name in v.actions)
+            if has and name in v.actions:
+                _icon, label, tip = action_text(v, name)
+                if b.text().strip() != label:
+                    b.setText(' ' + label)
+                    b.setAccessibleName(label)
+                b.setToolTip(tip)
         if not has:
             return
         tk = self.ctx.tokens()
@@ -431,17 +522,9 @@ class Inspector(Panel):
         self.chat.setText(f'Chat message: {message}' if message else '')
         self.chat.setVisible(bool(message))
         self.journey.set_steps(journey_steps(v, self.ctx.background_line()))
-        image = self.ctx.thumbs.image(v.artwork_id) if self.ctx.thumbs else None
+        image = self.ctx.thumbs.image(v.art_key) if self.ctx.thumbs else None
         self._paint_thumb(image, v)
-        if v.key == 'next':
-            self.note.setText("Removing it here doesn't take it out of Apple Music's Playing Next.")
-        elif v.key in ('line', 'off', 'look'):
-            self.note.setText("Removing it here doesn't touch Apple Music. It hasn't been sent there yet."
-                              if v.key != 'look' else "Nothing was added to Apple Music for this request.")
-        elif v.key in ('placing', 'checking'):
-            self.note.setText('Spindle confirms what Apple Music shows before marking it; it never sends it twice.')
-        else:
-            self.note.setText('')
+        self.note.setText(inspector_note(v))
 
     def _paint_thumb(self, image, v):
         from PySide6.QtGui import QPixmap
@@ -463,7 +546,8 @@ class Inspector(Panel):
 
 
 class StudioPage(QWidget):
-    TABS = (('next', 'Up next'), ('look', 'Needs a look'), ('played', 'Played'), ('removed', 'Removed'), ('chat', 'Chat'))
+    TABS = (('next', 'Up next'), ('look', 'Needs a look'), ('held', 'Held'), ('played', 'Played'), ('removed', 'Removed'),
+            ('chat', 'Chat'))
 
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
@@ -578,6 +662,7 @@ class StudioPage(QWidget):
         self.table.selected.connect(self.inspector.show_view)
         self.current_tab = 'next'
         self.tab_buttons['next'].setChecked(True)
+        self.tab_buttons['held'].setVisible(False)
 
     def _tab(self, key):
         self.current_tab = key
@@ -597,8 +682,9 @@ class StudioPage(QWidget):
         active = ctx.request_views()
         past = ctx.past_views()
         sets = {
-            'next': [v for v in active if v.key != 'look'],
+            'next': [v for v in active if v.key not in ('look', 'held')],
             'look': [v for v in active if v.key == 'look'],
+            'held': [v for v in active if v.key == 'held'],
             'played': [v for v in past if v.key == 'played'],
             'removed': [v for v in past if v.key == 'removed'],
         }
@@ -606,6 +692,11 @@ class StudioPage(QWidget):
         for key, label in self.TABS:
             n = len(chat) if key == 'chat' else len(sets[key])
             self.tab_buttons[key].setText(f'{label}   {n}' if n else label)
+        # Held requests (another provider's, waiting) have a tab only while there are some.
+        self.tab_buttons['held'].setVisible(bool(sets['held']) or self.current_tab == 'held')
+        if self.current_tab == 'held' and not sets['held']:
+            self.tab_buttons['next'].setChecked(True)
+            return
         if self.current_tab == 'chat':
             entries = [e for e in chat if not query or query in e['who'].lower() or query in e['message'].lower()]
             self.chat_full.model_.set_entries(entries)
@@ -615,14 +706,22 @@ class StudioPage(QWidget):
             self.table.setVisible(bool(views))
             empty = {'next': 'No requests waiting. Viewers can use !sr in chat, or request a song from Now.',
                      'look': 'Nothing needs a look.',
+                     'held': 'No requests are held for another provider.',
                      'played': 'Played requests appear here.',
                      'removed': 'Requests removed from Spindle appear here.'}[self.current_tab]
             self.empty.setText(('No requests match “%s”.' % self.search.text()) if query and sets[self.current_tab] else empty)
             self.empty.setVisible(not views)
-            if self.current_tab == 'next' and views:
+            player = ctx.player_name() if hasattr(ctx, 'player_name') else 'Apple Music'
+            if self.current_tab == 'next' and views and player != 'Apple Music':
+                self.foot.setText(f'Requests go to {player} in this order. Its queue order is approximate: '
+                                  'other songs added there can come first.')
+            elif self.current_tab == 'next' and views:
                 self.foot.setText('Spindle places one request at a time with Play Next, so songs play in this order '
                                   'right after the current one.' if ctx.background_line() else
                                   'Requests go to Apple Music in this order.')
+            elif self.current_tab == 'held' and views:
+                self.foot.setText('Held requests wait for their own provider. Nothing is moved or converted; switching '
+                                  'back picks them up where they were.')
             else:
                 self.foot.setText('')
         self.chat.model_.set_entries(chat[:20])

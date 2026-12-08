@@ -117,6 +117,9 @@ def _paths(name: str) -> tuple[QPainterPath, QPainterPath | None]:
     elif name == 'about':
         p.addEllipse(QPointF(12, 12), 9, 9)
         _arc(p, 12, 12, 4.5, 90, 180)
+    elif name == 'resolve':
+        # Stop tracking: a ring with a level bar (Spindle lets go; nothing in the player changes).
+        p.addEllipse(QPointF(12, 12), 8, 8); p.moveTo(8, 12); p.lineTo(16, 12)
     elif name == 'diamond':
         fill = QPainterPath(); fill.moveTo(12, 4); fill.lineTo(20, 12); fill.lineTo(12, 20); fill.lineTo(4, 12)
         fill.closeSubpath()

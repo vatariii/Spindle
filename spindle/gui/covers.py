@@ -249,16 +249,24 @@ class CoverView(QWidget):
 
 
 class Thumbs(QObject):
-    """Small catalog covers for request rows: memory cache over a disk cache over Apple."""
+    """Small catalog covers for request rows: memory cache over a disk cache over Apple.
+
+    Keys are Apple Music catalog IDs (digits). A key scoped by provider ('name:id') is never
+    looked up at Apple or kept in Apple's disk cache: it is drawn by ``local`` (a callable
+    key -> QImage or None) when one is installed, and otherwise has no cover. With ``network``
+    off, no cover is ever fetched; Apple keys then come only from the disk cache, or from
+    ``local`` under the scoped key 'apple_music:<id>'."""
 
     ready = Signal()
     _landed = Signal()
 
-    def __init__(self, root, parent=None):
+    def __init__(self, root, parent=None, *, network: bool = True, local=None):
         super().__init__(parent)
         from ..motion.stills import StillCovers
         self.stills = StillCovers(root)
         self.enabled = False
+        self.network = network
+        self.local = local
         self._memory: OrderedDict = OrderedDict()
         self._wanted: set = set()
         self._lock = threading.Lock()
@@ -275,7 +283,7 @@ class Thumbs(QObject):
         """A cached cover, or None. Never starts a lookup: painting must not cause network traffic."""
         track_id = str(track_id or '')
         if not track_id.isdigit():
-            return None
+            return self._local(track_id) if ':' in track_id else None
         if track_id in self._memory:
             self._memory.move_to_end(track_id)
             return self._memory[track_id]
@@ -290,11 +298,31 @@ class Thumbs(QObject):
                 while len(self._memory) > 160:
                     self._memory.popitem(last=False)
                 return img
+        if not self.network:
+            return self._local('apple_music:' + track_id)
         return None
+
+    def _local(self, key: str) -> QImage | None:
+        """A provider-scoped cover from the installed local source (kept in memory under its own key)."""
+        if self.local is None:
+            return None
+        if key in self._memory:
+            self._memory.move_to_end(key)
+            return self._memory[key]
+        try:
+            img = self.local(key)
+        except Exception:
+            img = None
+        if img is None or img.isNull():
+            return None
+        self._memory[key] = img
+        while len(self._memory) > 160:
+            self._memory.popitem(last=False)
+        return img
 
     def request(self, track_ids):
         """Look up covers for these requests (called when the queue changes, not when painting)."""
-        if not self.enabled or self.stills.resting():
+        if not self.enabled or not self.network or self.stills.resting():
             return
         wanted = [t for t in (str(i or '') for i in track_ids) if t.isdigit() and t not in self._memory
                   and self.stills.cached(t) is None]
