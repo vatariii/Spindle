@@ -8,7 +8,9 @@ Development branch only (`feature/spotify-foundation`). Nothing here is released
   profile, a simulated provider, invented songs and scripted chat.
 * Real Spotify transport stays in `experiments/spotify_personal/`, outside the app and outside the
   packaging. It is not connected to Twitch, chat, OBS, overlays, recording or audio capture.
-* **Live Spotify qualification: PENDING the owner.** No live Spotify call was made in Stage 4.
+* **Live Spotify qualification: PASSED on 13 December 2026, after one harness fix**
+  ([LIVE_QUALIFICATION.md](LIVE_QUALIFICATION.md)). It was a private personal test in the separate
+  harness only. It does not authorize Spotify in Spindle (section 16).
 
 Baseline: Stage 3 at `e1edbd5`. Retrieval date for every policy source: **7 December 2026**.
 
@@ -24,7 +26,7 @@ Contents:
 8. Tests
 9. Performance, efficiency and security
 10. Packaging isolation
-11. Private Spotify checklist (pending the owner)
+11. Private Spotify checklist (passed, see LIVE_QUALIFICATION.md)
 12. Policy recheck and inquiry draft
 13. What was tested, simulated, reported, pending or unauthorized
 14. Choices made without explicit direction
@@ -369,6 +371,8 @@ These are offscreen renders, not captures of a physical display.
 
 **Full offline suite, run once after integration on this PC:** `975 passed in 107.04s`
 (Windows 11, Python 3.12, PySide6, `QT_QPA_PLATFORM=offscreen`). Stage 3 reported 888.
+After the live-qualification search fix (13 December 2026): `976 passed in 122.72s`, which adds one
+regression test.
 
 New test files:
 
@@ -459,8 +463,12 @@ Results:
 
 ## 11. Private Spotify checklist
 
-**Status: PENDING the owner.** The owner chooses the track, confirms each add and starts playback
-by hand. Keep the test completely separate from Twitch, OBS, recording, broadcasting, public
+**Status: PASSED on 13 December 2026, after one fix.** Results are in
+[LIVE_QUALIFICATION.md](LIVE_QUALIFICATION.md). Search at `0190842` was refused with 403
+"Insufficient client scope" because it sent `market=from_token`. The harness no longer sends it,
+and a regression test covers it. Removing the app at Spotify's account page is left to the owner.
+
+The owner chooses the track, confirms each add and starts playback by hand. Keep the test completely separate from Twitch, OBS, recording, broadcasting, public
 listening and the installed Spindle profile. Record only pass/fail and the sanitized `report`
 output: no track names, IDs, device names, tokens or screenshots.
 
@@ -481,7 +489,7 @@ Type `personal` when asked. Then, at the harness prompt:
 | Step | Command | Pass when |
 | --- | --- | --- |
 | 1 | `login` | The consent page lists three permissions. After approval: "Signed in. The sign-in is kept in Windows Credential Manager." |
-| 2 | `status` | Shows the three scopes by name and the store as Windows Credential Manager |
+| 2 | `status`, `report` | `status` shows the store as Windows Credential Manager. `report` lists the three scopes by name (`status` does not show scopes) |
 | 3 | `devices`, `now` | Match what the Spotify app shows. Start playback yourself first |
 | 4 | `find <a song you choose>` | Up to 10 results |
 | 5 | `add <n>`, then `yes` | "Accepted" (not proof of placement). The song appears in Spotify's queue |
@@ -550,7 +558,8 @@ pages before quoting them in correspondence.
 | **Tested here** (run on this PC in Stage 4) | Offline test suite; migrations from real legacy store code; restore; cross-connection admission; occurrence model; switch coherence; benchmarks; scratch packaging build and its exclusion list; Windows Credential Manager round trip with a dummy entry; preview at desktop and minimum size (offscreen) |
 | **Simulated** | Every provider other than Apple Music (synthetic provider); Spotify (mock transport); chat (scripted); rate limits, sign-out, restricted devices, read failures (fault injection) |
 | **Reported, not re-verified** | Stage 3's figures (888 tests, 0.74 s / 300, 0.10% idle CPU); Spotify's documentation |
-| **Pending** | Live Spotify qualification (section 11); CI; independent review of screenshots |
+| **Tested live** (13 December 2026, private) | Spotify sign-in, scopes, device and playback reads, search, link lookup, one confirmed add, queue check, relaunch from the saved sign-in, refresh, report, unlink ([LIVE_QUALIFICATION.md](LIVE_QUALIFICATION.md)) |
+| **Pending** | CI; independent review of screenshots; the owner removing the test app at Spotify's account page |
 | **Not authorized** | Any connection of real Spotify to Spindle, Twitch, chat, channel points, OBS, overlays, audio capture or stream visuals; any Spotify-enabled build, flag or support claim; sending the inquiry |
 
 ## 14. Choices made without explicit direction
@@ -601,8 +610,9 @@ Gates before any Apple Music release from this branch:
 
 Gates before any Spotify work goes beyond the personal harness:
 
-1. Live qualification (section 11) passes.
-2. **Written authorization from Spotify** covering the actual functionality, the commercial model
+1. Live qualification (section 11) passes. **Met on 13 December 2026**, after one harness fix
+   ([LIVE_QUALIFICATION.md](LIVE_QUALIFICATION.md)).
+2. **Written authorization from Spotify** (still outstanding) covering the actual functionality, the commercial model
    and distribution. A successful private test does not authorize shipping Spotify.
 
 **Proposed decision.** Promote the engine and Apple Music improvements toward an Apple Music

@@ -421,7 +421,17 @@ def test_search_never_asks_for_more_than_ten():
     inner = mock.transport.handler
     mock.transport.handler = lambda m, u, h, d, p: (seen.update(p or {}), inner(m, u, h, d, p))[1]
     provider.search('lanterns', 50)
-    assert seen['limit'] == 10 and seen['market'] == 'from_token'
+    assert seen['limit'] == 10 and 'market' not in seen
+
+
+def test_search_sends_no_market_that_needs_a_scope_the_harness_does_not_ask_for():
+    # Stage 4 live run: market=from_token on /search got 403 "Insufficient client scope".
+    mock, auth, client, provider, clock, _ = signed_in()
+    seen = {}
+    inner = mock.transport.handler
+    mock.transport.handler = lambda m, u, h, d, p: (seen.update(p or {}), inner(m, u, h, d, p))[1]
+    assert provider.search('harbour')
+    assert 'market' not in seen and 'user-read-private' not in SCOPES
 
 
 def test_the_meter_records_operations_never_queries_or_tokens():

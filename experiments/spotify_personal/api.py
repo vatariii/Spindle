@@ -47,8 +47,11 @@ class SpotifyClient:
         text = text.strip()[:200]
         if not text:
             return []
+        # No market parameter. Live qualification (Stage 4) showed that market=from_token on
+        # /search is refused with 403 "Insufficient client scope" under the harness's three
+        # playback scopes. Without it, Spotify applies the signed-in account's own country.
         body = self._call('GET', '/search', 'search', params={
-            'q': text, 'type': 'track', 'limit': max(1, min(limit, SEARCH_LIMIT_MAX)), 'market': 'from_token'})
+            'q': text, 'type': 'track', 'limit': max(1, min(limit, SEARCH_LIMIT_MAX))})
         tracks = body.get('tracks') if isinstance(body, dict) else None
         items = tracks.get('items') if isinstance(tracks, dict) else None
         if not isinstance(items, list):

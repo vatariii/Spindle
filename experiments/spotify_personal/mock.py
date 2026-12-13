@@ -126,6 +126,8 @@ class MockSpotify:
             return Response(200, {'content-type': 'application/json'}, b'{"tracks": "nope"')
         no_device = fault == 'no_device' or not any(d['is_active'] for d in self.devices)
         if path == '/v1/search':
+            if params.get('market') == 'from_token':     # as the live API answered in Stage 4
+                return _json(403, {'error': {'status': 403, 'message': 'Insufficient client scope'}})
             words = params.get('q', '').lower().split()
             limit = int(params.get('limit', 5))
             if limit > 10:
