@@ -46,7 +46,7 @@ The harness ran four times. Runs 2 to 4 restarted from the saved sign-in, withou
 | 8 | `refresh` | **Pass** | "Refresh worked: Spotify issued a new access token (valid about 60 min). The refresh token was kept." |
 | 9 | `report`, `stats` | **Pass** | Categories and counts only (section 4) |
 | 10 | `unlink` | **Pass** | "Signed out and removed the saved sign-in from this PC." `status` says not signed in. A later read was refused locally ("Sign in to Spotify first") without calling Spotify. A direct Credential Manager lookup found no entry |
-| 10b | Remove the app at <https://www.spotify.com/account/apps/> | **Pending the owner** | An account action for the owner in their browser. The harness cannot see or verify it, and it was not done when this report was written |
+| 10b | Remove the app at <https://www.spotify.com/account/apps/> | **Done by the owner** | Done by the owner in their browser on 13 December 2026, after `unlink`, and confirmed in chat. The harness cannot see this, so it was not verified from here |
 
 ## 3. Finding: search refused because of `market=from_token`
 

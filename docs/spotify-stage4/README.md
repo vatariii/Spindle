@@ -466,7 +466,7 @@ Results:
 **Status: PASSED on 13 December 2026, after one fix.** Results are in
 [LIVE_QUALIFICATION.md](LIVE_QUALIFICATION.md). Search at `0190842` was refused with 403
 "Insufficient client scope" because it sent `market=from_token`. The harness no longer sends it,
-and a regression test covers it. Removing the app at Spotify's account page is left to the owner.
+and a regression test covers it. The owner then removed the test app at Spotify's account page.
 
 The owner chooses the track, confirms each add and starts playback by hand. Keep the test completely separate from Twitch, OBS, recording, broadcasting, public
 listening and the installed Spindle profile. Record only pass/fail and the sanitized `report`
@@ -559,7 +559,7 @@ pages before quoting them in correspondence.
 | **Simulated** | Every provider other than Apple Music (synthetic provider); Spotify (mock transport); chat (scripted); rate limits, sign-out, restricted devices, read failures (fault injection) |
 | **Reported, not re-verified** | Stage 3's figures (888 tests, 0.74 s / 300, 0.10% idle CPU); Spotify's documentation |
 | **Tested live** (13 December 2026, private) | Spotify sign-in, scopes, device and playback reads, search, link lookup, one confirmed add, queue check, relaunch from the saved sign-in, refresh, report, unlink ([LIVE_QUALIFICATION.md](LIVE_QUALIFICATION.md)) |
-| **Pending** | CI; independent review of screenshots; the owner removing the test app at Spotify's account page |
+| **Pending** | CI; independent review of screenshots |
 | **Not authorized** | Any connection of real Spotify to Spindle, Twitch, chat, channel points, OBS, overlays, audio capture or stream visuals; any Spotify-enabled build, flag or support claim; sending the inquiry |
 
 ## 14. Choices made without explicit direction
