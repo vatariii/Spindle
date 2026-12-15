@@ -14,7 +14,7 @@ from .covers import CoverView, placeholder, rounded
 from .data import action_text, duration_text, player_of
 from .theme import TEXT
 from .thread import ACTION_LABELS, STATUS_TONE, VIEW_ROLE, RequestModel, request_menu, spoken
-from .widgets import Panel, Progress, Segmented, SignalLine, button, hbox, rule, text, tone_color, vbox
+from .widgets import Panel, Progress, Segmented, SignalLine, button, flow_row, hbox, rule, text, tone_color, vbox
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
@@ -460,6 +460,7 @@ class Inspector(Panel):
         self.who = QLabel()
         self.who.setFont(fonts.font('small'))
         self.who.setTextFormat(Qt.TextFormat.RichText)
+        self.who.setWordWrap(True)
         for w in (self.title, self.artist, self.album):
             info.addWidget(w)
         info.addSpacing(4)
@@ -475,16 +476,16 @@ class Inspector(Panel):
         col.addWidget(self.journey)
         col.addStretch(1)
         self.buttons = {}
-        grid = hbox(spacing=8)
+        # Action rows wrap when the panel is narrow, so no button is ever cut off.
+        grid_row, grid = flow_row(spacing=8)
         for name, label, icon in (('open', 'Open in Apple Music', 'open'), ('wake', 'Wake delivery', 'retry'),
                                   ('check', 'Check Playing Next', 'search'), ('played', 'Mark played', 'check')):
             b = button(label, icon=icon, tip=ACTION_LABELS[name][1])
             b.clicked.connect(lambda _=False, n=name: self._act(n))
             self.buttons[name] = b
             grid.addWidget(b)
-        grid.addStretch(1)
-        col.addLayout(grid)
-        row2 = hbox(spacing=8)
+        col.addWidget(grid_row)
+        row2_row, row2 = flow_row(spacing=8)
         for name, label, icon in (('retry', 'Retry anyway', 'retry'), ('resolve', 'Mark resolved (stop tracking)',
                                                                        'resolve'),
                                   ('remove', 'Remove from Spindle', 'close')):
@@ -492,8 +493,7 @@ class Inspector(Panel):
             b.clicked.connect(lambda _=False, n=name: self._act(n))
             self.buttons[name] = b
             row2.addWidget(b)
-        row2.addStretch(1)
-        col.addLayout(row2)
+        col.addWidget(row2_row)
         self.note = text('', 'caption', 'faint', wrap=True)
         col.addWidget(self.note)
         self.empty = text('Select a request to see its journey and actions.', 'small', 'muted', wrap=True)
@@ -627,7 +627,8 @@ class StudioPage(QWidget):
         head.addWidget(self.signals)
         left.addLayout(head)
         left.addSpacing(6)
-        tabs = hbox(spacing=22)
+        # The search sits at the right end of the tabs, and moves under them when the window is narrow.
+        self.tab_row, tabs = flow_row(spacing=22, push_last_right=True)
         self.tab_group = QButtonGroup(self)
         self.tab_buttons = {}
         for key, label in self.TABS:
@@ -640,7 +641,6 @@ class StudioPage(QWidget):
             self.tab_buttons[key] = b
             tabs.addWidget(b)
             b.toggled.connect(lambda on, k=key: on and self._tab(k))
-        tabs.addStretch(1)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Find a request or a viewer')
         self.search.setAccessibleName('Find a request or a viewer')
@@ -651,7 +651,7 @@ class StudioPage(QWidget):
         self.search.textChanged.connect(lambda _t: self.refresh())
         self.search.addAction(icons.icon('search', qcolor(TEXT, 0.55), 16), QLineEdit.ActionPosition.LeadingPosition)
         tabs.addWidget(self.search)
-        left.addLayout(tabs)
+        left.addWidget(self.tab_row)
         # History filter (Played and Removed): narrows the rows already loaded; nothing is re-read.
         self.history_row = QWidget()
         hrow = hbox(self.history_row, spacing=10)
@@ -703,12 +703,14 @@ class StudioPage(QWidget):
         self.steps_box = vbox(spacing=4)
         delivery_col.addLayout(self.steps_box)
         delivery_col.addSpacing(6)
-        self.rules = vbox(spacing=3)
-        delivery_col.addLayout(self.rules)
+        # The request rules repeat Settings; on a short window they give way so nothing overlaps.
+        self.rules_box = QWidget()
+        self.rules = vbox(self.rules_box, spacing=3)
+        delivery_col.addWidget(self.rules_box)
         delivery_col.addStretch(1)
         self.provider_box = vbox(spacing=0)       # provider diagnostics (only while another provider is active)
         delivery_col.addLayout(self.provider_box)
-        diag = hbox(spacing=8)
+        diag_row, diag = flow_row(spacing=8)
         self.inspect_button = button('Inspect Apple Music', icon='inspect',
                                      tip='Save a read-only, privacy-redacted report of Apple Music controls. '
                                          'Nothing is uploaded automatically.')
@@ -716,8 +718,7 @@ class StudioPage(QWidget):
                                      tip='Open the folder with delivery attempt records and inspection reports.')
         diag.addWidget(self.inspect_button)
         diag.addWidget(self.records_button)
-        diag.addStretch(1)
-        delivery_col.addLayout(diag)
+        delivery_col.addWidget(diag_row)
         lower.addLayout(delivery_col, 1)
         left.addLayout(lower, 2)
         outer.addLayout(left, 1)
@@ -729,6 +730,16 @@ class StudioPage(QWidget):
         self.current_tab = 'next'
         self.tab_buttons['next'].setChecked(True)
         self.tab_buttons['held'].setVisible(False)
+
+    RULES_MIN_HEIGHT = 820
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # On a short window the explanations give way (the rules are in Settings, the order note is
+        # general), so the table and Delivery keep whole lines instead of overlapping.
+        roomy = self.height() >= self.RULES_MIN_HEIGHT
+        self.rules_box.setVisible(roomy)
+        self.foot.setVisible(roomy)
 
     def _tab(self, key):
         self.current_tab = key

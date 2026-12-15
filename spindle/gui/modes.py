@@ -939,7 +939,9 @@ class NextLine(QWidget):
         label = _next_label(self.ctx, v, self.ctx.background_line())
         p.setFont(fonts.compact('caption'))
         p.setPen(qcolor(tk.muted))
-        p.drawText(QRectF(x, 5, right - x, 15), Qt.AlignmentFlag.AlignLeft, label)
+        # F-UI-1: ends with an ellipsis beside the attention pill instead of being cut mid-word.
+        p.drawText(QRectF(x, 5, right - x, 15), Qt.AlignmentFlag.AlignLeft,
+                   p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, int(right - x)))
         p.setFont(fonts.compact('song_small'))
         p.setPen(qcolor(TEXT))
         p.drawText(QRectF(x, 19, right - x, 18), Qt.AlignmentFlag.AlignLeft,

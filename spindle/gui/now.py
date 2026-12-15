@@ -62,13 +62,14 @@ class ActivityLine(QWidget):
         self._fm = QFontMetrics(fonts.font('body'))
         self.setMinimumHeight(self._fm.lineSpacing() + 8)
 
+    MAX_LINES = 3
+
     def hasHeightForWidth(self):
         return True
 
     def heightForWidth(self, width):
-        text_w = max(80, width - 78)
-        lines = min(3, max(1, -(-self._fm.horizontalAdvance(self.message) // text_w)))
-        return lines * self._fm.lineSpacing() + 8
+        lines = len(_wrapped_lines(self.message, fonts.font('body'), max(80, width - 78), self.MAX_LINES))
+        return max(1, lines) * self._fm.lineSpacing() + 8
 
     def sizeHint(self):
         return QSize(400, self.heightForWidth(400))
@@ -83,11 +84,41 @@ class ActivityLine(QWidget):
         p.drawText(QRectF(0, 1, 50, line), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.when)
         color = tone_color(tk, {'attention': 'bad', 'confirmed': 'ok'}.get(self.kind, 'muted'))
         icons.paint(p, ACTIVITY_ICONS.get(self.kind, 'activity'), QRectF(54, 1 + (line - 15) / 2, 15, 15), color, 1.4)
-        p.setFont(fonts.font('body'))
+        body = fonts.font('body')
+        p.setFont(body)
         p.setPen(qcolor(TEXT, 0.94))
-        p.drawText(QRectF(78, 1, self.width() - 78, self.height()), int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
-                   self.message)
+        # Whole lines only: when the panel is short of room, the last line that fits ends with an
+        # ellipsis instead of being cut through (the full sentence is the accessible name).
+        room = max(1, min(self.MAX_LINES, (self.height() - 8 + 2) // line))
+        for n, part in enumerate(_wrapped_lines(self.message, body, max(80, self.width() - 78), room)):
+            p.drawText(QRectF(78, 1 + n * line, self.width() - 78, line),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), part)
         p.end()
+
+
+def _wrapped_lines(text, font, width, max_lines):
+    """`text` wrapped at `width` into at most `max_lines` lines; the last one ends with an ellipsis
+    when the text goes on."""
+    from PySide6.QtGui import QTextLayout, QTextOption
+    layout = QTextLayout(text, font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    spans = []
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(width)
+        spans.append((line.textStart(), line.textLength()))
+    layout.endLayout()
+    parts = [text[start:start + length].rstrip() for start, length in spans]
+    if len(parts) > max_lines:
+        start = spans[max_lines - 1][0]
+        tail = QFontMetrics(font).elidedText(text[start:].strip(), Qt.TextElideMode.ElideRight, int(width))
+        parts = parts[:max_lines - 1] + [tail]
+    return parts
 
 
 def _elide_lines(text, font, width, lines):
@@ -461,8 +492,8 @@ class NowPage(QWidget):
             row = hbox(spacing=14)
             n = text('0', 'number')
             n.setMinimumWidth(56)
-            c = text(caption, 'body', 'muted')
-            row.addWidget(n)
+            c = text(caption, 'body', 'muted', wrap=True)     # wraps on a narrow window instead of cutting
+            row.addWidget(n, 0, Qt.AlignmentFlag.AlignTop)
             row.addWidget(c, 1)
             tonight.addLayout(row)
             self.numbers.append((n, c))
