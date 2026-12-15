@@ -54,11 +54,13 @@ Small players that stay on top and never take focus, so they can sit over a game
 
 Requests go into Playing Next one at a time with Apple Music's own **Play Next**, so each one plays right after the current song, even in the middle of an album. Spindle records every attempt before it acts. It never adds the same request twice by itself, even after a crash. A request only counts as added once Spindle has found it in Apple Music's own list. If Apple Music takes a song but doesn't answer, Spindle checks Playing Next for it instead of adding it again, and you can settle it yourself straight away with **Mark played** or **Mark resolved**. If Apple Music can't take a song after three tries, Spindle sets it aside as **Needs a look** and the rest keep moving.
 
-## Game-safe by default
+## Your game stays in front
 
-Spindle never brings Apple Music to the front and never sends keystrokes or clicks. In the default mode, requests wait while your game is in front and go in when you switch back to Apple Music.
+Spindle never brings Apple Music to the front and never sends keystrokes or clicks.
 
-An experimental **background delivery** mode can add requests while a game stays in front, using Apple Music's accessibility controls with focus changes turned off. If Spindle ever sees Apple Music take focus, it stops and turns the mode off. This is not a claim of compatibility with any game or anti-cheat system. See [how background delivery works](docs/BACKGROUND_DELIVERY_ALPHA.md).
+**Background delivery** is on from the first launch. Requests go into Apple Music through its accessibility controls, with focus changes turned off, while your game stays in front. It stays on until you turn it off in Settings. If Apple Music comes to the front during an add, Spindle stops that attempt safely and tries again about 30 seconds later. This is not a claim of compatibility with any game or anti-cheat system. See [how background delivery works](docs/BACKGROUND_DELIVERY_ALPHA.md).
+
+With background delivery off, requests wait while another app is in front and go in when you switch back to Apple Music.
 
 <sub>Screenshots and recordings are from the packaged Spindle 0.7.0 on Windows 11, with sample requests and invented viewer names. The sample profile has Twitch disconnected and automatic requests turned off, so nothing was sent to Apple Music while capturing; automatic requests are on by default. Album covers belong to their rights holders; Spindle shows the cover of the song playing in your own Apple Music.</sub>
 
@@ -69,6 +71,8 @@ An experimental **background delivery** mode can add requests while a game stays
 - **Safer upgrades.** Before 0.8.0 updates your request database, it saves a checked copy. `Spindle.exe --restore-backup` puts that copy back; see *Restoring a backup* under Troubleshooting.
 - **Quicker recovery.** Sometimes Apple Music takes a song without answering. Spindle then shows **Confirming** and checks Playing Next instead of sending the song again. **Mark played** or **Mark resolved** settles it at once, from Studio or the mini and micro players.
 - **History you can trust.** Studio's Played and Removed numbers match Stats. A filter separates what Spindle confirmed, what you marked, what was only seen playing and what expired.
+- **Background delivery on from the start.** A new install sends requests while your game stays in front, and the mode no longer switches itself off. A profile that already made a choice keeps it.
+- **Easier to read.** Larger text on Now, Studio, Activity and Stats, and the background behind lists stays dark enough to read on a bright album cover. A song you play yourself no longer carries a line saying it isn't a request.
 
 The full list is in the [0.8.0 release notes](docs/release-v0.8.0/RELEASE_NOTES.md).
 
@@ -101,7 +105,7 @@ Viewers and moderators follow your limits. Your own requests as the broadcaster 
 
 ## How 0.8.0 was tested
 
-**1034 automated tests** pass on Windows, and GitHub Actions passed on the same code. 58 of them are new in 0.8.0; they cover restoring a backup, recovery when Apple Music doesn't answer, and request history.
+**1058 automated tests** pass on Windows, and GitHub Actions passed on the same code. 88 of them were written during release qualification; they cover restoring a backup, recovery when Apple Music doesn't answer, request history, background delivery staying on, readability on bright covers and the smallest window size.
 
 The packaged release candidate was also checked on one PC (Intel Core i9-14900F, RTX 4070 Ti SUPER, Windows 11):
 
@@ -111,10 +115,12 @@ The packaged release candidate was also checked on one PC (Intel Core i9-14900F,
 
   | | 0.8.0 | 0.7.0 |
   | :-- | :-- | :-- |
-  | Typical start | 1.3 s | 1.2 s |
-  | Idle CPU, one processor thread | about 4 % | about 4 % |
+  | Typical start | 1.9 s | 1.7 s |
+  | Idle CPU, one processor thread | about 3 % | about 3 % |
   | Private memory | about 260 MB | about 260 MB |
   | GPU 3D engine | under 1 % | under 1 % |
+
+  The figures are medians of three runs. Idle CPU varies from run to run, between about 2 % and 8 %.
 
 - In a simulated run of 300 requests, handling a chat request took about 0.7 ms (median) in both versions. That figure leaves out Apple Music and network time.
 
@@ -139,7 +145,7 @@ Catalog lookups go to Apple's public search. Twitch sign-in and chat go to Twitc
 <br>
 
 - **Nothing shows as playing.** Spindle reads what Apple Music publishes to Windows' media controls. Start playback in the Apple Music app (not the web player) and give it a few seconds.
-- **Requests wait instead of going in.** In game-safe mode this is expected while another app is in front. Bring Apple Music forward, or turn on background delivery.
+- **Requests wait instead of going in.** With background delivery off, this is expected while another app is in front: bring Apple Music forward, or turn background delivery back on in Settings. With it on, a request waits about 30 seconds after Apple Music comes to the front, and while more than one Apple Music window is open.
 - **A request says "Needs a look".** Apple Music's search had no exact match, or Spindle could not confirm the result. Check Playing Next, then choose **Mark played** if the song is there or **Mark resolved** to stop tracking it. Spindle never adds it again by itself. Later requests continue in order.
 - **A request says "Confirming".** Apple Music took the song but didn't answer, so Spindle is reading Playing Next instead of adding it again. Requests after it wait until it's confirmed, usually within seconds. You don't have to wait: **Mark played** or **Mark resolved** settles it at once, from Studio or the mini player's menu.
 - **Restoring a backup.** Quit every copy of Spindle (tray icon, then **Quit**). Then run `Spindle.exe --restore-backup "%LOCALAPPDATA%\Spindle\requests.db.pre-v0-<date>.bak"` from the program folder, using the file name you see there. Spindle asks before it replaces anything, keeps the current database as a checked copy beside it (`requests.db.before-restore-<date>.bak`), and changes nothing if any step fails. 0.8.0 updates the restored database again, with a new backup, the next time it starts.

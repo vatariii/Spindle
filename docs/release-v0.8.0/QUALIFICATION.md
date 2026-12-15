@@ -4,18 +4,145 @@ Stage 5, 15 December 2026. Branch `feature/spotify-foundation`. Release scope: *
 ("Foundation & Reliability"). The private Spotify experiment is not part of this release.
 
 **Verdict: NO-GO for now. The engineering gates pass, but the release is not qualified yet.**
-Three things are still open (see [Go/no-go](#gono-go)):
+The candidate is **rc2, `808f3b9`** (see [rc2](#rc2-supersedes-rc1)); rc1 is stale. Three things
+are still open (see [Go/no-go](#gono-go)):
 
-- **Pending, needs the owner:** the real Apple Music smoke with the owner.
+- **Pending, needs the owner:** the real Apple Music smoke with the owner, on rc2. Part of it ran
+  on rc1; what it found is fixed in rc2.
 - **Pending, after approval:** the final `0.8.0` build. It is the same source as the candidate, with
   only the version string changed.
 - **Deferred by owner decision:** the long simulated soak. It will run once Spotify is integrated.
 
 Nothing has been merged, tagged or published.
 
-## Summary for review
+## rc2 (supersedes rc1)
 
-This section stands on its own, without the raw logs.
+rc1 went to the owner for the real Apple Music smoke. What came back is answered in rc2,
+**`808f3b97e40638504f37e15cac0571e4f3b4596e`**, version `0.8.0rc2`. rc1 (`d0dae89`) and an
+interim rc2 build from `f6695eb` are stale; their folders are labelled `STALE` and are not to be
+tested further. The rest of this report after this section describes rc1. Every check that rc2's
+changes could affect was run again on rc2 and is recorded here.
+
+### What the owner's rc1 smoke found
+
+- **Upgrade and restore on a copy of the owner's real database: passed.** All 55 requests were
+  kept, and the restore brought the original back exactly. The copy was made with the owner's
+  go-ahead (the optional step in the checklist) into a separate test folder; the real profile was
+  not opened or changed. The copy holds viewer names and is deleted after the smoke.
+- **A live chat request reached Apple Music** with background delivery on, through a separate test
+  Twitch Client ID.
+- **Background delivery switched itself off.** In rc1 that was by design: when Apple Music came to
+  the front, background delivery paused until someone ticked it again. The owner wants it on from
+  the first launch and on until someone turns it off, and chose "never pause".
+- **The Now view was hard to read.** The "from your own Apple Music / Not a viewer request" line
+  showed for songs that were not requests. Up next, "Nothing waiting" and "No requests waiting"
+  looked disconnected. Text on Now and Studio was too small and too faint; Activity and Stats were
+  a little small.
+
+### What changed
+
+Only `spindle/` changed among the packaged files: 17 files, +483/−203 since `d0dae89`.
+
+| Commit | Change |
+| :-- | :-- |
+| `21176c7` | Background delivery is on by default and never switches itself off |
+| `f6695eb` | Now and dashboard readability |
+| `808f3b9` | The larger type fits the smallest window; the Mini caption ends with "…" (F-UI-1) |
+
+**Background delivery (`21176c7`):**
+
+- A new profile starts with it on. A profile without the setting gets it on, unless that profile
+  asked Spindle to bring Apple Music to the front. 0.7.0 saves every setting, so an upgrade keeps
+  the saved choice; the packaged smoke below confirms a saved "off" survives.
+- It never switches itself off. When Apple Music comes to the front during an attempt or a check,
+  that step stops as before, the request stays as it was, and Spindle tries again after 30 s. If
+  the add may already have gone through, Spindle only checks Playing Next and never adds it again.
+  The automatic pause and its "tick it again" message are gone. Only the person can turn it off,
+  in Settings ("Background delivery").
+
+**Readability (`f6695eb`):**
+
+- The attribution line shows only for requests; "Requested by …" stays.
+- Up next and its empty state read as one block.
+- Larger type in the main window: body 15 px (was 13), small 14 (was 12), section headings 20,
+  large numbers 32. Mini and Micro keep rc1's sizes.
+- Darker secondary text: muted and faint text are drawn at 76 % and 58 % opacity, faint text keeps
+  at least 3.5:1 contrast and main text 7:1 against the album-coloured background.
+- Studio, Activity and Stats size their rows from the font, not fixed pixels.
+
+**Smallest window (`808f3b9`).** Rendering rc2's larger type at 1100×700 showed cut labels and
+buttons. Instead of overlapping, details now give way:
+
+- Healthy status lights drop their words first when the row is short; the words stay in the
+  tooltip. A light that needs attention keeps its words longest.
+- Studio's tab row, diagnostics buttons and inspector actions wrap instead of being cut. The search
+  moves under the tabs when there is no room beside them.
+- Below 820 px of height, Studio hides the request rules (they are in Settings) and the note under
+  the list.
+- Activity lines on Now show up to three whole lines and end with "…". The Activity page shows
+  them in full.
+- **F-UI-1 is fixed:** the Mini caption ends with "…" beside the attention pill. rc2 had to be
+  rebuilt anyway, so the one-line fix went in with a test that fails without it.
+
+### Checks on rc2
+
+- **Tests.** Full offline suite, local, on the rc2 source: **1058 passed, 0 failed, 0 skipped, in
+  126.35 s**. Since rc1, 30 tests were added and 6 removed. The 6 asserted the old behaviour (off
+  by default, pausing on interference) and are replaced by tests of the new rules.
+  - `tests/test_rc2_readability.py` (11): attribution, Up next, type sizes, contrast on bright
+    covers.
+  - `tests/test_rc2_small_window.py` (7): status lights, wrapping rows, whole activity lines, the
+    Mini ellipsis, and a check that finds nothing cut on Now, Studio, Activity and Stats at
+    1100×700, run with the Windows fonts in a separate process.
+  - 12 more in existing files for the background-delivery rules.
+- **CI** on `808f3b9`: **success**, 07:02:38Z–07:05:39Z, run
+  [49484438888](https://github.com/vatariii/Spindle/actions/runs/49484438888).
+- **Layout.** Offscreen renders with the Windows fonts at 1100×700, 1280×800, 1366×768, 1440×900
+  and 2000×1250 were inspected; nothing overlaps or is cut. These are renders, not the physical
+  display. The physical check is the owner's smoke. The screenshots in `evidence/` show rc1's
+  type sizes.
+- **Package.** Built from `git archive 808f3b9` with the documented script.
+
+  | Artifact | Path | Size | SHA-256 |
+  | :-- | :-- | --: | :-- |
+  | Build folder | `releases\builds\Spindle-v0.8.0-rc2\` | 203,317,077 bytes, 288 files | — |
+  | `Spindle.exe` | `releases\builds\Spindle-v0.8.0-rc2\Spindle.exe` | | `1063d4a4ccae353e294c4aa59426beeb7ff94d87c3154a514cef85fbbdd6396e` |
+  | Zip | `releases\v0.8.0-rc2\Spindle-v0.8.0-rc2-Windows-x64.zip` | 78,753,970 bytes | `26c3601224f365afe766a150de46374ff40dbbb4f17a45ab890c0fee00d2f38b` |
+  | Checksums | `releases\v0.8.0-rc2\SHA256SUMS.txt` | | |
+
+  - `sha256sum -c` OK, the zip test passes, and all 288 extracted files are byte-identical to the
+    build folder.
+  - Isolation unchanged from rc1: 900 modules, 57 of them Spindle's, no Spotify code, synthetic
+    provider, preview, experiments, tests or personal strings.
+  - Not code-signed.
+- **Packaged migration and restore smoke, with the real 0.7.0: passed**, all seven steps as in
+  [Packaged smoke](#packaged-smoke). The test profile's saved choices (automatic requests off,
+  background delivery off) were still off afterwards.
+- **Startup and idle against the packaged v0.7.0**, same method as [Performance](#performance),
+  three alternating runs each:
+
+  | Build | Startup, s | Idle CPU, % of one logical processor | Private, MB (avg) | Working set, MB | Handles |
+  | :-- | :-- | :-- | :-- | :-- | :-- |
+  | v0.7.0 | 1.706 / 1.665 / 1.658, **median 1.665** | 2.187 / 4.946 / 2.655, **median 2.655** | 259.6 / 263.1 / 259.9 | 282.5 / 281.4 / 284.6 | 1724–1763 |
+  | 0.8.0rc2 | 1.856 / 1.850 / 1.576, **median 1.850** | 3.436 / 8.486 / 3.384, **median 3.436** | 265.9 / 264.8 / 259.3 | 281.6 / 288.1 / 283.8 | 1727–1748 |
+
+  Startup median 1.85 s versus 1.67 s; idle CPU median 3.4 % versus
+  2.7 % of one logical processor (about 0.11 % versus 0.08 % of the whole CPU); private
+  memory about 260 MB versus 260 MB.
+  - rc2's idle median is above 0.7.0's in this session, while rc1's was below it. Single runs range
+    from 2 % to 8.5 %, and the interim `f6695eb` build gave 5.4 % versus 4.5 %.
+  - To separate rc2's changes from that noise, the rc1 and rc2 sources were compared directly:
+    60 full redraws of the Now window each, offscreen with the Windows fonts, alternating twice.
+    Median 7.7 and 6.8 ms for rc1, 6.9 and 7.1 ms for rc2: the same cost. rc2 changes no timer or
+    animation rate.
+  - Verdict: no material regression. GPU and the 300-request run were not repeated, because rc2
+    changes text drawing and the delivery worker's reaction to interference, not the paint loop
+    or request handling.
+- **Owner smoke on rc2: pending.** OWNER_CHECKLIST.md, part B.
+
+## Summary for review (rc1)
+
+This section stands on its own, without the raw logs. It describes rc1; rc2 is above.
 
 - **Commits.**
   - Review baseline: `2ffdd431` (Stage 4 plus the live Spotify qualification).
@@ -660,8 +787,9 @@ album-derived theme, so there is no light theme to test.
 - If 0.7.0 is started after an interrupted restore, it may create an empty database. The next 0.8
   start repairs this.
 - Restore cannot stop a program that ignores both `spindle.lock` and Windows file sharing.
-- F-UI-1: the Mini caption is clipped while the attention pill shows.
-- At 1100×700, the last Activity line sits at the edge and scrolls.
+- In a small window some details give way instead of overlapping: below 820 px of height Studio
+  hides the request rules and the note under the list, healthy status lights drop their words,
+  and long activity lines on Now end with "…" (see [rc2](#rc2-supersedes-rc1)).
 - The executable is not code-signed.
 - **No long soak was run for 0.8.0** (owner decision). GPU memory was not measured.
 - Results are from one PC: no lower-end hardware, no high-DPI scaling.
@@ -678,11 +806,11 @@ album-derived theme, so there is no light theme to test.
 
 1. **Restore form.** Restore is a command-line maintenance step (`--restore-backup`) with a
    confirmation dialog, not a window button. The brief warns against a casual Restore button.
-2. **The candidate stays `0.8.0rc1`.** The final `0.8.0` build is made only after approval (see
+2. **The candidate is `0.8.0rc2`.** The final `0.8.0` build is made only after approval (see
    [Release commands](#release-commands-after-approval-only)), so no artifact named 0.8.0 exists
    before the owner signs off.
-3. **F-UI-1 is not fixed in rc1.** A fix would have made the tested candidate stale. It can go into
-   the final build with a re-run of the affected tests, if the owner wants it.
+3. **F-UI-1 is fixed in rc2.** It was left out of rc1 so that candidate would not go stale. rc2 had
+   to be rebuilt after the owner's rc1 smoke anyway, so the fix went in with its own test.
 4. **README media stay as the 0.7.0 captures.** New product captures from the packaged app would
    show the owner's real Apple Music now-playing. The Stage 5 images carry the preview banner and
    are kept as evidence only.
@@ -692,8 +820,14 @@ album-derived theme, so there is no light theme to test.
 6. **CI runs on the development branch,** with read-only permissions. Only `main` builds the
    preview artifact.
 7. **The soak was stopped** at the owner's request and deferred until Spotify is integrated.
-8. **The owner's real profile was not used or copied.** Every packaged run used a throwaway
-   `LOCALAPPDATA`.
+8. **The owner's real profile was never opened.** Every packaged run used a throwaway
+   `LOCALAPPDATA`. The one exception to "no copy" is the optional checklist step the owner chose
+   in the rc1 smoke: a copy of the request database in a separate test folder, deleted afterwards.
+9. **Existing profiles keep their background delivery choice.** The owner asked for it on from the
+   first launch. A new profile gets that; an upgraded 0.7.0 profile keeps what it saved, so an
+   update never turns on something the streamer had turned off.
+10. **Small windows hide the request rules below 820 px of height** rather than squeezing them
+    until they overlap. The rules are always in Settings.
 
 ## Go/no-go
 
@@ -701,13 +835,15 @@ album-derived theme, so there is no light theme to test.
 | :-- | :-- | :-- |
 | Release-critical review findings closed | **PASSED** | [Review findings](#review-findings) |
 | Apple Music reliability pass | **PASSED** (automated) | [Apple Music reliability pass](#apple-music-reliability-pass) |
-| Full local regression suite on the candidate | **PASSED** | 1034 passed, 0 failed, 0 skipped |
-| CI on the exact candidate SHA | **PASSED** | Run 49472323287, success |
-| Packaging and isolation | **PASSED** | [Release candidate package](#release-candidate-package) |
-| Checksums after packaging and extraction | **PASSED** | Same section |
-| Legacy migration and offline restore, packaged, with real 0.7.0 | **PASSED** | [Packaged smoke](#packaged-smoke) |
-| Startup, idle, GPU and throughput against v0.7.0 | **PASSED**, no material regression | [Performance](#performance) |
-| UI review on a physical display (candidate source, simulated provider) | **PASSED** with one low cosmetic finding (F-UI-1) | [Interface review](#interface-review-and-screenshots) |
+| Owner findings from the rc1 smoke fixed in rc2 | **PASSED** | [rc2](#rc2-supersedes-rc1) |
+| Full local regression suite on the candidate (rc2) | **PASSED** | 1058 passed, 0 failed, 0 skipped |
+| CI on the exact candidate SHA (rc2) | **PASSED** | Run 49484438888, success |
+| Packaging and isolation (rc2) | **PASSED** | [rc2](#checks-on-rc2) |
+| Checksums after packaging and extraction (rc2) | **PASSED** | Same section |
+| Legacy migration and offline restore, packaged, with real 0.7.0 (rc2) | **PASSED** | Same section |
+| Startup and idle against v0.7.0 (rc2); GPU and throughput (rc1) | **PASSED**, no material regression | [rc2](#checks-on-rc2), [Performance](#performance) |
+| UI review on a physical display (rc1 source, simulated provider) | **PASSED**; its one finding, F-UI-1, is fixed in rc2 | [Interface review](#interface-review-and-screenshots) |
+| rc2 layout at 1100×700 and four larger sizes | **PASSED** (offscreen renders, Windows fonts) | [rc2](#checks-on-rc2) |
 | Packaged UI, tray, quit and relaunch, focus protection over another window | **PENDING** (owner) | `OWNER_CHECKLIST.md` |
 | **Real Apple Music and Twitch smoke with the owner** | **PENDING** (owner) | `OWNER_CHECKLIST.md` |
 | Long simulated soak against v0.7.0 | **DEFERRED** (owner decision) | [Soak](#soak) |
@@ -732,7 +868,7 @@ cd source\Spindle-spotify
 git fetch origin
 git status --short
 git rev-parse origin/feature/spotify-foundation origin/main
-git diff d0dae890fc5ae102f1f749abfca1bf1870bd53b5 origin/feature/spotify-foundation -- spindle app.py requirements.txt tools/build_candidate.py tools/spindle.manifest.xml NOTICE.md
+git diff 808f3b97e40638504f37e15cac0571e4f3b4596e origin/feature/spotify-foundation -- spindle app.py requirements.txt tools/build_candidate.py tools/spindle.manifest.xml NOTICE.md
 ```
 
 Expected:

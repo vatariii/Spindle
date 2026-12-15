@@ -1,7 +1,10 @@
 # Spindle v0.8.0: owner checklist
 
-Release candidate `0.8.0rc1`, commit `d0dae89`. The details are in
+Release candidate `0.8.0rc2`, commit `808f3b9`. The details are in
 [QUALIFICATION.md](QUALIFICATION.md).
+rc2 replaces rc1 after your rc1 smoke test: background delivery is on by default and never switches
+itself off, the main window is easier to read, and the mini caption ends with "…" (F-UI-1).
+The rc1 package is stale; don't test it further.
 
 Two things stand between this candidate and a release:
 
@@ -14,7 +17,7 @@ decision until Spotify is integrated.
 ## A. Review
 
 - [ ] Read the summary at the top of QUALIFICATION.md and the go/no-go table.
-- [ ] Skim the candidate diff: `git show --stat d0dae89`.
+- [ ] Skim what changed since rc1: `git diff --stat d0dae89 808f3b9 -- spindle`.
 - [ ] Look at the screenshots in `evidence/`. They come from the developer preview with invented
       data; the banner says so.
 
@@ -46,10 +49,15 @@ In a new PowerShell window, from the `Spindle Workspace` folder:
 ```powershell
 New-Item -ItemType Directory -Force C:\SpindleTest | Out-Null
 $env:LOCALAPPDATA = "C:\SpindleTest"
-& ".\releases\builds\Spindle-v0.8.0-rc1\Spindle.exe"
+& ".\releases\builds\Spindle-v0.8.0-rc2\Spindle.exe"
 ```
 
 The changed `LOCALAPPDATA` applies only to programs started from that PowerShell window.
+
+If `C:\SpindleTest` already holds the rc1 test profile, use `C:\SpindleTest\rc2` in both lines
+instead, so rc2 starts with a new profile. To skip reconnecting Twitch, a `settings.json` holding
+only the test Client ID can be placed in `C:\SpindleTest\rc2\Spindle` first; the login is found in
+Credential Manager under that Client ID.
 
 **Optional:** test the upgrade on a copy of your real history. Do this only with 0.7.0 closed, and
 only if you want to. The copy holds viewer names, so delete it afterwards.
@@ -70,8 +78,10 @@ Tick each check, or write down what happened.
 
 **Starting up**
 
-- [ ] **Start.** About shows "version 0.8.0rc1". The tray icon appears, and the song playing in
+- [ ] **Start.** About shows "version 0.8.0rc2". The tray icon appears, and the song playing in
       Apple Music shows within a few seconds.
+- [ ] **Background delivery is on** at the first launch of a new profile: the top of Now says
+      "Background delivery on", and Settings has it ticked.
 - [ ] **Upgrade** (only if you copied your profile). Your history is there.
       `C:\SpindleTest\Spindle\requests.db.pre-v0-*.bak` exists.
 - [ ] **Connect Twitch** with the test Client ID. Spindle replies in chat as you.
@@ -90,13 +100,18 @@ Tick each check, or write down what happened.
 
 **Focus and recovery**
 
-- [ ] **Game-safe default.** Put another window in front, such as Notepad or a game, and send a
-      request.
-  - Spindle waits ("Waiting for Apple Music to be in front").
+- [ ] **Background delivery.** Put another window in front, such as Notepad or a game, and send a
+      request. Don't click into Apple Music while it adds.
+  - The request goes into Playing Next while the other window stays in front.
   - Apple Music does not come forward and nothing is typed.
-  - When you switch to Apple Music, the request goes in.
+- [ ] **It stays on.** If Apple Music does come to the front during an add, Spindle stops that
+      attempt and tries again about 30 seconds later. Background delivery stays ticked in Settings.
+- [ ] **Turning it off.** Untick it in Settings and send a request with another window in front.
+      Spindle waits ("Waiting for Apple Music to be in front"); switch to Apple Music and it goes in.
+      Tick it again. After a relaunch it is still ticked.
 - [ ] **Mini and micro players.** Open both. Click into another app: the players stay on top and
-      don't take focus. Note whether the Mini caption looks clipped (known issue F-UI-1).
+      don't take focus. With a request in Needs a look, the Mini caption beside the pill ends with
+      "…" instead of being cut mid-word.
 - [ ] **Recovery actions.**
   - In Studio, use **Mark played** on one request and **Mark resolved** on another. Do the same
     from the mini player's menu.
@@ -109,8 +124,12 @@ Tick each check, or write down what happened.
       the same three PowerShell lines. The request is still there and is not added twice.
 - [ ] **Orderly exit and relaunch.** Choose tray, then **Quit**. No `Spindle.exe` remains in Task
       Manager. Relaunch: Twitch reconnects by itself.
+- [ ] **Now page.** A song you play yourself has no "from your own Apple Music" line; a request
+      still shows who asked. With nothing waiting, Up next shows one message. Text under Activity,
+      Tonight and Earlier tonight is easy to read, even on a bright album cover.
 - [ ] **Window sizes.** At the smallest size (1100×700) and at your usual size, Now, Studio,
-      Activity, Stats, Settings and Listen look right.
+      Activity, Stats, Settings and Listen look right. At the smallest size nothing overlaps: Studio's
+      search sits under the tabs, and healthy status lights may show only their dot.
 
 **Optional**
 
@@ -127,9 +146,6 @@ Tick each check, or write down what happened.
 
 ## C. Decisions only you can make
 
-- [ ] **F-UI-1, the Mini caption clipping.**
-  - Option 1: ship as is. It is listed as a known limitation.
-  - Option 2: include the one-line fix in the final 0.8.0 build. The affected UI tests are re-run.
 - [ ] **What merging brings to `main`.** Merging `feature/spotify-foundation` brings its whole
       history to `main`. That includes the unshipped `experiments/spotify_personal` harness and the
       Spotify research documents under `docs/spotify-stage*`. They are labelled as research and are
