@@ -79,7 +79,7 @@ If a pinned taskbar shortcut still shows the old icon, unpin it and pin the new 
   The figures are medians of three runs. Idle CPU varies from run to run, between about 2 % and 8 %.
 
   In a simulated run of 300 requests, Spindle took about 0.7 ms (median) to handle each chat request in both versions. That figure leaves out Apple Music and network time.
-- [FILL AT PUBLICATION: live check. One sentence on the owner's real Twitch and Apple Music check with the release build: what was requested, that it reached Playing Next, and whether Apple Music came to the front.]
+- **Live check:** on the owner's PC, in a test profile with a separate test Twitch app, three chat requests went into Apple Music's Playing Next with background delivery on, were confirmed and were later played. Apple Music came to the front during some attempts, partly when the owner switched to it; those attempts stopped before adding anything and Spindle tried again, and nothing was added twice. This ran on the first release candidate. The retry that replaced its automatic pause, and the readability changes, were checked by automated tests only.
 - **Not repeated for 0.8.0:**
   - the long simulated session;
   - GPU memory;

@@ -6,9 +6,11 @@ rc2 replaces rc1 after your rc1 smoke test: background delivery is on by default
 itself off, the main window is easier to read, and the mini caption ends with "…" (F-UI-1).
 The rc1 package is stale; don't test it further.
 
-Two things stand between this candidate and a release:
+Part B is settled: on 15 December 2026 you chose to release on rc1's live run (three requests
+added and confirmed), without repeating it on rc2. QUALIFICATION.md lists what that leaves without
+a live check. What stands between this candidate and a release:
 
-- your real Apple Music smoke (part B);
+- the merge decision (part C);
 - your approval (part D).
 
 Everything else that can be done without you has been done. The long soak is deferred by your

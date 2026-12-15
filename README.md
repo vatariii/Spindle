@@ -123,6 +123,7 @@ The packaged release candidate was also checked on one PC (Intel Core i9-14900F,
   The figures are medians of three runs. Idle CPU varies from run to run, between about 2 % and 8 %.
 
 - In a simulated run of 300 requests, handling a chat request took about 0.7 ms (median) in both versions. That figure leaves out Apple Music and network time.
+- Live, with real Twitch chat and Apple Music: on the owner's PC, in a test profile with a separate test Twitch app, three chat requests went into Apple Music's Playing Next with background delivery on, were confirmed and were later played. Apple Music came to the front during some attempts, partly when the owner switched to it; those attempts stopped before adding anything and Spindle tried again, and nothing was added twice. This ran on the first release candidate. The retry that replaced its automatic pause, and the readability changes, were checked by automated tests only.
 
 0.7.0's 8-hour simulated session was not repeated for 0.8.0, and GPU memory was not measured. Spindle has not been tested on lower-end hardware or with display scaling above 100 %. Results may differ on other PCs, Windows builds and Apple Music versions.
 

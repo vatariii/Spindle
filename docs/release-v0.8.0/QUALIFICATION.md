@@ -3,12 +3,15 @@
 Stage 5, 15 December 2026. Branch `feature/spotify-foundation`. Release scope: **Apple Music only**
 ("Foundation & Reliability"). The private Spotify experiment is not part of this release.
 
-**Verdict: NO-GO for now. The engineering gates pass, but the release is not qualified yet.**
-The candidate is **rc2, `808f3b9`** (see [rc2](#rc2-supersedes-rc1)); rc1 is stale. Three things
-are still open (see [Go/no-go](#gono-go)):
+**Verdict: ready for the owner's approval.** The candidate is **rc2, `808f3b9`** (see
+[rc2](#rc2-supersedes-rc1)); rc1 is stale. The engineering gates pass. The live Apple Music and
+Twitch check ran on rc1, and the owner decided on 15 December 2026 that it stands for rc2, so
+rc2's own changes were not checked live (see
+[Owner decision](#owner-decision-rc1s-live-run-stands-for-rc2)). Still open (see
+[Go/no-go](#gono-go)):
 
-- **Pending, needs the owner:** the real Apple Music smoke with the owner, on rc2. Part of it ran
-  on rc1; what it found is fixed in rc2.
+- **Pending, needs the owner:** approval to publish, and the merge decision in
+  OWNER_CHECKLIST.md part C.
 - **Pending, after approval:** the final `0.8.0` build. It is the same source as the candidate, with
   only the version string changed.
 - **Deferred by owner decision:** the long simulated soak. It will run once Spotify is integrated.
@@ -27,10 +30,17 @@ changes could affect was run again on rc2 and is recorded here.
 
 - **Upgrade and restore on a copy of the owner's real database: passed.** All 55 requests were
   kept, and the restore brought the original back exactly. The copy was made with the owner's
-  go-ahead (the optional step in the checklist) into a separate test folder; the real profile was
-  not opened or changed. The copy holds viewer names and is deleted after the smoke.
-- **A live chat request reached Apple Music** with background delivery on, through a separate test
-  Twitch Client ID.
+  go-ahead (the optional step in the checklist) into a separate working folder; the real profile
+  was not opened or changed. The test deleted its copy when it finished.
+- **Live chat requests reached Apple Music.** Three `!sr` requests from the owner's chat, through a
+  separate test Twitch Client ID and a test profile, with background delivery on. All three were
+  added to Playing Next, confirmed, and later played. Getting there took 12 attempts, each with
+  its own record:
+  - 3 added and confirmed, one per request. Nothing was added twice.
+  - Apple Music came to the front during 5 of the 12, twice when the owner switched to it. In one
+    of them the song had already been added and was confirmed.
+  - 5 more stopped because another window came to the front partway through.
+  - Every stopped attempt stopped before adding anything, and Spindle tried again.
 - **Background delivery switched itself off.** In rc1 that was by design: when Apple Music came to
   the front, background delivery paused until someone ticked it again. The owner wants it on from
   the first launch and on until someone turns it off, and chose "never pause".
@@ -138,7 +148,25 @@ buttons. Instead of overlapping, details now give way:
   - Verdict: no material regression. GPU and the 300-request run were not repeated, because rc2
     changes text drawing and the delivery worker's reaction to interference, not the paint loop
     or request handling.
-- **Owner smoke on rc2: pending.** OWNER_CHECKLIST.md, part B.
+- **Live check on rc2: not run (owner decision).** rc2 was started in a new test profile and
+  showed "Background delivery on" and "Apple Music ready", but no requests went through it and
+  Twitch was not connected.
+
+### Owner decision: rc1's live run stands for rc2
+
+On 15 December 2026 the owner chose to release on rc1's live run instead of repeating the live
+checks on rc2. What that leaves without a live check:
+
+- the retry after Apple Music comes to the front, which replaces rc1's pause (covered by
+  automated tests only);
+- the new Now layout, the larger type and the smallest window on the physical display (covered
+  by tests and offscreen renders only);
+- the Mini caption ellipsis;
+- the checklist items not reported from the rc1 run: clean and explicit versions, `!song` and
+  `!queue`, duplicates, the Mini and Micro players, the recovery actions, persistence, quit and
+  relaunch, and the window sizes.
+
+Delivery code apart from the reaction to Apple Music coming to the front is the same as in rc1.
 
 ## Summary for review (rc1)
 
@@ -189,7 +217,7 @@ This section stands on its own, without the raw logs. It describes rc1; rc2 is a
   - One low cosmetic finding: the Mini footer caption is clipped when the attention pill shows.
     It is not fixed in rc1.
 - **Not done.**
-  - Real Apple Music and Twitch smoke with the owner: pending.
+  - Real Apple Music and Twitch smoke with the owner: ran on rc1 afterwards; see the rc2 section.
   - Long soak: deferred by owner decision.
   - High-DPI scaling: not tested; only 100 % was available.
   - Lower-end hardware: not tested.
@@ -777,6 +805,9 @@ album-derived theme, so there is no light theme to test.
 
 ## Known limitations
 
+- rc2's retry after Apple Music comes to the front, and its new layout on a physical display, were
+  not checked live (owner decision; see [rc2](#owner-decision-rc1s-live-run-stands-for-rc2)).
+
 - Apple Music has no public queue API on Windows. Delivery uses the app's accessibility interface,
   which an Apple Music update can change.
 - The check counter of a request being confirmed resets on restart, as in 0.7.0.
@@ -844,16 +875,16 @@ album-derived theme, so there is no light theme to test.
 | Startup and idle against v0.7.0 (rc2); GPU and throughput (rc1) | **PASSED**, no material regression | [rc2](#checks-on-rc2), [Performance](#performance) |
 | UI review on a physical display (rc1 source, simulated provider) | **PASSED**; its one finding, F-UI-1, is fixed in rc2 | [Interface review](#interface-review-and-screenshots) |
 | rc2 layout at 1100×700 and four larger sizes | **PASSED** (offscreen renders, Windows fonts) | [rc2](#checks-on-rc2) |
-| Packaged UI, tray, quit and relaunch, focus protection over another window | **PENDING** (owner) | `OWNER_CHECKLIST.md` |
-| **Real Apple Music and Twitch smoke with the owner** | **PENDING** (owner) | `OWNER_CHECKLIST.md` |
+| Packaged UI, tray, quit and relaunch | **NOT RUN** live, by owner decision | [Owner decision](#owner-decision-rc1s-live-run-stands-for-rc2) |
+| **Real Apple Music and Twitch check with the owner** | **PASSED on rc1**: 3 live requests added and confirmed, nothing added twice. It stands for rc2 by owner decision | [rc2](#what-the-owners-rc1-smoke-found) |
 | Long simulated soak against v0.7.0 | **DEFERRED** (owner decision) | [Soak](#soak) |
 | Spotify excluded from the product and its claims | **PASSED** | Isolation and README review |
-| Product page and release notes match shipped behaviour | **PASSED** (feature branch); live-check line to be added after the owner smoke | `README.md`, `RELEASE_NOTES.md` |
+| Product page and release notes match shipped behaviour | **PASSED** (feature branch), with the live-check line | `README.md`, `RELEASE_NOTES.md` |
 | Final `0.8.0` build, checks and checksums | **PENDING** (after approval) | [Release commands](#release-commands-after-approval-only) |
 | No failed gate | **PASSED** | Nothing failed |
 
-**Decision:** not release-ready until the owner smoke passes. After that, and after the owner's
-approval, the remaining work is the release commands below.
+**Decision:** ready for the owner's approval. After approval, the remaining work is the release
+commands below.
 
 ## Release commands (after approval only)
 
@@ -881,7 +912,6 @@ Expected:
 
 - Set `__version__ = '0.8.0'` in `spindle/__init__.py`.
 - Update the version assertion in `tests/test_brand_leadin.py`.
-- Add the owner-smoke line to `RELEASE_NOTES.md` and README "How 0.8.0 was tested".
 - Copy the notes to `docs/releases/v0.8.0.md`, as for 0.7.0.
 
 Then:
