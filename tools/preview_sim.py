@@ -708,11 +708,11 @@ class Seeder:
     def __init__(self, world: PreviewWorld):
         self.w = world
         self.store = world.store
-        self.n = 0
 
     def _viewer(self, name):
-        self.n += 1
-        return f'viewer{self.n}', name
+        # One invented user ID per invented name, as Twitch gives each viewer one: Stats counts
+        # and ranks requesters by this ID, so a fresh ID per row would list one name twice.
+        return f'viewer-{name}', name
 
     def track(self, provider: str, native_id: str) -> Track:
         if provider == 'apple_music':

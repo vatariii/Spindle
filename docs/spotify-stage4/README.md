@@ -14,6 +14,12 @@ Development branch only (`feature/spotify-foundation`). Nothing here is released
 
 Baseline: Stage 3 at `e1edbd5`. Retrieval date for every policy source: **7 December 2026**.
 
+> **Stage 5 update (15 December 2026).** This report describes Stage 4 as it stood. Stage 5 (the
+> v0.8.0rc1 release candidate, commit `d0dae89`) fixed five review findings, replaced the restore
+> procedure in section 4, changed how an uncertain Apple Music add is handled (section 5) and ran
+> the release gates in section 16. Current status:
+> [`docs/release-v0.8.0/QUALIFICATION.md`](../release-v0.8.0/QUALIFICATION.md).
+
 Contents:
 
 1. Summary
@@ -259,27 +265,23 @@ Backups are never deleted automatically.
 
 ### Restoring a backup
 
-Close Spindle first. Then, from a development checkout:
+> **Superseded in Stage 5 (v0.8.0rc1, commit d0dae89).** The Stage 4 procedure that stood here
+> called `restore_backup()` from a development checkout and copied the backup into the live
+> database while only a write lock guarded it. It has been replaced by an offline restore that
+> refuses while any Spindle runs, stages and checks the restored copy before anything live
+> changes, keeps the current database as `requests.db.before-restore-<time>.bak`, and recovers an
+> interrupted restore on the next start. Use it instead:
+>
+> - packaged build: quit every copy of Spindle, then `Spindle.exe --restore-backup "<backup file>"`
+>   (asks first, No is the default);
+> - development checkout: `python -m spindle.restore "<backup file>" [--db PATH]`.
+>
+> The steps, the checks and the packaged test of this procedure are in
+> [`docs/release-v0.8.0/QUALIFICATION.md`](../release-v0.8.0/QUALIFICATION.md) (section
+> "Migration and offline restore") and in the docstring of `spindle/restore.py`.
 
-```powershell
-python -c "from spindle.queue_store import restore_backup; print(restore_backup(r'%LOCALAPPDATA%\Spindle\requests.db', r'%LOCALAPPDATA%\Spindle\requests.db.pre-v1-YYYYMMDDTHHMMSSZ.bak'))"
-```
-
-`restore_backup()`:
-
-1. checks the backup's integrity and reads its row count;
-2. takes a write lock on the live database and refuses if another program holds it ("Another
-   program is using the request database…");
-3. copies the current database to `requests.db.before-restore-<time>.bak` and verifies it;
-4. copies the backup into the live database through SQLite's backup API (WAL included), and
-   verifies integrity and row count;
-5. prints the path of the kept copy. Nothing is deleted.
-
-Manual alternative, with Spindle closed: rename `requests.db` (and any `requests.db-wal` /
+Manual fallback, only with every Spindle closed: rename `requests.db` (and any `requests.db-wal` /
 `requests.db-shm`) aside, then copy the backup to `requests.db`.
-
-Evidence: `test_restore_keeps_the_replaced_database_and_brings_the_backup_back`, `test_restore_refuses_while_spindle_is_writing_and_changes_nothing`,
-`test_restore_refuses_a_damaged_backup`.
 
 ### Downgrade behaviour
 
@@ -315,6 +317,12 @@ Visible in a normal Apple Music run:
    nothing new. Seen and expired rows are labelled "not proof" and are never counted as played.
 
 Nothing else in the Apple Music windows changed. No Apple Music provider call was added or removed.
+
+> **Changed in Stage 5.** An Apple Music add that got no answer is now settled at once as "being
+> checked" (Spindle reads Playing Next and never sends it again), with Mark played and Mark
+> resolved available straight away; the quarantine message names those two actions instead of
+> ✓/×; Remove only acts on requests that are still waiting or placed; and marking a confirmed
+> request played keeps its confirmation in Stats. See QUALIFICATION.md, "Apple Music reliability pass".
 
 ## 6. The developer preview
 
@@ -589,7 +597,8 @@ pages before quoting them in correspondence.
   sharing a database over a network drive, which is unsupported.
 * Stage 2 and Stage 3 development builds cannot open a v2 database. Use the backup.
 * The fetch tool read part of the Get Queue page only.
-* Screenshots are offscreen renders, not captures of a physical display.
+* Screenshots are offscreen renders, not captures of a physical display. (Stage 5 adds captures of
+  the Apple Music windows taken on a physical display: `docs/release-v0.8.0/evidence/`.)
 * The provider panel learns of a wait from the next status line or navigation, because the
   worker's pause emits no signal of its own. Until a call has been made, the device shows "Not
   known yet".
@@ -597,10 +606,13 @@ pages before quoting them in correspondence.
 * As in Stage 3, the Studio's Played tab still lists "matching track seen" rows (labelled not proof)
   and counts them in its tab number. The new filters separate them, and Stats never counts them as
   played. Moving them to their own tab would change 0.7.0's layout, so it was left for the owner to decide.
+  (Stage 5: fixed. The tab numbers now count what Stats counts, and the filters are Played, Marked by
+  you, Seen, not proof and Expired; see QUALIFICATION.md, finding 4.)
 
 ## 16. Release gates and proposed decision
 
-Gates before any Apple Music release from this branch:
+Gates before any Apple Music release from this branch (their Stage 5 status is in the go/no-go
+table of [`docs/release-v0.8.0/QUALIFICATION.md`](../release-v0.8.0/QUALIFICATION.md)):
 
 1. The owner reviews this report and the diff.
 2. CI runs green on the branch (not run for this commit).
