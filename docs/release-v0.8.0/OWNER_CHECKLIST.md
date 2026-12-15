@@ -123,7 +123,8 @@ Tick each check, or write down what happened.
 - [ ] **Persistence.** Quit from the tray while a request is still waiting, then start again with
       the same three PowerShell lines. The request is still there and is not added twice.
 - [ ] **Orderly exit and relaunch.** Choose tray, then **Quit**. No `Spindle.exe` remains in Task
-      Manager. Relaunch: Twitch reconnects by itself.
+      Manager. Relaunch and click **Connect Twitch**: it connects without asking for a new code,
+      as in 0.7.0. Spindle does not connect to Twitch until you click.
 - [ ] **Now page.** A song you play yourself has no "from your own Apple Music" line; a request
       still shows who asked. With nothing waiting, Up next shows one message. Text under Activity,
       Tonight and Earlier tonight is easy to read, even on a bright album cover.
