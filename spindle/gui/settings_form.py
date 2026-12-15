@@ -16,9 +16,9 @@ ALPHA_NOTE = (
     "Background delivery uses Apple Music's accessibility controls with focus changes turned off. Keep Apple "
     'Music open; it can be minimized. If Playing Next is closed or the search box is collapsed, Spindle opens them '
     'for the request and closes them again. Requests go in one at a time with Play Next, so each plays right after '
-    'the current song, even with a long playlist playing; the next one goes in when the previous one starts. If '
-    'Apple Music is seen taking focus, Spindle pauses background delivery until you turn it back on. This is not a '
-    'guarantee for every game or anti-cheat system.'
+    'the current song, even with a long playlist playing; the next one goes in when the previous one starts. It '
+    'stays on until you turn it off here. If Apple Music comes to the front during a request, Spindle stops that '
+    'attempt safely and tries again shortly. This is not a guarantee for every game or anti-cheat system.'
 )
 GAME_SAFE_NOTE = (
     'Game-safe mode does not operate Apple Music while another app has focus. Requests wait and resume '
@@ -55,7 +55,7 @@ class CoreSettingsForm(QObject):
         self.allow_focus_handoff = Switch()
         self.allow_focus_handoff.setAccessibleName('Compatibility mode')
         self.background_alpha = Switch()
-        self.background_alpha.setAccessibleName('Background delivery (private alpha)')
+        self.background_alpha.setAccessibleName('Background delivery')
         for w in (self.client,):
             w.setFont(fonts.font('body'))
         self.load(settings)
@@ -234,6 +234,6 @@ class CoreSettingsForm(QObject):
              'Queue when Apple Music regains focus. ' + GAME_SAFE_NOTE, self.protect_foreground),
             ('delivery', 'handoff', 'Compatibility mode',
              'Briefly focus Apple Music if background search fails. Can interrupt a game.', self.allow_focus_handoff),
-            ('delivery', 'alpha', 'Background delivery (private alpha)',
+            ('delivery', 'alpha', 'Background delivery',
              'Add requests while another app is in front. ' + ALPHA_NOTE, self.background_alpha),
         ]

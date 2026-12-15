@@ -22,6 +22,9 @@ HIDDEN = ['keyring.backends.Windows', 'PySide6.QtMultimedia', 'PySide6.QtOpenGL'
           'PySide6.QtNetwork']
 COLLECT = [('--collect-submodules', 'winsdk'), ('--collect-all', 'uiautomation'),
            ('--collect-submodules', 'comtypes'), ('--collect-submodules', 'spindle')]
+# Never packaged: the synthetic provider used by tests and developer tools. (The separate
+# experimental harness lives outside spindle/ and is never collected in the first place.)
+EXCLUDE = ['spindle.providers.fake']
 
 
 def version_file(version: str, path: Path):
@@ -65,6 +68,8 @@ def main():
         cmd += ['--hidden-import', name]
     for flag, name in COLLECT:
         cmd += [flag, name]
+    for name in EXCLUDE:
+        cmd += ['--exclude-module', name]
     cmd.append(str(ROOT / 'app.py'))
     with (work / 'build.log').open('w', encoding='utf-8') as log:
         result = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)

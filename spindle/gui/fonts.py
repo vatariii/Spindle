@@ -20,6 +20,8 @@ SANS_DISPLAY = ('Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI
 NUMBERS = ('Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', 'Arial')
 
 # role: (families, pixel size, weight, italic)
+# The dashboard's reading sizes (0.8.0: one step larger than 0.7.0, so lists, activity and
+# numbers read at a glance on a large screen). The compact windows keep COMPACT sizes.
 ROLES = {
     'hero': (SERIF_DISPLAY, 54, 600, False),
     'immersive': (SERIF_DISPLAY, 104, 600, False),
@@ -27,25 +29,34 @@ ROLES = {
     'micro_title': (SERIF_DISPLAY, 18, 600, False),
     'inspector': (SERIF_DISPLAY, 28, 600, False),
     'page': (SERIF_DISPLAY, 28, 600, False),
-    'song': (SERIF, 15, 600, False),
-    'song_small': (SERIF, 13, 600, False),
+    'song': (SERIF, 17, 600, False),
+    'song_small': (SERIF, 15, 600, False),
     'album': (SERIF, 17, 400, True),
-    'album_small': (SERIF, 13, 400, True),
+    'album_small': (SERIF, 14, 400, True),
     'attribution': (SERIF, 17, 400, True),
     'artist': (SANS_DISPLAY, 21, 400, False),
     'artist_large': (SANS_DISPLAY, 32, 400, False),
-    'section': (SANS_DISPLAY, 17, 600, False),
-    'group': (SANS_DISPLAY, 19, 600, False),
-    'handle': (SANS, 13, 600, False),
-    'body': (SANS, 13, 400, False),
-    'body_strong': (SANS, 13, 600, False),
-    'small': (SANS, 12, 400, False),
-    'caption': (SANS, 11, 400, False),
-    'rail': (SANS, 11, 400, False),
-    'number': (NUMBERS, 26, 500, False),
-    'number_small': (NUMBERS, 12, 400, False),
+    'section': (SANS_DISPLAY, 20, 600, False),
+    'group': (SANS_DISPLAY, 21, 600, False),
+    'handle': (SANS, 15, 600, False),
+    'body': (SANS, 15, 400, False),
+    'body_strong': (SANS, 15, 600, False),
+    'small': (SANS, 14, 400, False),
+    'caption': (SANS, 12, 400, False),
+    'rail': (SANS, 12, 400, False),
+    'number': (NUMBERS, 32, 500, False),
+    'number_small': (NUMBERS, 13, 400, False),
     'code': (NUMBERS, 34, 600, False),
 }
+
+# Listen, Mini and Micro are laid out for these (0.7.0) sizes and keep them.
+COMPACT = {'song': 15, 'song_small': 13, 'album_small': 13, 'section': 17, 'handle': 13, 'body': 13,
+           'body_strong': 13, 'small': 12, 'caption': 11, 'rail': 11, 'number': 26, 'number_small': 12}
+
+
+def compact(role: str, size: float | None = None, weight: int | None = None) -> QFont:
+    """A role at its compact-window size (Listen, Mini, Micro)."""
+    return font(role, size if size is not None else COMPACT.get(role), weight)
 
 
 _loaded = False

@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QLayout,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
 from . import anim, fonts, icons, theme
@@ -356,10 +356,28 @@ class Signal_(QWidget):
         row.addWidget(self.dot)
         row.addWidget(self.label)
         self._link = False
+        self.state = 'off'
+        self.message = ''
+        self.compact = False
+
+    def full_width(self) -> int:
+        return self.dot.width() + 4 + self.label.sizeHint().width()
+
+    def compact_width(self) -> int:
+        return self.dot.width()
+
+    def set_compact(self, on: bool):
+        """Dot only when the row is short of room: the sentence moves to the tooltip."""
+        if on != self.compact:
+            self.compact = on
+            self.label.setVisible(not on)
+        self.setToolTip(self.message if on else '')
 
     def set(self, state: str, message: str, link: bool = False, breathing: bool = False):
+        self.state, self.message = state, message
         self.dot.set(state, breathing)
         self.label.setText(message)
+        self.setToolTip(message if self.compact else '')
         self._link = link
         tone = 'bad' if (link and state == 'bad') else 'muted'
         if self.label.property('tone') != tone:      # re-polish only when the look changes
@@ -377,13 +395,22 @@ class Signal_(QWidget):
 
 
 class SignalLine(QWidget):
-    """Twitch, Apple Music, delivery and attention, quiet until something needs you."""
+    """Twitch, Apple Music, delivery and attention, quiet until something needs you.
+
+    When the row is short of room, signals that are fine shrink to their light first (the
+    sentence stays in the tooltip and the accessible name); a signal that needs you keeps its
+    words longest.
+    """
+
+    SPACING = 18
+    # Which words give way first when the row is short of room.
+    KEEP = {'off': 0, 'ok': 1, 'accent': 1, 'wait': 2, 'bad': 3}
 
     def __init__(self, tokens, keys=('twitch', 'apple', 'delivery', 'attention'), parent=None):
         super().__init__(parent)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(18)
+        row.setSpacing(self.SPACING)
         row.addStretch(1)
         self.items = {}
         for key in keys:
@@ -395,6 +422,41 @@ class SignalLine(QWidget):
     def set(self, key, state, message, link=False, breathing=False):
         if key in self.items:
             self.items[key].set(state, message, link, breathing)
+            self.updateGeometry()
+            self._fit()
+
+    def _shown(self):
+        return [item for item in self.items.values() if item.message]
+
+    def _width(self, compact):
+        shown = self._shown()
+        if not shown:
+            return 0
+        return (sum(item.compact_width() if item in compact else item.full_width() for item in shown)
+                + self.SPACING * (len(shown) - 1))
+
+    def sizeHint(self):
+        return QSize(self._width(()), super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        shown = self._shown()
+        return QSize(self._width(shown), super().minimumSizeHint().height())
+
+    def _fit(self):
+        shown = self._shown()
+        compact = []
+        # Fine signals give way first, right to left; a signal that needs you keeps its words longest.
+        order = sorted(reversed(shown), key=lambda item: self.KEEP.get(item.state, 1))
+        for item in order:
+            if self._width(compact) <= self.width():
+                break
+            compact.append(item)
+        for item in self.items.values():
+            item.set_compact(item in compact)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
 
 
 def fmt_time(ms: float) -> str:
@@ -463,6 +525,8 @@ class Progress(QWidget):
         return position
 
     def paintEvent(self, event):
+        if self.width() < 48:       # squeezed out by a narrow window: a sliver would read as a stray dot
+            return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.tokens()
@@ -530,6 +594,99 @@ class Panel(QFrame):
         self.setProperty('panel', True)
 
 
+class FlowLayout(QLayout):
+    """Left to right, wrapping onto a new line only when the row runs out of room.
+
+    With ``push_last_right`` the last item sits at the right end while everything fits on one
+    line (Studio's search beside its tabs), and starts the next line when it does not.
+    """
+
+    def __init__(self, parent=None, spacing=8, push_last_right=False):
+        super().__init__(parent)
+        self._items = []
+        self._gap = spacing
+        self.push_last_right = push_last_right
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._place(QRect(0, 0, width, 0), apply=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._place(rect, apply=True)
+
+    def sizeHint(self):
+        shown = [item for item in self._items if not item.isEmpty()]
+        width = sum(item.sizeHint().width() for item in shown) + self._gap * max(0, len(shown) - 1)
+        height = max((item.sizeHint().height() for item in shown), default=0)
+        return QSize(width, height)
+
+    def minimumSize(self):
+        size = QSize(0, 0)
+        for item in self._items:
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _lines(self, width):
+        lines, used = [[]], 0
+        for item in (item for item in self._items if not item.isEmpty()):
+            w = item.sizeHint().width()
+            if lines[-1] and used + self._gap + w > width:
+                lines.append([])
+                used = 0
+            used += (self._gap if lines[-1] else 0) + w
+            lines[-1].append(item)
+        return [line for line in lines if line]
+
+    def _place(self, rect, apply):
+        lines = self._lines(rect.width())
+        y = rect.y()
+        for n, line in enumerate(lines):
+            height = max(item.sizeHint().height() for item in line)
+            x = rect.x()
+            for item in line:
+                hint = item.sizeHint()
+                w = min(hint.width(), rect.width())
+                if (self.push_last_right and n == 0 and len(lines) == 1 and item is line[-1]
+                        and len(line) > 1):
+                    room = rect.right() + 1 - x
+                    w = max(w, min(item.maximumSize().width(), room))
+                    x = rect.right() + 1 - w
+                if apply:
+                    h = min(item.maximumSize().height(), hint.height())
+                    item.setGeometry(QRect(x, y + (height - h) // 2, w, h))
+                x += w + self._gap
+            y += height + (self._gap if n < len(lines) - 1 else 0)
+        return y - rect.y()
+
+
+def flow_row(spacing=8, push_last_right=False):
+    """A widget whose children sit in a row that wraps when it runs out of room."""
+    holder = QWidget()
+    holder.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+    layout = FlowLayout(holder, spacing, push_last_right)
+    return holder, layout
+
+
 def vbox(widget=None, margins=(0, 0, 0, 0), spacing=8) -> QVBoxLayout:
     box = QVBoxLayout(widget) if widget is not None else QVBoxLayout()
     box.setContentsMargins(*margins)
@@ -553,3 +710,47 @@ def rounded_path(rect: QRectF, radius: float) -> QPainterPath:
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
     return path
+
+
+class Badge(QWidget):
+    """A small, still label that says what kind of window this is (for example a development
+    build). Painted on the surface it sits on, in the album's own tones; it never moves or blinks.
+    The full sentence is its tooltip and accessible name, whichever text is shown."""
+
+    def __init__(self, tokens, label: str, shown: str | None = None, parent=None, compact: bool = False):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.label = label
+        self.shown = shown or label
+        self.setToolTip(label)
+        self.setAccessibleName(label)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        from PySide6.QtGui import QFontMetrics
+        fm = QFontMetrics(fonts.font('caption'))
+        height = max(16, fm.height() + 3) if compact else max(20, fm.height() + 8)
+        self.setFixedSize(fm.horizontalAdvance(self.shown) + 30, height)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tk = self.tokens()
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(qcolor(TEXT, 0.18), 1))
+        p.setBrush(qcolor(tk.base, 0.72))
+        p.drawPath(rounded_path(r, r.height() / 2))
+        # A hollow diamond in the waiting tone: "not the real thing", without alarm.
+        c = QPointF(12, r.center().y())
+        diamond = QPainterPath()
+        diamond.moveTo(c.x(), c.y() - 4)
+        diamond.lineTo(c.x() + 4, c.y())
+        diamond.lineTo(c.x(), c.y() + 4)
+        diamond.lineTo(c.x() - 4, c.y())
+        diamond.closeSubpath()
+        p.setPen(QPen(tone_color(tk, 'wait'), 1.3))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(diamond)
+        p.setFont(fonts.font('caption'))
+        p.setPen(qcolor(TEXT, 0.86))
+        p.drawText(QRectF(21, 0, self.width() - 26, self.height()), Qt.AlignmentFlag.AlignVCenter, self.shown)
+        p.end()

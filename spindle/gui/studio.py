@@ -4,17 +4,17 @@ from __future__ import annotations
 import html
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QMenu, QPushButton,
+from PySide6.QtGui import QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
 
-from . import fonts, icons
+from . import data as requests_data, fonts, icons
 from .atmosphere import qcolor
 from .covers import CoverView, placeholder, rounded
-from .data import duration_text
+from .data import action_text, duration_text, player_of
 from .theme import TEXT
-from .thread import ACTION_LABELS, STATUS_TONE, VIEW_ROLE, RequestModel, spoken
-from .widgets import Panel, Progress, SignalLine, button, hbox, rule, text, tone_color, vbox
+from .thread import ACTION_LABELS, STATUS_TONE, VIEW_ROLE, RequestModel, request_menu, spoken
+from .widgets import Panel, Progress, Segmented, SignalLine, button, flow_row, hbox, rule, text, tone_color, vbox
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
@@ -36,12 +36,12 @@ class TableHeader(QWidget):
     def __init__(self, tokens, parent=None):
         super().__init__(parent)
         self.tokens = tokens
-        self.setFixedHeight(28)
+        self.setFixedHeight(30)
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.setFont(fonts.font('caption'))
-        p.setPen(qcolor(self.tokens().faint))
+        p.setFont(fonts.font('caption', 13))
+        p.setPen(qcolor(self.tokens().muted))
         for name, x, w in _columns(self.width()):
             p.drawText(QRectF(x, 0, w, self.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
         p.setPen(QPen(qcolor(TEXT, 0.08), 1))
@@ -55,7 +55,7 @@ class RowDelegate(QStyledItemDelegate):
         self.view, self.tokens, self.thumbs = view, tokens, thumbs
 
     def sizeHint(self, option, index):
-        return QSize(max(400, self.view.viewport().width()), 56)
+        return QSize(max(400, self.view.viewport().width()), 66)
 
     def paint(self, p, option, index):
         v = index.data(VIEW_ROLE)
@@ -79,13 +79,13 @@ class RowDelegate(QStyledItemDelegate):
         cols = {name: (x, w) for name, x, w in _columns(int(r.width()))}
         mid = r.top() + r.height() / 2
         p.setFont(fonts.font('number_small'))
-        p.setPen(qcolor(tk.faint))
+        p.setPen(qcolor(tk.muted))
         x, w = cols['#']
         if v.position:
             p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, str(v.position))
         x, w = cols['Song']
-        thumb = QRectF(x, mid - 18, 36, 36)
-        image = self.thumbs.image(v.track_id) if self.thumbs else None
+        thumb = QRectF(x, mid - 20, 40, 40)
+        image = self.thumbs.image(v.art_key) if self.thumbs else None
         if image is not None:
             p.save()
             p.setClipPath(rounded(thumb, 5))
@@ -93,24 +93,26 @@ class RowDelegate(QStyledItemDelegate):
             p.restore()
         else:
             placeholder(p, thumb, tk, v.title, 5)
-        tx = x + 48
-        p.setFont(fonts.font('song', 14))
+        tx = x + 54
+        p.setFont(fonts.font('song'))
         p.setPen(qcolor(TEXT))
         fm = p.fontMetrics()
-        p.drawText(QRectF(tx, r.top() + 9, w - 56, 20), Qt.AlignmentFlag.AlignLeft,
-                   fm.elidedText(v.title, Qt.TextElideMode.ElideRight, int(w - 56)))
+        title_h = fm.height()
+        top = mid - (title_h + 2 + QFontMetrics(fonts.font('small')).height()) / 2
+        p.drawText(QRectF(tx, top, w - 62, title_h), Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(v.title, Qt.TextElideMode.ElideRight, int(w - 62)))
         p.setFont(fonts.font('small'))
         p.setPen(qcolor(tk.muted))
         fm = p.fontMetrics()
-        p.drawText(QRectF(tx, r.top() + 30, w - 56, 18), Qt.AlignmentFlag.AlignLeft,
-                   fm.elidedText(v.artist, Qt.TextElideMode.ElideRight, int(w - 56)))
+        p.drawText(QRectF(tx, top + title_h + 2, w - 62, fm.height()), Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(v.artist, Qt.TextElideMode.ElideRight, int(w - 62)))
         x, w = cols['Requested by']
         p.setFont(fonts.font('handle'))
         p.setPen(qcolor(tk.accent))
         p.drawText(QRectF(x, r.top(), w - 8, r.height()), Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(v.who or '—', Qt.TextElideMode.ElideRight, int(w - 8)))
         x, w = cols['Length']
-        p.setFont(fonts.font('number_small', 13))
+        p.setFont(fonts.font('number_small', 14))
         p.setPen(qcolor(tk.muted))
         p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, duration_text(v.duration_ms))
         x, w = cols['Status']
@@ -168,13 +170,18 @@ class RequestTable(QListView):
         v = index.data(VIEW_ROLE) if index.isValid() else None
         if v is None:
             return
-        menu = QMenu(self)
-        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        for name in ('open', 'wake', 'check', 'played', 'remove'):
-            if name in v.actions:
-                act = menu.addAction(icons.icon(ACTION_LABELS[name][0], qcolor(TEXT, 0.86), 16), ACTION_LABELS[name][1])
-                act.triggered.connect(lambda _=False, n=name: self.action.emit(v.id, n))
-        menu.exec(event.globalPos())
+        request_menu(self, v, self.action.emit).exec(event.globalPos())
+
+    def keyPressEvent(self, event):
+        # The menu key (or Shift+F10) opens the same menu for the selected request.
+        index = self.currentIndex()
+        v = index.data(VIEW_ROLE) if index.isValid() else None
+        if v is not None and (event.key() == Qt.Key.Key_Menu or (
+                event.key() == Qt.Key.Key_F10 and event.modifiers() & Qt.KeyboardModifier.ShiftModifier)):
+            rect = self.visualRect(index)
+            request_menu(self, v, self.action.emit).exec(self.viewport().mapToGlobal(rect.center()))
+            return
+        super().keyPressEvent(event)
 
 
 class ChatModel(QAbstractListModel):
@@ -208,30 +215,34 @@ class ChatDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         e = index.data(VIEW_ROLE)
-        return QSize(300, 50 if e.get('reply') else 32)
+        line = QFontMetrics(fonts.font('body')).height()
+        reply = QFontMetrics(fonts.font('small')).height()
+        return QSize(300, 8 + line + (2 + reply if e.get('reply') else 0) + 10)
 
     def paint(self, p, option, index):
         e = index.data(VIEW_ROLE)
         tk = self.tokens()
         r = QRectF(option.rect)
         p.save()
+        line = QFontMetrics(fonts.font('body')).height()
         p.setFont(fonts.font('number_small'))
-        p.setPen(qcolor(tk.faint))
-        p.drawText(QRectF(r.left(), r.top() + 6, 46, 18), Qt.AlignmentFlag.AlignLeft, e['when'])
-        x = r.left() + 52
+        p.setPen(qcolor(tk.muted))
+        p.drawText(QRectF(r.left(), r.top() + 8, 50, line), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   e['when'])
+        x = r.left() + 56
         p.setFont(fonts.font('handle'))
         p.setPen(qcolor(tk.accent))
         handle = '@' + e['who']
         hw = p.fontMetrics().horizontalAdvance(handle + ' ')
-        p.drawText(QRectF(x, r.top() + 6, hw, 18), Qt.AlignmentFlag.AlignLeft, handle)
+        p.drawText(QRectF(x, r.top() + 8, hw, line), Qt.AlignmentFlag.AlignLeft, handle)
         p.setFont(fonts.font('body'))
-        p.setPen(qcolor(TEXT, 0.9))
-        p.drawText(QRectF(x + hw, r.top() + 6, r.width() - hw - 60, 18), Qt.AlignmentFlag.AlignLeft,
+        p.setPen(qcolor(TEXT, 0.94))
+        p.drawText(QRectF(x + hw, r.top() + 8, r.width() - hw - 60, line), Qt.AlignmentFlag.AlignLeft,
                    p.fontMetrics().elidedText(e['message'], Qt.TextElideMode.ElideRight, int(r.width() - hw - 60)))
         if e.get('reply'):
             p.setFont(fonts.font('small'))
             p.setPen(qcolor(tk.muted))
-            p.drawText(QRectF(x, r.top() + 26, r.width() - 60, 18), Qt.AlignmentFlag.AlignLeft,
+            p.drawText(QRectF(x, r.top() + 8 + line + 2, r.width() - 60, p.fontMetrics().height()), Qt.AlignmentFlag.AlignLeft,
                        p.fontMetrics().elidedText(e['reply'], Qt.TextElideMode.ElideRight, int(r.width() - 60)))
         p.setPen(QPen(qcolor(TEXT, 0.06), 1))
         p.drawLine(r.bottomLeft(), r.bottomRight())
@@ -264,9 +275,18 @@ class Journey(QWidget):
         fm = QFontMetrics(fonts.font('body_strong' if state in ('current', 'bad') else 'body'))
         return 2 if fm.horizontalAdvance(title) > max(120, self.width() - 100) else 1
 
+    @staticmethod
+    def _metrics():
+        """(title line spacing, detail height), from the current type sizes."""
+        return QFontMetrics(fonts.font('body')).lineSpacing(), QFontMetrics(fonts.font('small')).height()
+
+    def _step_height(self, state, title, detail):
+        line, detail_h = self._metrics()
+        return line * self._title_lines(title, state) + 2 + (detail_h if detail else 0) + 8
+
     def set_steps(self, steps):
         self.steps = steps
-        self.setMinimumHeight(sum((46 if d else 30) + 18 * (self._title_lines(t, s) - 1) for s, t, d, _ in steps))
+        self.setMinimumHeight(int(sum(self._step_height(s, t, d) for s, t, d, _ in steps)))
         self.setAccessibleName('Request journey: ' + '; '.join(
             f"{t}{' (done)' if s == 'done' else ' (now)' if s in ('current', 'bad') else ''}" for s, t, _, _ in steps))
         self.update()
@@ -280,8 +300,9 @@ class Journey(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.tokens()
         y = 0
+        line, detail_h = self._metrics()
         for state, title, detail, when in self.steps:
-            cy = y + 10
+            cy = y + line / 2 + 1
             color = {'done': qcolor(tk.ok), 'current': qcolor(TEXT, 0.85), 'bad': qcolor(tk.bad)}.get(state, qcolor(TEXT, 0.35))
             if state == 'done':
                 p.setPen(Qt.PenStyle.NoPen)
@@ -302,19 +323,19 @@ class Journey(QWidget):
             p.setFont(fonts.font('body_strong' if state in ('current', 'bad') else 'body'))
             p.setPen(qcolor(TEXT) if state != 'todo' else qcolor(tk.faint))
             lines = self._title_lines(title, state)
-            p.drawText(QRectF(26, y + 1, self.width() - 100, 20 * lines),
+            p.drawText(QRectF(26, y + 1, self.width() - 100, line * lines + 2),
                        int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), title)
             if when:
                 p.setFont(fonts.font('number_small'))
-                p.setPen(qcolor(tk.faint))
-                p.drawText(QRectF(self.width() - 70, y, 70, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, when)
-            y += 22 + 18 * (lines - 1)
+                p.setPen(qcolor(tk.muted))
+                p.drawText(QRectF(self.width() - 70, y + 1, 70, line), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, when)
+            y += line * lines + 2
             if detail:
                 p.setFont(fonts.font('small'))
                 p.setPen(qcolor(tk.muted) if state != 'bad' else qcolor(tk.bad))
-                p.drawText(QRectF(26, y - 2, self.width() - 30, 18), Qt.AlignmentFlag.AlignLeft,
+                p.drawText(QRectF(26, y, self.width() - 30, detail_h), Qt.AlignmentFlag.AlignLeft,
                            p.fontMetrics().elidedText(detail, Qt.TextElideMode.ElideRight, self.width() - 30))
-                y += 16
+                y += detail_h
             y += 8
         p.end()
 
@@ -322,24 +343,101 @@ class Journey(QWidget):
 def journey_steps(v, background: bool):
     if v is None:
         return []
+    if v.provider != 'apple_music':
+        return _append_journey(v)
     received = ('done', 'Received in Twitch chat' if v.who.startswith('@') else 'Requested in Spindle', '', v.created)
     matched = ('done', "Matched in Apple's catalog", 'Exact title and artist', '')
     placed_title = 'Placed with Play Next and confirmed in Playing Next' if background else 'Added to Up Next and confirmed'
+    if v.phase == 'owner_resolved':
+        return [received, matched, ('done', 'Marked resolved by you', 'Spindle stopped tracking it. Nothing was '
+                                    'cancelled in Apple Music.', '')]
     if v.key == 'removed':
         return [received, matched, ('done', 'Removed from Spindle', v.detail, '')]
+    if v.phase == 'owner_played':
+        return [received, matched, ('done', 'Marked played by you', 'Your decision; Spindle did not see it play.', '')]
     if v.key == 'played':
         return [received, matched, ('done', placed_title if v.phase == 'verified' else 'In Apple Music', '', ''),
                 ('done', 'Played', '', '')]
+    look_detail = (v.detail or 'It may be in Playing Next. Check, then mark it played or resolved.'
+                   if v.phase == 'quarantined' else
+                   v.detail or 'Nothing was added. Check Playing Next, then mark it played or remove it.')
     waiting = {
         'line': ('current', f"Waiting in Spindle's line, position {v.position}", v.label, 'now'),
         'off': ('current', 'Waiting: automatic requests are off', 'Turn them on in Settings, Delivery.', 'now'),
         'placing': ('current', 'Being placed with Play Next' if background else 'Being added to Apple Music', '', 'now'),
         'checking': ('current', 'Sent to Apple Music, confirming', 'Spindle reads Playing Next and never sends it twice.', 'now'),
-        'look': ('bad', 'Needs a look', v.detail or 'Nothing was added. Check Playing Next, then mark it played or remove it.', 'now'),
+        'look': ('bad', 'Needs a look', look_detail, 'now'),
+        'held': ('current', 'Held while another provider is active', v.label, 'now'),
     }
     if v.key == 'next':
         return [received, matched, ('done', placed_title, '', ''), ('todo', 'Played', '', '')]
     return [received, matched, waiting.get(v.key, waiting['line']), ('todo', placed_title, '', ''), ('todo', 'Played', '', '')]
+
+
+def _append_journey(v):
+    """An append-only provider: an add can be accepted, never confirmed, and playing is never proven."""
+    player = player_of(v)
+    received = ('done', 'Received in Twitch chat' if v.who.startswith('@') else 'Requested in Spindle', '', v.created)
+    matched = ('done', f'Matched in {player}', 'Exact song from its catalog', '')
+    accepted = ('done', f'Accepted by {player}', 'Not proof it is in the queue or plays next', '')
+    if v.phase == 'owner_resolved':
+        return [received, matched, ('done', 'Marked resolved by you', f'Spindle stopped tracking it. Nothing was '
+                                    f'cancelled in {player}.', '')]
+    if v.phase == 'expired_unobserved':
+        return [received, matched, accepted, ('done', 'No longer tracked', 'Never seen playing.', '')]
+    if v.phase == 'observed_retired':
+        return [received, matched, accepted, ('done', 'Matching track seen playing', 'Not proof this copy played.', '')]
+    if v.phase == 'owner_played':
+        return [received, matched, ('done', 'Marked played by you', 'Your decision; Spindle did not see it play.', '')]
+    if v.key == 'removed':
+        return [received, matched, ('done', 'Removed from Spindle', v.detail, '')]
+    if v.key == 'played':
+        return [received, matched, ('done', 'Played', '', '')]
+    if v.key == 'next':
+        seen = 'Matching track seen' in v.short
+        return [received, matched, accepted,
+                ('done' if seen else 'todo', 'Matching track seen playing' if seen else 'Played',
+                 'Not proof this copy is the one playing' if seen else '', '')]
+    waiting = {
+        'line': ('current', f"Waiting in Spindle's line, position {v.position}", v.label, 'now'),
+        'off': ('current', 'Waiting: automatic requests are off', 'Turn them on in Settings, Delivery.', 'now'),
+        'placing': ('current', f'Being sent to {player}', '', 'now'),
+        'checking': ('current', f'Sent to {player}, checking', 'Spindle reads the queue and never sends it twice.',
+                     'now'),
+        'look': ('bad', 'Needs a look', v.detail or f'It may be in {player}. Check, then mark it played or resolved.',
+                 'now'),
+        'held': ('current', 'Held while another provider is active', v.label, 'now'),
+    }
+    return [received, matched, waiting.get(v.key, waiting['line']), ('todo', f'Accepted by {player}', '', ''),
+            ('todo', 'Played', '', '')]
+
+
+def inspector_note(v) -> str:
+    """What the owner's actions on this request do, and what they never do."""
+    player = player_of(v)
+    apple = v.provider == 'apple_music'
+    if v.phase in ('add_in_flight', 'quarantined') and v.status == 'verifying':
+        return (f'It may already be in {player}. Mark resolved stops tracking it in Spindle; nothing is cancelled '
+                f'in {player}.' + (' Retry anyway can add it twice.' if v.phase == 'quarantined' else ''))
+    if v.phase == 'claimed':
+        return f'An attempt is starting. Actions come back once {player} has answered.'
+    if v.key == 'held':
+        return f'Held for {player}. It goes out when {player} is the active provider again.'
+    if v.key == 'next':
+        if apple:
+            return "Removing it here doesn't take it out of Apple Music's Playing Next."
+        return f"Removing it here doesn't take it out of {player}'s queue."
+    if v.key in ('line', 'off', 'look'):
+        if apple:
+            return ("Removing it here doesn't touch Apple Music. It hasn't been sent there yet."
+                    if v.key != 'look' else "Nothing was added to Apple Music for this request.")
+        return (f"Removing it here doesn't touch {player}. It hasn't been sent there yet."
+                if v.key != 'look' else f'Nothing was added to {player} for this request.')
+    if v.key in ('placing', 'checking'):
+        if apple:
+            return 'Spindle confirms what Apple Music shows before marking it; it never sends it twice.'
+        return f'Spindle never sends it to {player} twice on its own.'
+    return ''
 
 
 class Inspector(Panel):
@@ -362,6 +460,7 @@ class Inspector(Panel):
         self.who = QLabel()
         self.who.setFont(fonts.font('small'))
         self.who.setTextFormat(Qt.TextFormat.RichText)
+        self.who.setWordWrap(True)
         for w in (self.title, self.artist, self.album):
             info.addWidget(w)
         info.addSpacing(4)
@@ -377,22 +476,24 @@ class Inspector(Panel):
         col.addWidget(self.journey)
         col.addStretch(1)
         self.buttons = {}
-        grid = hbox(spacing=8)
+        # Action rows wrap when the panel is narrow, so no button is ever cut off.
+        grid_row, grid = flow_row(spacing=8)
         for name, label, icon in (('open', 'Open in Apple Music', 'open'), ('wake', 'Wake delivery', 'retry'),
-                                  ('check', 'Check Playing Next', 'retry'), ('played', 'Mark played', 'check')):
+                                  ('check', 'Check Playing Next', 'search'), ('played', 'Mark played', 'check')):
             b = button(label, icon=icon, tip=ACTION_LABELS[name][1])
             b.clicked.connect(lambda _=False, n=name: self._act(n))
             self.buttons[name] = b
             grid.addWidget(b)
-        grid.addStretch(1)
-        col.addLayout(grid)
-        row2 = hbox(spacing=8)
-        remove = button('Remove from Spindle', icon='close', tip=ACTION_LABELS['remove'][1])
-        remove.clicked.connect(lambda: self._act('remove'))
-        self.buttons['remove'] = remove
-        row2.addWidget(remove)
-        row2.addStretch(1)
-        col.addLayout(row2)
+        col.addWidget(grid_row)
+        row2_row, row2 = flow_row(spacing=8)
+        for name, label, icon in (('retry', 'Retry anyway', 'retry'), ('resolve', 'Mark resolved (stop tracking)',
+                                                                       'resolve'),
+                                  ('remove', 'Remove from Spindle', 'close')):
+            b = button(label, icon=icon, tip=ACTION_LABELS[name][1])
+            b.clicked.connect(lambda _=False, n=name: self._act(n))
+            self.buttons[name] = b
+            row2.addWidget(b)
+        col.addWidget(row2_row)
         self.note = text('', 'caption', 'faint', wrap=True)
         col.addWidget(self.note)
         self.empty = text('Select a request to see its journey and actions.', 'small', 'muted', wrap=True)
@@ -412,6 +513,12 @@ class Inspector(Panel):
         self.empty.setVisible(not has)
         for name, b in self.buttons.items():
             b.setVisible(has and name in v.actions)
+            if has and name in v.actions:
+                _icon, label, tip = action_text(v, name)
+                if b.text().strip() != label:
+                    b.setText(' ' + label)
+                    b.setAccessibleName(label)
+                b.setToolTip(tip)
         if not has:
             return
         tk = self.ctx.tokens()
@@ -431,17 +538,9 @@ class Inspector(Panel):
         self.chat.setText(f'Chat message: {message}' if message else '')
         self.chat.setVisible(bool(message))
         self.journey.set_steps(journey_steps(v, self.ctx.background_line()))
-        image = self.ctx.thumbs.image(v.track_id) if self.ctx.thumbs else None
+        image = self.ctx.thumbs.image(v.art_key) if self.ctx.thumbs else None
         self._paint_thumb(image, v)
-        if v.key == 'next':
-            self.note.setText("Removing it here doesn't take it out of Apple Music's Playing Next.")
-        elif v.key in ('line', 'off', 'look'):
-            self.note.setText("Removing it here doesn't touch Apple Music. It hasn't been sent there yet."
-                              if v.key != 'look' else "Nothing was added to Apple Music for this request.")
-        elif v.key in ('placing', 'checking'):
-            self.note.setText('Spindle confirms what Apple Music shows before marking it; it never sends it twice.')
-        else:
-            self.note.setText('')
+        self.note.setText(inspector_note(v))
 
     def _paint_thumb(self, image, v):
         from PySide6.QtGui import QPixmap
@@ -462,8 +561,43 @@ class Inspector(Panel):
         self.thumb.setPixmap(pm)
 
 
+# What an empty history tab says under each filter: where such requests are, and never that
+# "seen" or "expired" means played.
+HISTORY_EMPTY = {
+    'played': {'played': 'No request has been seen playing after Spindle placed it yet.',
+               'removed': 'Played requests are listed under Played.'},
+    'yours': {'played': 'You have not marked any request played.',
+              'removed': 'You have not marked any request resolved.'},
+    'seen': {'played': 'No request was retired after a matching track was seen playing. Seen is not proof it played.',
+             'removed': 'Requests seen but not attributed are listed under Played, as seen (not proof).'},
+    'expired': {'played': 'Expired requests were never confirmed playing, so they are listed under Removed.',
+                'removed': 'No accepted request expired unobserved.'},
+}
+
+
+def history_tab_text(key: str, label: str, counts: dict) -> tuple[str, str]:
+    """(button text, accessible name) for the Played or Removed tab. The number follows the rules
+    Stats counts by; seen or expired requests are named beside it, never added to it."""
+    n = counts[key]
+    extra_key, extra_word = ('seen', 'seen') if key == 'played' else ('expired', 'expired')
+    extra = counts[extra_key]
+    shown = f'{label}   {n}' if n else label
+    if extra:
+        shown += f' + {extra} {extra_word}'
+    if key == 'played':
+        name = f'Played: {n} played or marked played by you'
+        if extra:
+            name += f'; {extra} more seen playing, not proof'
+    else:
+        name = f'Removed: {n} removed from Spindle or marked resolved'
+        if extra:
+            name += f'; {extra} more expired unobserved'
+    return shown, name
+
+
 class StudioPage(QWidget):
-    TABS = (('next', 'Up next'), ('look', 'Needs a look'), ('played', 'Played'), ('removed', 'Removed'), ('chat', 'Chat'))
+    TABS = (('next', 'Up next'), ('look', 'Needs a look'), ('held', 'Held'), ('played', 'Played'), ('removed', 'Removed'),
+            ('chat', 'Chat'))
 
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
@@ -493,7 +627,8 @@ class StudioPage(QWidget):
         head.addWidget(self.signals)
         left.addLayout(head)
         left.addSpacing(6)
-        tabs = hbox(spacing=22)
+        # The search sits at the right end of the tabs, and moves under them when the window is narrow.
+        self.tab_row, tabs = flow_row(spacing=22, push_last_right=True)
         self.tab_group = QButtonGroup(self)
         self.tab_buttons = {}
         for key, label in self.TABS:
@@ -506,7 +641,6 @@ class StudioPage(QWidget):
             self.tab_buttons[key] = b
             tabs.addWidget(b)
             b.toggled.connect(lambda on, k=key: on and self._tab(k))
-        tabs.addStretch(1)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Find a request or a viewer')
         self.search.setAccessibleName('Find a request or a viewer')
@@ -517,7 +651,21 @@ class StudioPage(QWidget):
         self.search.textChanged.connect(lambda _t: self.refresh())
         self.search.addAction(icons.icon('search', qcolor(TEXT, 0.55), 16), QLineEdit.ActionPosition.LeadingPosition)
         tabs.addWidget(self.search)
-        left.addLayout(tabs)
+        left.addWidget(self.tab_row)
+        # History filter (Played and Removed): narrows the rows already loaded; nothing is re-read.
+        self.history_row = QWidget()
+        hrow = hbox(self.history_row, spacing=10)
+        # '&&' shows a literal '&' on a button (a single one would be read as a shortcut mark).
+        choices = [(key, label.replace('&', '&&')) for key, label, _tip in requests_data.HISTORY_FILTERS]
+        self.history_filter = Segmented(choices, 'all', 'Show history')
+        for key, label, tip in requests_data.HISTORY_FILTERS:
+            self.history_filter.buttons[key].setToolTip(tip)
+            self.history_filter.buttons[key].setAccessibleName(f'Show history: {label}')
+        self.history_filter.changed.connect(lambda _v: self.refresh())
+        hrow.addWidget(self.history_filter)
+        hrow.addStretch(1)
+        self.history_row.hide()
+        left.addWidget(self.history_row)
         self.stack = QStackedWidget()
         table_page = QWidget()
         tcol = vbox(table_page, spacing=0)
@@ -555,10 +703,14 @@ class StudioPage(QWidget):
         self.steps_box = vbox(spacing=4)
         delivery_col.addLayout(self.steps_box)
         delivery_col.addSpacing(6)
-        self.rules = vbox(spacing=3)
-        delivery_col.addLayout(self.rules)
+        # The request rules repeat Settings; on a short window they give way so nothing overlaps.
+        self.rules_box = QWidget()
+        self.rules = vbox(self.rules_box, spacing=3)
+        delivery_col.addWidget(self.rules_box)
         delivery_col.addStretch(1)
-        diag = hbox(spacing=8)
+        self.provider_box = vbox(spacing=0)       # provider diagnostics (only while another provider is active)
+        delivery_col.addLayout(self.provider_box)
+        diag_row, diag = flow_row(spacing=8)
         self.inspect_button = button('Inspect Apple Music', icon='inspect',
                                      tip='Save a read-only, privacy-redacted report of Apple Music controls. '
                                          'Nothing is uploaded automatically.')
@@ -566,8 +718,7 @@ class StudioPage(QWidget):
                                      tip='Open the folder with delivery attempt records and inspection reports.')
         diag.addWidget(self.inspect_button)
         diag.addWidget(self.records_button)
-        diag.addStretch(1)
-        delivery_col.addLayout(diag)
+        delivery_col.addWidget(diag_row)
         lower.addLayout(delivery_col, 1)
         left.addLayout(lower, 2)
         outer.addLayout(left, 1)
@@ -578,11 +729,38 @@ class StudioPage(QWidget):
         self.table.selected.connect(self.inspector.show_view)
         self.current_tab = 'next'
         self.tab_buttons['next'].setChecked(True)
+        self.tab_buttons['held'].setVisible(False)
+
+    RULES_MIN_HEIGHT = 820
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # On a short window the explanations give way (the rules are in Settings, the order note is
+        # general), so the table and Delivery keep whole lines instead of overlapping.
+        roomy = self.height() >= self.RULES_MIN_HEIGHT
+        self.rules_box.setVisible(roomy)
+        self.foot.setVisible(roomy)
 
     def _tab(self, key):
         self.current_tab = key
         self.stack.setCurrentIndex(1 if key == 'chat' else 0)
         self.refresh()
+
+    def show_apple_diagnostics(self, shown: bool):
+        self.inspect_button.setVisible(shown)
+
+    def set_provider_panel(self, panel):
+        self.provider_box.addWidget(panel)
+
+    def select_request(self, request_id: int) -> bool:
+        """Select a request in the table (the inspector follows), if it is in the current tab."""
+        model = self.table.model_
+        for row, v in enumerate(model.views):
+            if v.id == request_id:
+                self.table.setCurrentIndex(model.index(row))
+                self.table.scrollTo(model.index(row))
+                return True
+        return False
 
     def show_tab(self, key):
         self.tab_buttons[key].setChecked(True)
@@ -595,17 +773,33 @@ class StudioPage(QWidget):
             return not query or query in v.title.lower() or query in v.artist.lower() or query in v.viewer.lower() \
                 or query in v.who.lower()
         active = ctx.request_views()
-        past = ctx.past_views()
+        group = self.history_filter.value() or 'all'
+        everything_past = ctx.past_views()
+        counts = requests_data.history_counts(everything_past)
+        past = requests_data.filter_history(everything_past, group)
+        self.history_row.setVisible(self.current_tab in ('played', 'removed'))
         sets = {
-            'next': [v for v in active if v.key != 'look'],
+            'next': [v for v in active if v.key not in ('look', 'held')],
             'look': [v for v in active if v.key == 'look'],
+            'held': [v for v in active if v.key == 'held'],
             'played': [v for v in past if v.key == 'played'],
             'removed': [v for v in past if v.key == 'removed'],
         }
         chat = ctx.chat_entries()
         for key, label in self.TABS:
+            if key in ('played', 'removed'):
+                # Whatever the filter shows, the number follows the rules Stats counts by.
+                shown, name = history_tab_text(key, label, counts)
+                self.tab_buttons[key].setText(shown)
+                self.tab_buttons[key].setAccessibleName(name)
+                continue
             n = len(chat) if key == 'chat' else len(sets[key])
             self.tab_buttons[key].setText(f'{label}   {n}' if n else label)
+        # Held requests (another provider's, waiting) have a tab only while there are some.
+        self.tab_buttons['held'].setVisible(bool(sets['held']) or self.current_tab == 'held')
+        if self.current_tab == 'held' and not sets['held']:
+            self.tab_buttons['next'].setChecked(True)
+            return
         if self.current_tab == 'chat':
             entries = [e for e in chat if not query or query in e['who'].lower() or query in e['message'].lower()]
             self.chat_full.model_.set_entries(entries)
@@ -615,14 +809,24 @@ class StudioPage(QWidget):
             self.table.setVisible(bool(views))
             empty = {'next': 'No requests waiting. Viewers can use !sr in chat, or request a song from Now.',
                      'look': 'Nothing needs a look.',
+                     'held': 'No requests are held for another provider.',
                      'played': 'Played requests appear here.',
                      'removed': 'Requests removed from Spindle appear here.'}[self.current_tab]
+            if group != 'all' and self.current_tab in ('played', 'removed') and not sets[self.current_tab]:
+                empty = HISTORY_EMPTY[group][self.current_tab]
             self.empty.setText(('No requests match “%s”.' % self.search.text()) if query and sets[self.current_tab] else empty)
             self.empty.setVisible(not views)
-            if self.current_tab == 'next' and views:
+            player = ctx.player_name() if hasattr(ctx, 'player_name') else 'Apple Music'
+            if self.current_tab == 'next' and views and player != 'Apple Music':
+                self.foot.setText(f'Requests go to {player} in this order. Its queue order is approximate: '
+                                  'other songs added there can come first.')
+            elif self.current_tab == 'next' and views:
                 self.foot.setText('Spindle places one request at a time with Play Next, so songs play in this order '
                                   'right after the current one.' if ctx.background_line() else
                                   'Requests go to Apple Music in this order.')
+            elif self.current_tab == 'held' and views:
+                self.foot.setText('Held requests wait for their own provider. Nothing is moved or converted; switching '
+                                  'back picks them up where they were.')
             else:
                 self.foot.setText('')
         self.chat.model_.set_entries(chat[:20])

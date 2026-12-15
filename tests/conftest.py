@@ -20,6 +20,21 @@ def _private_data_folder(tmp_path_factory, monkeypatch):
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path_factory.mktemp('localappdata')))
 
 
+@pytest.fixture(autouse=True)
+def _no_real_apple_music_background_bridge(monkeypatch):
+    """Background delivery is on by default, so a test window starts with it on. A test must never
+    operate the real Apple Music window on the machine running the tests: reaching the real
+    background bridge (no fake factory given) fails the test instead."""
+    from spindle.native_queue import NativeQueueBridge
+    original = NativeQueueBridge.background_bridge
+
+    def guarded(self):
+        if getattr(self, 'background_factory', None) is None and getattr(self, '_background', None) is None:
+            raise AssertionError('A test reached the real Apple Music background bridge; give it a fake.')
+        return original(self)
+    monkeypatch.setattr(NativeQueueBridge, 'background_bridge', guarded)
+
+
 @pytest.fixture(scope='session')
 def qapp():
     from PySide6.QtWidgets import QApplication

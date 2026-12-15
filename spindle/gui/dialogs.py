@@ -164,3 +164,43 @@ class AboutDialog(QDialog):
         col.addLayout(actions)
         from .system import dark_title_bar
         dark_title_bar(self)
+
+
+class ConfirmDialog(QDialog):
+    """A question with one careful choice. Cancel is the default and has the focus, so Enter,
+    Esc or closing the window all leave things as they are; only the confirm button acts."""
+
+    def __init__(self, title: str, body: str, confirm: str, *, detail: str = '', cancel: str = 'Cancel',
+                 parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(480)
+        self.setMaximumWidth(560)
+        col = vbox(self, (28, 26, 28, 22), 12)
+        col.addWidget(text(title, 'page'))
+        message = text(body, 'body', None, wrap=True)
+        col.addWidget(message)
+        if detail:
+            col.addWidget(text(detail, 'small', 'muted', wrap=True))
+        col.addSpacing(6)
+        actions = hbox(spacing=8)
+        actions.addStretch(1)
+        self.confirm_button = button(confirm)
+        self.cancel_button = button(cancel, 'primary')
+        actions.addWidget(self.confirm_button)
+        actions.addWidget(self.cancel_button)
+        col.addLayout(actions)
+        self.confirm_button.setAutoDefault(False)
+        self.confirm_button.setDefault(False)
+        self.cancel_button.setAutoDefault(True)
+        self.cancel_button.setDefault(True)
+        self.cancel_button.clicked.connect(self.reject)
+        self.confirm_button.clicked.connect(self.accept)
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(body)
+        from .system import dark_title_bar
+        dark_title_bar(self)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)

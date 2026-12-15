@@ -86,7 +86,8 @@ class Group(QWidget):
     def filter(self, query: str) -> bool:
         any_shown = False
         for row in self.rows:
-            show = not query or query in row.search_text
+            # A row hidden for the active provider (Apple Music's inspection) stays hidden in searches.
+            show = (not query or query in row.search_text) and not getattr(row, 'suppressed', False)
             row.setVisible(show)
             if row.separator is not None:
                 row.separator.setVisible(show)
@@ -253,8 +254,14 @@ class SettingsPage(QWidget):
         self.inspect_button = button('Inspect Apple Music', icon='inspect')
         self.inspect_button.setToolTip('Save a read-only, privacy-redacted report of Apple Music controls. '
                                        'Nothing is uploaded automatically.')
-        diagnostics.add(Row('Inspect Apple Music', 'Saves a read-only, privacy-redacted report of Apple Music controls '
-                            'and opens its folder. Nothing is uploaded.', self.inspect_button))
+        self.inspect_row = diagnostics.add(Row('Inspect Apple Music', 'Saves a read-only, privacy-redacted report of '
+                                               'Apple Music controls and opens its folder. Nothing is uploaded.',
+                                               self.inspect_button))
+        # Provider diagnostics, in place of the row above while another provider is active.
+        self.provider_row = QWidget()
+        self.provider_box = vbox(self.provider_row, (18, 14, 18, 14), 0)
+        self.provider_row.hide()
+        diagnostics.rows_box.insertWidget(0, self.provider_row)
         self.folder_button = button('Open folder', icon='folder')
         diagnostics.add(Row('Diagnostics folder', 'Inspection reports and delivery attempt records stay on this PC.',
                             self.folder_button))
@@ -345,6 +352,15 @@ class SettingsPage(QWidget):
     def hideEvent(self, event):
         self.flush()
         super().hideEvent(event)
+
+    def show_apple_diagnostics(self, shown: bool):
+        self.inspect_row.suppressed = not shown
+        self.inspect_row.setVisible(shown)
+        self.provider_row.setVisible(not shown and self.provider_box.count() > 0)
+
+    def set_provider_panel(self, panel):
+        self.provider_box.addWidget(panel)
+        self.provider_row.setVisible(True)
 
     def refresh(self):
         self.flush()

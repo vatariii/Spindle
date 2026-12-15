@@ -14,6 +14,11 @@ from .widgets import Panel, Segmented, button, hbox, rule, text, tone_color, vbo
 ROLE = Qt.ItemDataRole.UserRole + 7
 
 
+APPLE_FOOTNOTE = ('“Confirmed” means Spindle read the song in Apple Music’s Playing Next after placing it. '
+                  '“Played” includes requests you marked played. Requests you add yourself are not counted as '
+                  'viewers.')
+
+
 class ActivityModel(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -59,12 +64,14 @@ class ActivityDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setFont(fonts.font('number_small'))
-        p.setPen(qcolor(tk.faint))
-        p.drawText(QRectF(r.left(), r.top() + 9, 50, 18), Qt.AlignmentFlag.AlignLeft, when)
+        p.setPen(qcolor(tk.muted))
+        p.drawText(QRectF(r.left(), r.top() + 8, 50, self.fm.lineSpacing()),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, when)
         color = tone_color(tk, {'attention': 'bad', 'confirmed': 'ok'}.get(kind, 'muted'))
-        icons.paint(p, ACTIVITY_ICONS.get(kind, 'activity'), QRectF(r.left() + 56, r.top() + 10, 15, 15), color, 1.4)
+        icons.paint(p, ACTIVITY_ICONS.get(kind, 'activity'),
+                    QRectF(r.left() + 56, r.top() + 8 + (self.fm.lineSpacing() - 15) / 2, 15, 15), color, 1.4)
         p.setFont(fonts.font('body'))
-        p.setPen(qcolor(TEXT, 0.9))
+        p.setPen(qcolor(TEXT, 0.94))
         p.drawText(QRectF(r.left() + 84, r.top() + 8, r.width() - 90, r.height() - 10),
                    int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), message)
         p.setPen(QPen(qcolor(TEXT, 0.06), 1))
@@ -109,12 +116,15 @@ class ActivityPage(QWidget):
         side.setMinimumWidth(300)
         col = vbox(side, (22, 22, 22, 22), 10)
         col.addWidget(text('Diagnostics', 'body_strong'))
-        col.addWidget(text('Inspect Apple Music saves a read-only, privacy-redacted report of its controls, so delivery '
-                           'problems can be diagnosed. It never changes playback and nothing is uploaded.',
-                           'small', 'muted', wrap=True))
+        self.inspect_note = text('Inspect Apple Music saves a read-only, privacy-redacted report of its controls, so '
+                                 'delivery problems can be diagnosed. It never changes playback and nothing is uploaded.',
+                                 'small', 'muted', wrap=True)
+        col.addWidget(self.inspect_note)
         self.inspect_button = button('Inspect Apple Music', icon='inspect')
         self.folder_button = button('Open diagnostics folder', icon='folder')
         col.addWidget(self.inspect_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.provider_box = vbox(spacing=0)       # provider diagnostics (only while another provider is active)
+        col.addLayout(self.provider_box)
         col.addWidget(self.folder_button, 0, Qt.AlignmentFlag.AlignLeft)
         col.addSpacing(10)
         col.addWidget(rule())
@@ -124,6 +134,13 @@ class ActivityPage(QWidget):
         col.addWidget(self.recap)
         col.addStretch(1)
         outer.addWidget(side)
+
+    def show_apple_diagnostics(self, shown: bool):
+        self.inspect_note.setVisible(shown)
+        self.inspect_button.setVisible(shown)
+
+    def set_provider_panel(self, panel):
+        self.provider_box.addWidget(panel)
 
     def refresh(self):
         entries = self.ctx.activity_entries()
@@ -151,6 +168,8 @@ class Bars(QWidget):
 
     def set_items(self, items):
         self.items = [(str(name or 'Unknown'), int(n)) for name, n in items]
+        rows = len(self.items) * (QFontMetrics(fonts.font('body')).height() + 20)
+        self.setMinimumHeight(max(200, QFontMetrics(fonts.font('body_strong')).height() + 12 + rows))
         self.setAccessibleName(self.title + ': ' + (', '.join(f'{a} {n}' for a, n in self.items) or self.empty))
         self.update()
 
@@ -160,7 +179,8 @@ class Bars(QWidget):
         tk = self.tokens()
         p.setFont(fonts.font('body_strong'))
         p.setPen(qcolor(TEXT))
-        p.drawText(QRectF(0, 0, self.width(), 22), Qt.AlignmentFlag.AlignLeft, self.title)
+        title_h = p.fontMetrics().height()
+        p.drawText(QRectF(0, 0, self.width(), title_h), Qt.AlignmentFlag.AlignLeft, self.title)
         if not self.items:
             p.setFont(fonts.font('small'))
             p.setPen(qcolor(tk.muted))
@@ -168,21 +188,24 @@ class Bars(QWidget):
             p.end()
             return
         top = max(n for _, n in self.items) or 1
-        y = 34
+        line = QFontMetrics(fonts.font('body')).height()
+        y = title_h + 12
         for name, n in self.items:
+            # Name and count share one baseline; the bar sits under both.
             p.setFont(fonts.font('body'))
-            p.setPen(qcolor(TEXT, 0.9))
-            p.drawText(QRectF(0, y, self.width() - 50, 20), Qt.AlignmentFlag.AlignLeft,
-                       p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.width() - 50))
-            p.setFont(fonts.font('number_small', 13))
-            p.setPen(qcolor(tk.muted))
-            p.drawText(QRectF(self.width() - 46, y, 46, 20), Qt.AlignmentFlag.AlignRight, str(n))
+            p.setPen(qcolor(TEXT, 0.94))
+            p.drawText(QRectF(0, y, self.width() - 56, line), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
+                       p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.width() - 56))
+            p.setFont(fonts.font('number', 17, 500))
+            p.setPen(qcolor(TEXT, 0.94))
+            p.drawText(QRectF(self.width() - 52, y, 52, line), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+                       str(n))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(qcolor(TEXT, 0.08))
-            p.drawRoundedRect(QRectF(0, y + 23, self.width(), 3), 1.5, 1.5)
-            p.setBrush(qcolor(tk.accent, 0.8))
-            p.drawRoundedRect(QRectF(0, y + 23, max(4, self.width() * n / top), 3), 1.5, 1.5)
-            y += 36
+            p.setBrush(qcolor(TEXT, 0.10))
+            p.drawRoundedRect(QRectF(0, y + line + 4, self.width(), 3), 1.5, 1.5)
+            p.setBrush(qcolor(tk.accent, 0.85))
+            p.drawRoundedRect(QRectF(0, y + line + 4, max(4, self.width() * n / top), 3), 1.5, 1.5)
+            y += line + 20
         p.end()
 
 
@@ -206,6 +229,7 @@ class StatsPage(QWidget):
         outer.addSpacing(18)
         numbers = hbox(spacing=0)
         self.values = {}
+        self.captions = {}
         for key, caption in (('received', 'requests received'), ('confirmed', 'confirmed in Apple Music'),
                              ('played', 'played'), ('removed', 'removed in Spindle'),
                              ('requesters', 'viewers requested songs')):
@@ -213,7 +237,8 @@ class StatsPage(QWidget):
             value = text('0', 'number', None)
             value.setFont(fonts.font('number', 44, 400))
             cell.addWidget(value)
-            cell.addWidget(text(caption, 'small', 'muted'))
+            self.captions[key] = text(caption, 'small', 'muted')
+            cell.addWidget(self.captions[key])
             numbers.addLayout(cell, 1)
             self.values[key] = value
         outer.addLayout(numbers)
@@ -226,10 +251,20 @@ class StatsPage(QWidget):
         lists.addWidget(self.artists, 1)
         lists.addWidget(self.requesters, 1)
         outer.addLayout(lists, 1)
-        outer.addWidget(text('“Confirmed” means Spindle read the song in Apple Music’s Playing Next after placing it. '
-                             'Requests you add yourself are not counted as viewers.', 'caption', 'faint', wrap=True))
+        self.footnote = text(APPLE_FOOTNOTE, 'caption', 'faint', wrap=True)
+        outer.addWidget(self.footnote)
 
     def refresh(self):
+        # Only Apple Music can confirm a placement. With another provider active the number still
+        # counts earlier Apple Music confirmations, and the wording says so.
+        name = getattr(self.ctx, 'player_name', lambda: 'Apple Music')()
+        apple = name == 'Apple Music'
+        self.captions['confirmed'].setText('confirmed in Apple Music' if apple else 'confirmed in Apple Music (earlier)')
+        self.footnote.setText(APPLE_FOOTNOTE if apple else (
+            f'“Confirmed” applies to Apple Music only: Spindle read the song in its Playing Next after placing it. '
+            f'{name} only accepts adds, so its requests are never counted as confirmed, and a matching song '
+            'seen playing is not counted as played. “Played” includes requests you marked played. '
+            'Requests you add yourself are not counted as viewers.'))
         stats = self.ctx.stats_for(self.window_choice.value())
         for key, widget in self.values.items():
             widget.setText(str(getattr(stats, key)))

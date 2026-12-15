@@ -11,20 +11,49 @@ from spindle.settings import Settings
 ALPHA_DIR = Path(__file__).resolve().parents[1] / 'spindle' / 'uia2'
 
 
-def test_background_alpha_is_off_by_default():
+def test_background_delivery_is_on_by_default():
+    # Owner decision for 0.8.0: on from the first launch, until the streamer turns it off.
     settings = Settings()
+    assert settings.background_delivery_alpha is True
+    assert settings.protect_foreground is True
+    assert settings.effective_background_alpha is True
+    assert settings.effective_focus_handoff is False
+
+
+def test_a_new_profile_starts_with_background_delivery_on(tmp_path):
+    settings = Settings.load(tmp_path)                       # no settings.json yet: first launch
+    assert settings.background_delivery_alpha is True and settings.effective_background_alpha is True
+
+
+def test_a_saved_choice_to_turn_it_off_is_kept(tmp_path):
+    # A 0.7.0 profile always saved this key; whoever turned it off keeps it off after upgrading.
+    (tmp_path / 'settings.json').write_text(json.dumps({
+        'native_queue_enabled': True, 'protect_foreground': True, 'background_delivery_alpha': False,
+        'strict_focus_guard_v054_initialized': True, 'auto_queue_v2_initialized': True,
+    }), encoding='utf-8')
+    settings = Settings.load(tmp_path)
     assert settings.background_delivery_alpha is False
     assert settings.protect_foreground is True
-    assert settings.effective_background_alpha is False
 
 
-def test_existing_v054_settings_load_with_alpha_off(tmp_path):
+def test_an_old_profile_that_chose_compatibility_mode_keeps_it(tmp_path):
+    # Background delivery and compatibility mode exclude each other; an explicit choice wins.
+    (tmp_path / 'settings.json').write_text(json.dumps({
+        'native_queue_enabled': True, 'protect_foreground': False, 'allow_focus_handoff': True,
+        'strict_focus_guard_v054_initialized': True, 'auto_queue_v2_initialized': True,
+    }), encoding='utf-8')
+    settings = Settings.load(tmp_path)
+    assert settings.background_delivery_alpha is False and settings.effective_focus_handoff is True
+
+
+def test_a_profile_that_never_had_the_choice_starts_with_it_on(tmp_path):
+    # Older profiles (before background delivery existed) never chose: they get the default.
     (tmp_path / 'settings.json').write_text(json.dumps({
         'native_queue_enabled': True, 'protect_foreground': True,
         'strict_focus_guard_v054_initialized': True, 'auto_queue_v2_initialized': True,
     }), encoding='utf-8')
     settings = Settings.load(tmp_path)
-    assert settings.background_delivery_alpha is False
+    assert settings.background_delivery_alpha is True
     assert settings.protect_foreground is True
 
 
@@ -101,11 +130,12 @@ def test_settings_dialog_wires_alpha_checkbox(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     settings = Settings()
     dialog = SettingsDialog(settings)
-    assert not dialog.background_alpha.isChecked()
+    assert dialog.background_alpha.isChecked()             # on by default
     dialog.protect_foreground.setChecked(False)
     dialog.allow_focus_handoff.setChecked(True)
+    assert not dialog.background_alpha.isChecked()         # mutually exclusive
     dialog.background_alpha.setChecked(True)
-    assert not dialog.allow_focus_handoff.isChecked()  # mutually exclusive
+    assert not dialog.allow_focus_handoff.isChecked()      # mutually exclusive
     dialog.accept()
     assert settings.background_delivery_alpha is True
     assert settings.effective_focus_handoff is False

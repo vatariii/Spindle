@@ -33,9 +33,11 @@ class Settings:
     native_queue_enabled: bool = True  # Automatic song requests, switchable in Settings.
     allow_focus_handoff: bool = False  # Legacy compatibility preference.
     protect_foreground: bool = True  # Game-safe: never request focus handoff.
-    # Private alpha: deliver while another app is in front, using UI Automation
-    # with focus changes suppressed. Off by default; never enables focus handoff.
-    background_delivery_alpha: bool = False
+    # Background delivery: deliver while another app is in front, using UI
+    # Automation with focus changes suppressed. On by default, and only the
+    # streamer turns it off (Settings); Spindle never switches it off by itself.
+    # A saved profile keeps its own choice. Never enables focus handoff.
+    background_delivery_alpha: bool = True
     strict_focus_guard_v054_initialized: bool = True
     auto_queue_v2_initialized: bool = True
 
@@ -57,6 +59,11 @@ class Settings:
         try:
             raw = json.loads(path.read_text(encoding='utf-8'))
             filtered = {k: v for k, v in raw.items() if k in cls.__dataclass_fields__}
+            if 'background_delivery_alpha' not in raw:
+                # A profile from before background delivery existed never chose: it gets the
+                # default (on), unless it chose compatibility mode, which background delivery
+                # would override. Every later profile saves its own choice, which is kept.
+                filtered['background_delivery_alpha'] = not bool(raw.get('allow_focus_handoff', False))
             # One-time upgrade for the new unattended-request workflow.
             # The previous version initialized native queue sync as off
             # by default. This release's primary feature is automatic

@@ -611,7 +611,7 @@ def main():
         timeline.append((round(time.perf_counter(), 4), 'media: ' + ('no song' if track is None else
                                                                      ('playing' if track.playing else 'paused'))))
         window.on_media(track)
-        window.bus.details.emit(details)
+        window.on_media_details(details)
 
     replies = queue.Queue()
     designate = {'next': False}

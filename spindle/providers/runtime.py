@@ -1,0 +1,213 @@
+"""One place that switches the whole app from one provider to another.
+
+Request intake (the command engine), delivery (the worker) and what the window shows must change
+provider together, never as separate flags. :class:`ProviderRuntime` does it in one step:
+
+1. It takes the engine's intake lock (no request is half-way between lookup and save) and the
+   worker's attempt lock (no write is being sent).
+2. It refuses while the current provider has an unresolved request (being sent, being checked or
+   needing a look): those must be resolved first, because only the current provider can be
+   checked.
+3. It installs the new session in both, moves the generation on (late results from the previous
+   provider are ignored) and tells listeners (the window rebinds its media source, artwork and
+   labels). A listener that fails is isolated and reported; the switch stands, and ``rebind()``
+   tells the listeners again.
+
+Notifications are delivered one at a time, never two at once. A notification stops before its next
+listener as soon as a newer switch commits, and the newer one waits for the listener still running,
+so every listener's last call is always for the newest switch. None of the engine's, the worker's
+or the transition lock is held while a listener runs. A listener may switch or rebind from inside
+its call (the newer notification is delivered there and then, and the outer one stops); it must
+not wait for another thread that could itself be switching. While a listener runs,
+``delivering`` is the generation it is being told about: anything it hands to another thread
+(the window's queued updates) carries that number and is dropped where it is applied if a newer
+switch has committed meanwhile.
+
+Nothing is moved, converted or deleted. Requests of the other provider stay in the database and
+are shown as held; switching back picks them up where they were. Real playback is never stopped,
+paused or moved to another device.
+
+Apple Music is the only provider in a normal run. Only the developer preview and tests ever
+build a runtime with a second (synthetic) session; ``ensure_usable`` refuses that in a packaged
+build.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass, field, replace
+
+from .session import ProviderSession, ProviderSwitchBlocked, display_name, ensure_usable
+
+log = logging.getLogger('spindle.providers')
+
+
+@dataclass(frozen=True)
+class ListenerFailure:
+    """A listener that raised after a switch was committed. Only its name and the exception's
+    type are kept: never the message, which could carry song or account details."""
+    listener: str
+    error: str
+
+
+@dataclass(frozen=True)
+class SwitchSummary:
+    """What a switch would do, shown to the streamer before they confirm."""
+    current: str
+    target: str
+    in_flight: bool                 # a write is being sent right now: the switch must wait
+    unresolved: tuple = ()          # (id, title) of current-provider requests that need resolving first
+    pending: int = 0                # current-provider requests that will be held (wait, not lost)
+    accepted: int = 0               # current-provider requests already accepted (kept as they are)
+    returning: int = 0              # target-provider requests that will resume
+    held_elsewhere: dict = field(default_factory=dict)
+    # Filled in after a committed switch: listeners that failed. The switch itself stands (intake
+    # and delivery use the target); call ProviderRuntime.rebind() to tell the listeners again.
+    listener_failures: tuple = ()
+    reconnect: bool = False         # a new session for the same provider (sign-in renewed, for example)
+    generation: int = 0             # the switch this summary reports (compare with ProviderRuntime.generation)
+
+    @property
+    def blocked(self) -> bool:
+        return self.in_flight or bool(self.unresolved)
+
+    def sentence(self) -> str:
+        cur, tgt = display_name(self.current), display_name(self.target)
+        if self.in_flight:
+            return f'A request is being sent to {cur} right now. Wait a moment, then switch.'
+        if self.reconnect:
+            return (f'Reconnect {cur}. Every request stays where it is, and anything {cur} asked Spindle to wait for '
+                    'still applies.')
+        if self.unresolved:
+            titles = ', '.join(f'#{i} {t}' for i, t in self.unresolved[:3])
+            return (f'{len(self.unresolved)} request{"s" if len(self.unresolved) != 1 else ""} sent to {cur} '
+                    f'{"is" if len(self.unresolved) == 1 else "are"} unresolved ({titles}). Check, mark played or '
+                    f'mark resolved first; only {cur} can be checked.')
+        parts = []
+        if self.pending:
+            parts.append(f'{self.pending} waiting {cur} request{"s" if self.pending != 1 else ""} will be held '
+                         f'until you switch back')
+        if self.accepted:
+            parts.append(f'{self.accepted} accepted by {cur} stay{"s" if self.accepted == 1 else ""} as '
+                         f'{"it is" if self.accepted == 1 else "they are"}')
+        if self.returning:
+            parts.append(f'{self.returning} held {tgt} request{"s" if self.returning != 1 else ""} resume')
+        detail = ('; '.join(parts) + '.') if parts else 'No requests are affected.'
+        return f'Switch from {cur} to {tgt}. {detail[0].upper() + detail[1:]} Nothing is moved or converted.'
+
+
+class ProviderRuntime:
+    def __init__(self, store, engine, worker, session: ProviderSession):
+        self.store = store
+        self.engine = engine
+        self.worker = worker
+        self.session = ensure_usable(session)
+        self.generation = 0
+        self.listeners = []         # called with the new session after every switch, on the caller's thread
+        self.listener_failures = ()     # from the most recent notification
+        # Transitions are serialized: two switches never interleave their commits or notifications'
+        # generation checks. It is never held while a listener runs.
+        self._transition = threading.Lock()
+        # Notifications are serialized too (re-entrant, so a listener can switch or rebind). Only this
+        # lock is held while listeners run.
+        self._dispatch = threading.RLock()
+        self._local = threading.local()
+
+    @property
+    def delivering(self):
+        """The generation the listener running on this thread is being told about (None outside a
+        listener call)."""
+        return getattr(self._local, 'generation', None)
+
+    def is_current(self, generation) -> bool:
+        return generation == self.generation
+
+    @property
+    def name(self) -> str:
+        return self.session.name
+
+    def summary(self, target: ProviderSession) -> SwitchSummary:
+        current = self.session.name
+        live = self.store.active()
+        mine = [r for r in live if r.provider == current]
+        in_flight = self.worker._attempt_lock.locked()
+        reconnect = target.name == current and target is not self.session
+        return SwitchSummary(
+            current, target.name, in_flight,
+            # The same provider can check its own unresolved requests, so a reconnect is not blocked.
+            () if reconnect else tuple((r.id, r.title) for r in mine if r.status == 'verifying'),
+            0 if reconnect else sum(r.status == 'pending' for r in mine),
+            sum(r.status == 'queued' for r in mine),
+            0 if reconnect else sum(r.provider == target.name for r in live),
+            {p: n for p, n in self.store.held_counts(target.name).items() if p != current},
+            reconnect=reconnect)
+
+    def switch(self, target: ProviderSession) -> SwitchSummary:
+        """Switch intake, delivery and presentation to ``target`` together, or raise
+        :class:`ProviderSwitchBlocked` (or the error that stopped it) and change nothing.
+
+        Commit: everything that can refuse is checked first; the engine and the worker then take
+        the target together, and if the worker cannot, the engine is put back. After the commit,
+        each listener is called on its own: one that raises is recorded in the summary's
+        ``listener_failures`` (and logged by name and exception type only), the others are still
+        told, and the switch is not reported as undone, because it was not. ``rebind()`` tells
+        every listener again.
+
+        A new session for the provider already active (a renewed sign-in, for example) replaces it
+        without being blocked by that provider's unresolved requests, which it can still check,
+        and keeps any pause the provider asked for."""
+        ensure_usable(target)
+        with self._transition:
+            if target is self.session:
+                return replace(self.summary(target), generation=self.generation)
+            with self.engine.intake_lock:
+                if not self.worker._attempt_lock.acquire(timeout=0.5):
+                    raise ProviderSwitchBlocked(self.summary(target).sentence())
+                try:
+                    summary = replace(self.summary(target), in_flight=False)
+                    if summary.blocked:
+                        raise ProviderSwitchBlocked(summary.sentence())
+                    previous = self.session
+                    if summary.reconnect:
+                        target.inherit_pause(previous)
+                    self.engine.use_session(target)
+                    try:
+                        self.worker._install(target)
+                    except BaseException:
+                        self.engine.use_session(previous)       # nothing changed after all
+                        raise
+                    self.session = target
+                    self.generation += 1
+                    generation = self.generation
+                finally:
+                    self.worker._attempt_lock.release()
+        self.worker.wake()
+        return replace(summary, listener_failures=self._notify(target, generation), generation=generation)
+
+    def rebind(self) -> tuple:
+        """Tell every listener the current session again, for example after one failed. Returns
+        the listeners that failed this time (empty when all of them are in step)."""
+        with self._transition:
+            session, generation = self.session, self.generation
+        return self._notify(session, generation)
+
+    def _notify(self, session: ProviderSession, generation: int) -> tuple:
+        failures = []
+        with self._dispatch:            # one notification at a time; a newer one waits for this listener
+            for listener in list(self.listeners):
+                if generation != self.generation:
+                    break           # a newer switch has committed and notifies for itself
+                outer = self.delivering
+                self._local.generation = generation
+                try:
+                    listener(session)
+                except Exception as exc:
+                    name = getattr(listener, '__qualname__', None) or type(listener).__name__
+                    failures.append(ListenerFailure(str(name)[:80], type(exc).__name__))
+                    log.warning('A provider listener (%s) failed after switching to %s: %s', name, session.name,
+                                type(exc).__name__)
+                finally:
+                    self._local.generation = outer
+            if generation == self.generation:
+                self.listener_failures = tuple(failures)
+        return tuple(failures)

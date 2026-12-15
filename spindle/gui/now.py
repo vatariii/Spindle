@@ -6,9 +6,9 @@ import html
 from datetime import datetime
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
-                               QVBoxLayout, QWidget)
+                               QSpacerItem, QVBoxLayout, QWidget)
 
 from . import anim, fonts, icons
 from .anim import MOTION
@@ -60,15 +60,16 @@ class ActivityLine(QWidget):
         self.setAccessibleName(f'{when} {message}')
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._fm = QFontMetrics(fonts.font('body'))
-        self.setMinimumHeight(24)
+        self.setMinimumHeight(self._fm.lineSpacing() + 8)
+
+    MAX_LINES = 3
 
     def hasHeightForWidth(self):
         return True
 
     def heightForWidth(self, width):
-        text_w = max(80, width - 72)
-        lines = min(3, max(1, -(-self._fm.horizontalAdvance(self.message) // text_w)))
-        return lines * self._fm.lineSpacing() + 8
+        lines = len(_wrapped_lines(self.message, fonts.font('body'), max(80, width - 78), self.MAX_LINES))
+        return max(1, lines) * self._fm.lineSpacing() + 8
 
     def sizeHint(self):
         return QSize(400, self.heightForWidth(400))
@@ -77,16 +78,47 @@ class ActivityLine(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.tokens()
+        line = self._fm.lineSpacing()
         p.setFont(fonts.font('number_small'))
-        p.setPen(qcolor(tk.faint))
-        p.drawText(QRectF(0, 3, 46, 18), Qt.AlignmentFlag.AlignLeft, self.when)
+        p.setPen(qcolor(tk.muted))
+        p.drawText(QRectF(0, 1, 50, line), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.when)
         color = tone_color(tk, {'attention': 'bad', 'confirmed': 'ok'}.get(self.kind, 'muted'))
-        icons.paint(p, ACTIVITY_ICONS.get(self.kind, 'activity'), QRectF(50, 4, 14, 14), color, 1.4)
-        p.setFont(fonts.font('body'))
-        p.setPen(qcolor(TEXT, 0.9))
-        p.drawText(QRectF(72, 1, self.width() - 72, self.height()), int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
-                   self.message)
+        icons.paint(p, ACTIVITY_ICONS.get(self.kind, 'activity'), QRectF(54, 1 + (line - 15) / 2, 15, 15), color, 1.4)
+        body = fonts.font('body')
+        p.setFont(body)
+        p.setPen(qcolor(TEXT, 0.94))
+        # Whole lines only: when the panel is short of room, the last line that fits ends with an
+        # ellipsis instead of being cut through (the full sentence is the accessible name).
+        room = max(1, min(self.MAX_LINES, (self.height() - 8 + 2) // line))
+        for n, part in enumerate(_wrapped_lines(self.message, body, max(80, self.width() - 78), room)):
+            p.drawText(QRectF(78, 1 + n * line, self.width() - 78, line),
+                       int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), part)
         p.end()
+
+
+def _wrapped_lines(text, font, width, max_lines):
+    """`text` wrapped at `width` into at most `max_lines` lines; the last one ends with an ellipsis
+    when the text goes on."""
+    from PySide6.QtGui import QTextLayout, QTextOption
+    layout = QTextLayout(text, font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    spans = []
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(width)
+        spans.append((line.textStart(), line.textLength()))
+    layout.endLayout()
+    parts = [text[start:start + length].rstrip() for start, length in spans]
+    if len(parts) > max_lines:
+        start = spans[max_lines - 1][0]
+        tail = QFontMetrics(font).elidedText(text[start:].strip(), Qt.TextElideMode.ElideRight, int(width))
+        parts = parts[:max_lines - 1] + [tail]
+    return parts
 
 
 def _elide_lines(text, font, width, lines):
@@ -124,6 +156,7 @@ class TitleLabel(QLabel):
         super().__init__(parent)
         self.role, self.max_px, self.min_px = role, max_px, min_px
         self.fit_height = fit_height
+        self.room = None        # a height limit set by the parent (the Now hero in a small window)
         self.setWordWrap(True)
         self.setFont(fonts.font(role, max_px))
         self.setTextFormat(Qt.TextFormat.PlainText)
@@ -132,7 +165,7 @@ class TitleLabel(QLabel):
         full = getattr(self, '_full', None)
         full = self.text() if full is None else full
         width = max(100, self.width())
-        room = self.height() if self.fit_height and self.height() > 0 else None
+        room = self.height() if self.fit_height and self.height() > 0 else self.room
         floor = self.min_px if room is None else min(self.min_px, self.HEIGHT_FLOOR)
         size = self.max_px
         while size > floor:
@@ -143,9 +176,7 @@ class TitleLabel(QLabel):
             size = max(floor, size - 2)
         font = fonts.font(self.role, size)
         self.setFont(font)
-        if not self.fit_height:
-            return
-        # Still too tall at the floor (a very long title in a small window): end the last line
+        # Still too tall at the floor (a very long title, or a small window): end the last line
         # that fits with an ellipsis instead of clipping, and keep the full title as a tooltip.
         fm = QFontMetrics(font)
         rect = fm.boundingRect(QRect(0, 0, width, 4000), int(Qt.TextFlag.TextWordWrap), full)
@@ -167,15 +198,19 @@ class TitleLabel(QLabel):
 
 
 class Attribution(QWidget):
-    def __init__(self, tokens, parent=None):
+    def __init__(self, tokens, parent=None, player=None):
         super().__init__(parent)
         self.tokens = tokens
+        self.player = player or (lambda: 'Apple Music')
         row = hbox(self, spacing=12)
         self.avatar = Avatar(tokens, 36)
         row.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignTop)
         col = vbox(spacing=1)
         self.line = QLabel()
         self.line.setTextFormat(Qt.TextFormat.RichText)
+        # The column decides the width; a long handle is shortened to it, never clipped.
+        self.line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.line.setMinimumWidth(1)
         self.detail = text('', 'small', 'muted')
         col.addWidget(self.line)
         col.addWidget(self.detail)
@@ -186,6 +221,11 @@ class Attribution(QWidget):
         self.kind, self.who, self.sub = kind, who, detail
         self.render()
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.kind != 'you':
+            self.render()       # a long handle or player name is shortened to the new width
+
     def render(self):
         tk = self.tokens()
         serif = fonts.font('attribution')
@@ -195,8 +235,16 @@ class Attribution(QWidget):
         serif_css = f"font-family:'{serif.family()}'; font-style:italic; font-size:{serif.pixelSize()}px; color:{muted};"
         sans_css = f"font-family:'{sans.family()}'; font-weight:600; font-size:{sans.pixelSize() - 1}px; color:{accent};"
         if self.kind == 'viewer':
+            who = self.who
+            room = self.line.width()
+            if room > 1:
+                handle = QFont(sans)
+                handle.setPixelSize(max(1, sans.pixelSize() - 1))
+                lead = QFontMetrics(serif).horizontalAdvance('requested by ')
+                who = QFontMetrics(handle).elidedText(who, Qt.TextElideMode.ElideRight, max(40, room - lead - 6))
+            self.line.setToolTip(self.who if who != self.who else '')
             self.line.setText(f'<span style="{serif_css}">requested by </span>'
-                              f'<span style="{sans_css}">{html.escape(self.who)}</span>')
+                              f'<span style="{sans_css}">{html.escape(who)}</span>')
             self.avatar.set_letter(self.who.lstrip('@'))
             self.detail.setText(self.sub)
         elif self.kind == 'you':
@@ -204,7 +252,10 @@ class Attribution(QWidget):
             self.avatar.set_letter('Y')
             self.detail.setText('Requested in Spindle')
         else:
-            self.line.setText(f'<span style="{serif_css}">from your own Apple Music</span>')
+            line = f'from your own {self.player()}'
+            if self.line.width() > 1:
+                line = QFontMetrics(serif).elidedText(line, Qt.TextElideMode.ElideRight, self.line.width() - 6)
+            self.line.setText(f'<span style="{serif_css}">{html.escape(line)}</span>')
             self.avatar.set_letter('')
             self.detail.setText('Not a viewer request')
         self.setAccessibleName(self.line.text() and (f'Requested by {self.who}' if self.kind == 'viewer'
@@ -226,7 +277,7 @@ class Hero(QWidget):
         self.title = TitleLabel('hero', 56, 32)
         self.artist = text('', 'artist', wrap=True)
         self.album = text('', 'album', 'muted')
-        self.attribution = Attribution(tokens)
+        self.attribution = Attribution(tokens, player=getattr(ctx, 'player_name', None))
         self.progress = Progress(tokens)
         col.addWidget(self.title)
         col.addSpacing(6)
@@ -245,7 +296,14 @@ class Hero(QWidget):
         self.cover.setGeometry(0, (h - side) // 2, side, side)
         gap = 40
         bx = side + gap
-        self.block.setGeometry(bx, (h - side) // 2 + int(side * 0.04), max(160, w - bx), int(side * 0.92))
+        block_w, block_h = max(160, w - bx), int(side * 0.92)
+        self.block.setGeometry(bx, (h - side) // 2 + int(side * 0.04), block_w, block_h)
+        # In a small window the title gets the height the other lines leave, so it shrinks or ends
+        # with an ellipsis instead of being squeezed and clipped.
+        others = sum(x.heightForWidth(block_w) if x.hasHeightForWidth() else x.sizeHint().height()
+                     for x in (self.artist, self.album, self.attribution, self.progress))
+        self.title.room = max(self.title.HEIGHT_FLOOR, block_h - others - 8 * 6 - 24)
+        self.title.fit()
         self.ctx.field_geometry_changed()
 
     def cover_center_in(self, widget) -> QPointF:
@@ -299,8 +357,8 @@ class CommandField(QLineEdit):
         self.setFont(fonts.font('body'))
         self.setPlaceholderText('Request a song or type a command')
         self.setAccessibleName('Request a song or type a command')
-        self.setMinimumWidth(320)
-        self.setMaximumWidth(460)
+        self.setMinimumWidth(420)
+        self.setMaximumWidth(520)
         self.setClearButtonEnabled(True)
         completer = QCompleter(sorted(actions), self)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -321,6 +379,12 @@ class CommandField(QLineEdit):
     def _settle(self):
         self._just_ran = False
         self.clear()
+
+    def refresh_actions(self):
+        """The actions changed (for example a provider's own): offer the current ones."""
+        model = self.completer().model()
+        if hasattr(model, 'setStringList'):
+            model.setStringList(sorted(self.actions))
 
     def run_or_none(self) -> bool:
         if getattr(self, '_just_ran', False):
@@ -427,9 +491,9 @@ class NowPage(QWidget):
         for caption in ('songs delivered and confirmed', 'viewers requested songs', 'minutes since chat connected'):
             row = hbox(spacing=14)
             n = text('0', 'number')
-            n.setMinimumWidth(48)
-            c = text(caption, 'small', 'muted')
-            row.addWidget(n)
+            n.setMinimumWidth(56)
+            c = text(caption, 'body', 'muted', wrap=True)     # wraps on a narrow window instead of cutting
+            row.addWidget(n, 0, Qt.AlignmentFlag.AlignTop)
             row.addWidget(c, 1)
             tonight.addLayout(row)
             self.numbers.append((n, c))
@@ -443,25 +507,29 @@ class NowPage(QWidget):
         right.addWidget(text('Up next', 'section'))
         self.summary = text('', 'small', 'muted', wrap=True)
         right.addWidget(self.summary)
-        right.addSpacing(10)
+        self.summary_gap = QSpacerItem(0, 10, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        right.addItem(self.summary_gap)
+        self.up_next_column = right
         self.thread = ThreadView(tokens, ctx.thumbs)
         right.addWidget(self.thread, 1)
         self.empty = QWidget()
-        empty_col = vbox(self.empty, (30, 20, 0, 20), 6)
-        empty_col.addWidget(text('No requests waiting', 'song'))
+        empty_col = vbox(self.empty, (0, 4, 0, 20), 6)
+        self.empty_title = text('No requests waiting', 'body_strong')
+        empty_col.addWidget(self.empty_title)
         empty_col.addWidget(text('Viewers can type !sr followed by a song and artist in chat. Requests appear here '
-                                 'in the order they play.', 'small', 'muted', wrap=True))
+                                 'in the order they play.', 'body', 'muted', wrap=True))
         empty_col.addStretch(1)
         right.addWidget(self.empty, 1)
-        self.earlier_title = text('Earlier tonight', 'small', 'faint')
+        self.earlier_title = text('Earlier tonight', 'section')
         right.addWidget(self.earlier_title)
+        right.addSpacing(4)
         self.earlier = ThreadView(tokens, ctx.thumbs, past=True)
         self.earlier.setFixedHeight(0)
         right.addWidget(self.earlier)
         right_wrap = QWidget()
         right_wrap.setLayout(right)
-        right_wrap.setMinimumWidth(340)
-        right_wrap.setMaximumWidth(420)
+        right_wrap.setMinimumWidth(360)
+        right_wrap.setMaximumWidth(470)
         outer.addWidget(right_wrap, 0)
         self.shortcut = QShortcut(QKeySequence('Ctrl+K'), self, activated=self._focus_command)
 
@@ -474,7 +542,8 @@ class NowPage(QWidget):
     def set_song(self, track, attribution):
         if track is None:
             self.hero.title.setText('Nothing playing')
-            self.hero.artist.setText('Play something in Apple Music and it appears here.')
+            player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'Apple Music'
+            self.hero.artist.setText(f'Play something in {player} and it appears here.')
             self.hero.album.setText('')
             self.hero.attribution.setVisible(False)
             self.hero.progress.clear()
@@ -484,10 +553,15 @@ class NowPage(QWidget):
         self.hero.title.setText(track.title)
         self.hero.artist.setText(track.artist or 'Unknown artist')
         self.hero.album.setText(track.album or '')
-        self.hero.attribution.setVisible(True)
+        # Only a request says who asked for it; the streamer's own music needs no line.
+        self.hero.attribution.setVisible(attribution.kind != 'none')
         self.hero.attribution.set(attribution.kind, attribution.who, attribution.detail)
 
     def set_requests(self, views, earlier):
+        # Requests held for a provider that is not active wait in Studio's Held tab; Now shows
+        # only how many there are, so the thread stays about what plays here.
+        held = sum(v.key == 'held' for v in views)
+        views = [v for v in views if v.key != 'held']
         self.thread.set_views(views)
         has = bool(views)
         self.thread.setVisible(has)
@@ -496,17 +570,27 @@ class NowPage(QWidget):
         for v in views:
             counts[v.key] = counts.get(v.key, 0) + 1
         parts = []
-        if counts.get('next'):
-            parts.append(f"{counts['next']} next in Apple Music")
+        accepted = sum(v.key == 'next' and v.provider != 'apple_music' for v in views)
+        if counts.get('next', 0) - accepted:
+            parts.append(f"{counts['next'] - accepted} next in Apple Music")
+        if accepted:
+            player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'the player'
+            parts.append(f'{accepted} accepted by {player}')
         line = counts.get('line', 0) + counts.get('placing', 0) + counts.get('checking', 0) + counts.get('off', 0)
         if line:
             parts.append(f"{line} in Spindle's line")
         if counts.get('look'):
             parts.append(f"{counts['look']} {'needs' if counts['look'] == 1 else 'need'} a look")
-        self.summary.setText(', '.join(parts) if parts else 'Nothing waiting')
+        if held:
+            parts.append(f'{held} held for another provider')
+        self.summary.setText(', '.join(parts))
+        # Nothing waiting: the empty state says so right under the heading, once.
+        self.summary.setVisible(bool(parts))
+        self.summary_gap.changeSize(0, 10 if parts else 2, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.up_next_column.invalidate()
         shown = earlier[:3]
         self.earlier.set_views(shown)
-        self.earlier.setFixedHeight(54 * len(shown))
+        self.earlier.setFixedHeight(self.earlier.delegate.past_row_height() * len(shown))
         self.earlier_title.setVisible(bool(shown))
 
     def set_activity(self, entries):

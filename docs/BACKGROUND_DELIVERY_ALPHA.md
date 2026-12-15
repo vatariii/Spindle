@@ -11,6 +11,15 @@ fix is not yet validated live.** The underlying
 mechanism was first validated in standalone pilots (v0.4.x scripts,
 Stage 6b–10).
 
+> **Changed in 0.8.0.** Background delivery is on by default for a new
+> profile, and a profile without the setting gets it on unless it had asked
+> Spindle to bring Apple Music to the front. A saved choice is kept. It no
+> longer switches itself off: when Apple Music comes to the front during an
+> attempt or a check, that step stops as before, the request stays as it was,
+> and Spindle tries again about 30 seconds later. Only the person can turn it
+> off, in Settings. The sections below describe the alpha; where they say
+> "pauses", read "stops that step and waits".
+
 ## Why
 
 * v0.5.3 delivered in the background but Apple Music took input focus, and an
@@ -37,7 +46,8 @@ Stage 6b–10).
 | Rules | `spindle/uia2/matching.py` | Row parsing, variant policy, Play Next and append verification (pure, unit tested) |
 
 UI changes are limited to one Settings checkbox with an explanation, request
-status wording, the pause message and the footer version.
+status wording, the pause message and the footer version. (0.8.0 removed the pause;
+see the note at the top.)
 
 ## How focus protection is kept
 
@@ -118,8 +128,8 @@ at a time:
    note and the next request is placed, unless the requested song has
    started playing during the check, in which case it is marked played.
    Could not tell: look again in 20 seconds. If Apple Music comes to the
-   front during the check, background delivery pauses as it would during an
-   attempt, and the request is left unchanged.
+   front during the check, the check stops, the request is left unchanged
+   and Spindle looks again about 30 seconds later.
 5. If the requested song is the one already playing when it was placed,
    Spindle waits for the song to change before counting the requested copy
    as playing.
@@ -141,8 +151,10 @@ worker no longer uses it.
 
 * Database: new columns are added in place with defaults. Existing
   `verifying` rows keep v0.5.4 semantics (verification only).
-* Settings: `background_delivery_alpha` defaults to false; existing installs
-  load unchanged. Turning it on clears the compatibility focus-handoff option.
+* Settings: `background_delivery_alpha` defaulted to false in the alpha. Since
+  0.8.0 it defaults to true; a saved value is kept, and a profile without the
+  key gets it on unless it had asked for Apple Music to be brought to the
+  front. Turning it on clears the compatibility focus-handoff option.
 * Rollback: untick the setting. The v0.5.4 game-safe path is untouched. An
   older build ignores the extra columns and the extra setting.
 
@@ -214,7 +226,7 @@ worker no longer uses it.
   hidden menu was confirmed live on November 23, 2026 (the song appeared in
   Playing Next), and Play Next from it on November 23, 2026 (three requests confirmed). If Apple Music un-minimizes
   after Spindle's first write, that is treated as interference (attempt
-  stops, alpha pauses); if it is restored before any write, the attempt stops
+  stops; since 0.8.0 Spindle checks Playing Next and does not add it again); if it is restored before any write, the attempt stops
   and retries later. Spindle never restores, minimizes, moves or activates the
   window itself. Apple Music's MiniPlayer window, which appears while the main
   window is minimized, is never targeted.
@@ -260,10 +272,10 @@ worker no longer uses it.
   text for a moment (seen twice in the first live Play Next run; a retry
   8 seconds later read fine). Such reads are repeated up to six times,
   0.3 seconds apart. Only reads are repeated.
-* If background delivery pauses, ticking it again in Settings resumes it;
-  Spindle does not need to restart. The pause message says what happened.
-  An un-minimized Apple Music window cannot be told apart from a click on
-  it, so the message does not claim Apple Music restored itself.
+* Background delivery does not pause itself (0.8.0). When Apple Music comes
+  to the front, the message says which step stopped and that Spindle tries
+  again shortly. An un-minimized Apple Music window cannot be told apart from
+  a click on it, so the message does not claim Apple Music restored itself.
 * For Add to Queue, songs finishing at the top of the queue during an
   attempt no longer make it uncertain, as long as at least one earlier song
   is still there to compare with. For Play Next, a song change during the

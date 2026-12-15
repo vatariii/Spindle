@@ -211,7 +211,7 @@ def choose_window(found: list[dict], allow_minimized: bool = True) -> dict:
     if not found:
         raise UnsupportedState('Open the Apple Music app to deliver requests in the background.')
     if len(found) > 1:
-        raise UnsupportedState('More than one Apple Music window is open; background delivery is paused.')
+        raise UnsupportedState('More than one Apple Music window is open; background delivery waits until only one is open.')
     window = found[0]
     if window.get('minimized') and not allow_minimized:
         raise UnsupportedState(
