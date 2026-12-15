@@ -206,7 +206,7 @@ class RailButton(QAbstractButton):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         active = self.isChecked()
         hover = self.underMouse()
-        alpha = 0.95 if active else (0.82 if hover else 0.58)
+        alpha = 0.96 if active else (0.86 if hover else 0.72)
         icons.paint(p, self.icon_name, QRectF(22, 8, 20, 20), qcolor(TEXT, alpha), 1.5)
         p.setFont(fonts.font('rail'))
         p.setPen(qcolor(TEXT, alpha))
@@ -403,9 +403,11 @@ class ListenWindow(QWidget):
         ncol = vbox(spacing=0)
         self.next_who = QLabel()
         self.next_who.setTextFormat(Qt.TextFormat.RichText)
-        self.next_who.setFont(fonts.font('small'))
+        self.next_who.setFont(fonts.compact('small'))
         self.next_title = text('', 'song')
+        self.next_title.setFont(fonts.compact('song'))
         self.next_artist = text('', 'small', 'muted')
+        self.next_artist.setFont(fonts.compact('small'))
         for w in (self.next_who, self.next_title, self.next_artist):
             ncol.addWidget(w)
         nrow.addLayout(ncol)
@@ -853,6 +855,7 @@ class MiniWindow(Compact):
         self.sub.setFont(fonts.font('body', 14))
         self.sub.setGeometry(22, 364, 276, 20)
         self.album = text('', 'album_small', 'muted')
+        self.album.setFont(fonts.compact('album_small'))
         self.album.setParent(self)
         self.album.setGeometry(22, 384, 276, 18)
         self.progress = Progress(tokens)
@@ -918,7 +921,7 @@ class NextLine(QWidget):
         v = self.view
         right = self.width() - self.reserved - 14
         if v is None:
-            p.setFont(fonts.font('small'))
+            p.setFont(fonts.compact('small'))
             p.setPen(qcolor(tk.muted))
             p.drawText(QRectF(8, 2, right - 8, self.height() - 2), Qt.AlignmentFlag.AlignVCenter, 'No requests waiting')
             p.end()
@@ -934,10 +937,10 @@ class NextLine(QWidget):
             placeholder(p, thumb, tk, v.title, 4)
         x = thumb.right() + 9
         label = _next_label(self.ctx, v, self.ctx.background_line())
-        p.setFont(fonts.font('caption'))
+        p.setFont(fonts.compact('caption'))
         p.setPen(qcolor(tk.muted))
         p.drawText(QRectF(x, 5, right - x, 15), Qt.AlignmentFlag.AlignLeft, label)
-        p.setFont(fonts.font('song_small'))
+        p.setFont(fonts.compact('song_small'))
         p.setPen(qcolor(TEXT))
         p.drawText(QRectF(x, 19, right - x, 18), Qt.AlignmentFlag.AlignLeft,
                    p.fontMetrics().elidedText(v.title, Qt.TextElideMode.ElideRight, int(right - x)))
@@ -968,6 +971,7 @@ class MicroWindow(Compact):
         self.progress.setParent(self)
         self.progress.setGeometry(122, 84, 160, 10)
         self.times = text('', 'number_small', 'muted')
+        self.times.setFont(fonts.compact('number_small'))
         self.times.setParent(self)
         self.times.setGeometry(288, 78, 84, 20)
         self.status = StatusStrip(ctx, self, size=14, skip=('attention',))

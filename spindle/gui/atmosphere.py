@@ -168,10 +168,26 @@ def _adjust(swatch, lightness, chroma_gain):
     return theme.from_oklab(L, C * math.cos(swatch.h), C * math.sin(swatch.h))
 
 
-class FieldModel:
-    """Drifting colour fields for one album and mode, rendered into a small image."""
+def readable(color, tokens, target: float = 4.5):
+    """The colour with its own hue, darkened (OKLab lightness) until muted text over it reads at
+    ``target`` and faint text at theme.FAINT_CONTRAST."""
+    L, a, b = theme.oklab(color)
+    c = color
+    while L > 0.05 and (theme.contrast(theme.over(tokens.muted, c), c) < target
+                        or theme.contrast(theme.over(tokens.faint, c), c) < theme.FAINT_CONTRAST):
+        L -= 0.02
+        c = theme.from_oklab(L, a, b)
+    return c
 
-    def __init__(self, extracted, tokens, mode: str, seed: str):
+
+class FieldModel:
+    """Drifting colour fields for one album and mode, rendered into a small image.
+
+    With ``text_everywhere`` (the dashboard and compact windows, where lists and small text sit
+    anywhere on the field) every colour is kept dark enough for muted text; Listen, whose text is
+    the song alone, may glow brighter and relies on local scrims instead."""
+
+    def __init__(self, extracted, tokens, mode: str, seed: str, text_everywhere: bool = False):
         self.mode = mode
         style = STYLE.get(mode, STYLE['static'])
         self.alpha, self.amplitude, base_range, blob_range, gain = style
@@ -186,14 +202,18 @@ class FieldModel:
             blob_range = (0.36, 0.78)
         dominant = max(swatches, key=lambda s: s.share)
         self.base = _adjust(dominant, base_range, gain * 0.8)
-        self.screen = mode == 'fluid' and not bright
+        # Screen blending brightens where fields overlap, past any colour checked here.
+        self.screen = mode == 'fluid' and not bright and not text_everywhere
+        if text_everywhere:
+            self.base = readable(self.base, tokens)
         rng = random.Random(seed + mode)
         self.blobs = []
         for i, swatch in enumerate(swatches[:6]):
             angle = rng.uniform(0, 2 * math.pi)
             spread = rng.uniform(0.18, 0.42)
+            color = _adjust(swatch, blob_range, gain)
             self.blobs.append({
-                'color': _adjust(swatch, blob_range, gain),
+                'color': readable(color, tokens) if text_everywhere else color,
                 'alpha': self.alpha * (0.55 + 0.45 * min(1.0, swatch.share * 4 + swatch.C * 3)),
                 'x': 0.5 + math.cos(angle) * spread, 'y': 0.5 + math.sin(angle) * spread * 0.8,
                 'r': rng.uniform(0.42, 0.78) * (1.15 if i == 0 else 1.0),
@@ -470,7 +490,8 @@ class Field(QWidget):
         if self._gpu is not None:
             self._gpu.setGeometry(self.rect())
         atmos = self.atmosphere
-        model = FieldModel(atmos.extracted, atmos.target, self.mode, atmos.album_key)
+        model = FieldModel(atmos.extracted, atmos.target, self.mode, atmos.album_key,
+                           text_everywhere=self.surface != 'listen')
         cover, texts, rings = self._geometry()
         centre, first = rings if rings else (None, 0.0)
         overlay = render_overlay(self.size(), self.devicePixelRatioF(), atmos.target, model, self.mode, cover, texts,

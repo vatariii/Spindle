@@ -366,6 +366,12 @@ class Tokens:
     neutral: bool
 
 
+# Secondary (muted) and tertiary (faint) text: cream at these opacities at least, raised further on
+# a bright background until muted reads at 4.5:1 and faint at 3.5:1. (0.7.0 used 0.64 and 0.42 at
+# 4.5:1 and 3:1; the owner found the small text too faint on a 2560 x 1440 screen.)
+MUTED_ALPHA, FAINT_ALPHA = 0.76, 0.58
+FAINT_CONTRAST = 3.5
+
 INTENSITY = {'off': (0.0, 0.0), 'static': (0.42, 0.30), 'subtle': (0.32, 0.20), 'cinematic': (0.42, 0.30),
              'fluid': (0.50, 0.36), 'rich': (0.50, 0.36)}
 
@@ -389,21 +395,25 @@ def tokens_for(ex: Extracted, intensity: str = 'rich') -> Tokens:
     veil = min(0.45, bright * 1.1) if art else 0.0
     tk = Tokens(base=base, field=source.field, glow_color=glow_color, accent=source.accent,
                 accent_hi=source.accent, ring=source.ring, focus=source.accent, art_mean=ex.mean,
-                text=TEXT, muted=TEXT + (0.64,), faint=TEXT + (0.42,), hair=TEXT + (0.09,),
+                text=TEXT, muted=TEXT + (MUTED_ALPHA,), faint=TEXT + (FAINT_ALPHA,), hair=TEXT + (0.09,),
                 ok=OK, wait=WAIT, bad=BAD, glow=glow, art_opacity=art_opacity, veil=veil,
                 neutral=source.neutral)
-    # Keep the brightest background dark enough for comfortable reading.
-    while contrast(over(tk.muted, brightest_background(tk)), brightest_background(tk)) < 4.5 and tk.veil < 0.7:
+    # Keep the brightest background dark enough for comfortable reading: song text at 7:1 and
+    # secondary text at 4.5:1.
+    def readable(tk):
+        bg = brightest_background(tk)
+        return contrast(TEXT, bg) >= 7.0 and contrast(over(tk.muted, bg), bg) >= 4.5
+    while not readable(tk) and tk.veil < 0.7:
         tk = replace(tk, veil=round(tk.veil + 0.04, 3))
     worst = brightest_background(tk)
     accent = with_lightness(tk.accent, max(lightness(tk.accent), 0.55), 0.8)
     while contrast(accent, worst) < 4.5 and lightness(accent) < 0.97:
         accent = with_lightness(accent, lightness(accent) + 0.03, 0.8)
     accent_hi = with_lightness(accent, min(0.94, lightness(accent) + 0.16), 0.75)
-    muted_a, faint_a = 0.64, 0.42
+    muted_a, faint_a = MUTED_ALPHA, FAINT_ALPHA
     while contrast(over(TEXT + (muted_a,), worst), worst) < 4.5 and muted_a < 1:
         muted_a = round(muted_a + 0.02, 3)
-    while contrast(over(TEXT + (faint_a,), worst), worst) < 3.0 and faint_a < 1:
+    while contrast(over(TEXT + (faint_a,), worst), worst) < FAINT_CONTRAST and faint_a < 1:
         faint_a = round(faint_a + 0.02, 3)
     ring = with_lightness(tk.ring, max(0.5, lightness(tk.ring)), 0.6)
     return replace(tk, accent=accent, accent_hi=accent_hi, focus=accent, ring=ring,

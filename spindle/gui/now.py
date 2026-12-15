@@ -8,7 +8,7 @@ from datetime import datetime
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
-                               QVBoxLayout, QWidget)
+                               QSpacerItem, QVBoxLayout, QWidget)
 
 from . import anim, fonts, icons
 from .anim import MOTION
@@ -60,13 +60,13 @@ class ActivityLine(QWidget):
         self.setAccessibleName(f'{when} {message}')
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._fm = QFontMetrics(fonts.font('body'))
-        self.setMinimumHeight(24)
+        self.setMinimumHeight(self._fm.lineSpacing() + 8)
 
     def hasHeightForWidth(self):
         return True
 
     def heightForWidth(self, width):
-        text_w = max(80, width - 72)
+        text_w = max(80, width - 78)
         lines = min(3, max(1, -(-self._fm.horizontalAdvance(self.message) // text_w)))
         return lines * self._fm.lineSpacing() + 8
 
@@ -77,14 +77,15 @@ class ActivityLine(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.tokens()
+        line = self._fm.lineSpacing()
         p.setFont(fonts.font('number_small'))
-        p.setPen(qcolor(tk.faint))
-        p.drawText(QRectF(0, 3, 46, 18), Qt.AlignmentFlag.AlignLeft, self.when)
+        p.setPen(qcolor(tk.muted))
+        p.drawText(QRectF(0, 1, 50, line), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.when)
         color = tone_color(tk, {'attention': 'bad', 'confirmed': 'ok'}.get(self.kind, 'muted'))
-        icons.paint(p, ACTIVITY_ICONS.get(self.kind, 'activity'), QRectF(50, 4, 14, 14), color, 1.4)
+        icons.paint(p, ACTIVITY_ICONS.get(self.kind, 'activity'), QRectF(54, 1 + (line - 15) / 2, 15, 15), color, 1.4)
         p.setFont(fonts.font('body'))
-        p.setPen(qcolor(TEXT, 0.9))
-        p.drawText(QRectF(72, 1, self.width() - 72, self.height()), int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+        p.setPen(qcolor(TEXT, 0.94))
+        p.drawText(QRectF(78, 1, self.width() - 78, self.height()), int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
                    self.message)
         p.end()
 
@@ -325,8 +326,8 @@ class CommandField(QLineEdit):
         self.setFont(fonts.font('body'))
         self.setPlaceholderText('Request a song or type a command')
         self.setAccessibleName('Request a song or type a command')
-        self.setMinimumWidth(320)
-        self.setMaximumWidth(460)
+        self.setMinimumWidth(420)
+        self.setMaximumWidth(520)
         self.setClearButtonEnabled(True)
         completer = QCompleter(sorted(actions), self)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -459,8 +460,8 @@ class NowPage(QWidget):
         for caption in ('songs delivered and confirmed', 'viewers requested songs', 'minutes since chat connected'):
             row = hbox(spacing=14)
             n = text('0', 'number')
-            n.setMinimumWidth(48)
-            c = text(caption, 'small', 'muted')
+            n.setMinimumWidth(56)
+            c = text(caption, 'body', 'muted')
             row.addWidget(n)
             row.addWidget(c, 1)
             tonight.addLayout(row)
@@ -475,25 +476,29 @@ class NowPage(QWidget):
         right.addWidget(text('Up next', 'section'))
         self.summary = text('', 'small', 'muted', wrap=True)
         right.addWidget(self.summary)
-        right.addSpacing(10)
+        self.summary_gap = QSpacerItem(0, 10, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        right.addItem(self.summary_gap)
+        self.up_next_column = right
         self.thread = ThreadView(tokens, ctx.thumbs)
         right.addWidget(self.thread, 1)
         self.empty = QWidget()
-        empty_col = vbox(self.empty, (30, 20, 0, 20), 6)
-        empty_col.addWidget(text('No requests waiting', 'song'))
+        empty_col = vbox(self.empty, (0, 4, 0, 20), 6)
+        self.empty_title = text('No requests waiting', 'body_strong')
+        empty_col.addWidget(self.empty_title)
         empty_col.addWidget(text('Viewers can type !sr followed by a song and artist in chat. Requests appear here '
-                                 'in the order they play.', 'small', 'muted', wrap=True))
+                                 'in the order they play.', 'body', 'muted', wrap=True))
         empty_col.addStretch(1)
         right.addWidget(self.empty, 1)
-        self.earlier_title = text('Earlier tonight', 'small', 'faint')
+        self.earlier_title = text('Earlier tonight', 'section')
         right.addWidget(self.earlier_title)
+        right.addSpacing(4)
         self.earlier = ThreadView(tokens, ctx.thumbs, past=True)
         self.earlier.setFixedHeight(0)
         right.addWidget(self.earlier)
         right_wrap = QWidget()
         right_wrap.setLayout(right)
-        right_wrap.setMinimumWidth(340)
-        right_wrap.setMaximumWidth(420)
+        right_wrap.setMinimumWidth(360)
+        right_wrap.setMaximumWidth(470)
         outer.addWidget(right_wrap, 0)
         self.shortcut = QShortcut(QKeySequence('Ctrl+K'), self, activated=self._focus_command)
 
@@ -517,7 +522,8 @@ class NowPage(QWidget):
         self.hero.title.setText(track.title)
         self.hero.artist.setText(track.artist or 'Unknown artist')
         self.hero.album.setText(track.album or '')
-        self.hero.attribution.setVisible(True)
+        # Only a request says who asked for it; the streamer's own music needs no line.
+        self.hero.attribution.setVisible(attribution.kind != 'none')
         self.hero.attribution.set(attribution.kind, attribution.who, attribution.detail)
 
     def set_requests(self, views, earlier):
@@ -546,10 +552,14 @@ class NowPage(QWidget):
             parts.append(f"{counts['look']} {'needs' if counts['look'] == 1 else 'need'} a look")
         if held:
             parts.append(f'{held} held for another provider')
-        self.summary.setText(', '.join(parts) if parts else 'Nothing waiting')
+        self.summary.setText(', '.join(parts))
+        # Nothing waiting: the empty state says so right under the heading, once.
+        self.summary.setVisible(bool(parts))
+        self.summary_gap.changeSize(0, 10 if parts else 2, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.up_next_column.invalidate()
         shown = earlier[:3]
         self.earlier.set_views(shown)
-        self.earlier.setFixedHeight(54 * len(shown))
+        self.earlier.setFixedHeight(self.earlier.delegate.past_row_height() * len(shown))
         self.earlier_title.setVisible(bool(shown))
 
     def set_activity(self, entries):

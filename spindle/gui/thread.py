@@ -108,20 +108,26 @@ class ThreadDelegate(QStyledItemDelegate):
     def _text_left(self):
         return (0 if self.past else 30) + self._thumb_side() + 14
 
+    def past_row_height(self) -> int:
+        """An Earlier tonight row: the thumbnail, or the title and one line, whichever is taller."""
+        from PySide6.QtGui import QFontMetrics
+        text_h = 10 + QFontMetrics(fonts.font('song_small')).height() + 1 + QFontMetrics(fonts.font('small')).height()
+        return max(12 + self._thumb_side() + 8, text_h + 10)
+
     def sizeHint(self, option, index):
         v = index.data(VIEW_ROLE)
         width = max(200, self.view.viewport().width())
         if self.past:
-            return QSize(width, 54)
+            return QSize(width, self.past_row_height())
         status_w = width - self._text_left() - 14
-        metrics = self.view.fontMetrics()
-        status_font = fonts.font('small')
         from PySide6.QtGui import QFontMetrics
-        fm = QFontMetrics(status_font)
+        fm = QFontMetrics(fonts.font('small'))
         lines = max(1, math.ceil(fm.horizontalAdvance(v.label) / max(60, status_w - 4)))
         lines = min(lines, 2)
-        base = 64 if self.compact else 70
-        return QSize(width, base + (lines - 1) * (fm.lineSpacing()) + 12)
+        # Title, artist line and status line, as paint() lays them out, or the thumbnail if taller.
+        text_h = 10 + QFontMetrics(fonts.font('song')).height() + 1 + fm.height() + 2 + lines * fm.lineSpacing()
+        thumb_h = 12 + self._thumb_side() + 12
+        return QSize(width, max(thumb_h, text_h + 10) + (0 if self.compact else 4))
 
     def action_rects(self, rect: QRectF, v):
         names = [a for a in ACTION_ORDER if a in v.actions]
@@ -175,8 +181,6 @@ class ThreadDelegate(QStyledItemDelegate):
             p.drawPath(rounded(thumb, 6))
         else:
             placeholder(p, thumb, tk, v.title, radius=6)
-        if self.past:
-            p.setOpacity(0.78)
         left = thumb.right() + 14
         show_actions = (hovered or selected) and not self.past and self.view.actions_enabled
         right = rect.right() - 12
@@ -212,7 +216,7 @@ class ThreadDelegate(QStyledItemDelegate):
             p.drawText(QRectF(left, y, artist_w, fm.height()), Qt.AlignmentFlag.AlignLeft,
                        fm.elidedText(artist, Qt.TextElideMode.ElideRight, int(width)))
             if v.who and artist_w < width:
-                p.setFont(fonts.font('handle', 12))
+                p.setFont(fonts.font('handle', fonts.font('small').pixelSize()))
                 fm2 = p.fontMetrics()
                 p.setPen(qcolor(tk.accent))
                 p.drawText(QRectF(left + artist_w, y, width - artist_w, fm.height()), Qt.AlignmentFlag.AlignLeft,
