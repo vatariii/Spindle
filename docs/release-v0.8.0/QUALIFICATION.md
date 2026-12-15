@@ -3,7 +3,8 @@
 Stage 5, 15 December 2026. Branch `feature/spotify-foundation`. Release scope: **Apple Music only**
 ("Foundation & Reliability"). The private Spotify experiment is not part of this release.
 
-**Verdict: ready for the owner's approval.** The candidate is **rc2, `808f3b9`** (see
+**Verdict: approved by the owner on 15 December 2026, merge as is.** The final build is
+`0.8.0` from `a0dfac6` (see [Release record](#release-record)). The candidate is **rc2, `808f3b9`** (see
 [rc2](#rc2-supersedes-rc1)); rc1 is stale. The engineering gates pass. The live Apple Music and
 Twitch check ran on rc1, and the owner decided on 15 December 2026 that it stands for rc2, so
 rc2's own changes were not checked live (see
@@ -885,6 +886,32 @@ album-derived theme, so there is no light theme to test.
 
 **Decision:** ready for the owner's approval. After approval, the remaining work is the release
 commands below.
+
+## Release record
+
+Approved by the owner on 15 December 2026 ("Approve, merge as is").
+
+- **Version commit:** `a0dfac60e41644d4fcbcecb45ed60923e20075c5`, "Release 0.8.0". It changes only
+  the version string (`0.8.0rc2` to `0.8.0`) and its test.
+- **Tests:** 1058 passed locally in 116.09 s. CI **success**, run
+  [49490102275](https://github.com/vatariii/Spindle/actions/runs/49490102275), 07:40:35Z–07:44:21Z.
+- **Package,** built from `git archive a0dfac6`:
+
+  | Artifact | Path | Size | SHA-256 |
+  | :-- | :-- | --: | :-- |
+  | Build folder | `releases\builds\Spindle-v0.8.0\` | 203,317,074 bytes, 288 files | — |
+  | `Spindle.exe` | `releases\builds\Spindle-v0.8.0\Spindle.exe` | | `8b4b11c86ea3cd57488ac549ff25103becd95a7c3f7205d7d4f22cd8033e7cd8` |
+  | Zip | `releases\v0.8.0\Spindle-v0.8.0-Windows-x64.zip` | 78,748,454 bytes | `d34f6d707e1a5e1ccfc475cd281911703ae74b355b0c57d399e4bd302c9eb0a1` |
+
+  - `FileVersion` and `ProductVersion` `0.8.0`, company Vatari. Not code-signed.
+  - Isolation as in rc2: 900 modules, 57 of them Spindle's, no Spotify code, synthetic provider,
+    preview, experiments, tests or personal strings.
+  - `sha256sum -c` OK, the zip test passes, and all 288 extracted files are byte-identical to the
+    build folder.
+- **Packaged migration and restore smoke with the real 0.7.0:** passed, all seven steps.
+- **12-second launch** in a new throwaway profile: window after 2.5 s, still running after 12 s,
+  "Background delivery on" and "Apple Music ready".
+- The release notes carry the zip's checksum and are copied to `docs/releases/v0.8.0.md`.
 
 ## Release commands (after approval only)
 

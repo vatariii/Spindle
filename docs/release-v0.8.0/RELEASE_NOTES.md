@@ -4,8 +4,6 @@ Foundation & Reliability. 0.8.0 keeps the workflow of 0.7.0. It makes the reques
 
 **Download:** `Spindle-v0.8.0-Windows-x64.zip`. Extract it and run `Spindle.exe`. Checksums are in `SHA256SUMS.txt`. The build is not code-signed, so SmartScreen may ask you to confirm the first launch.
 
-<!-- Before publishing: replace every [FILL AT PUBLICATION] line and remove this comment. -->
-
 ## What's new
 
 - **A safer upgrade.** The first time 0.8.0 starts, it saves a checked copy of your request database. Then it updates the database in place, in a single step. If the update can't finish, Spindle leaves your database as it was, says why and closes. Spindle 0.7.0 can still open the updated database.
@@ -99,7 +97,7 @@ If a pinned taskbar shortcut still shows the old icon, unpin it and pin the new 
 ## Checksums
 
 ```text
-[FILL AT PUBLICATION: the line for Spindle-v0.8.0-Windows-x64.zip from SHA256SUMS.txt]
+d34f6d707e1a5e1ccfc475cd281911703ae74b355b0c57d399e4bd302c9eb0a1  Spindle-v0.8.0-Windows-x64.zip
 ```
 
 Created by Carlos · A Vatari project
