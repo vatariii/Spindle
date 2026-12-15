@@ -60,7 +60,6 @@ class Bus(QObject):
     device_code = Signal(str, str)
     local_result = Signal(str)
     diagnostics_finished = Signal(str)
-    background_paused = Signal(str)
 
 
 # Worker threads run Python too (palette extraction at each song change, chat, media updates).
@@ -141,7 +140,6 @@ class SpindleWindow(QMainWindow):
             on_change=self.bus.queue_changed.emit,
             on_health=self.bus.health.emit,
             alpha_enabled=lambda: self.settings.effective_background_alpha,
-            on_interference=self.bus.background_paused.emit,
             now_playing=self.engine.get_current,
             provider_session=self.provider_session,
             clock=given('clock'),
@@ -221,7 +219,6 @@ class SpindleWindow(QMainWindow):
         self.bus.chat.connect(self.log)
         self.bus.local_result.connect(self.local_done)
         self.bus.diagnostics_finished.connect(self.diagnostics_done)
-        self.bus.background_paused.connect(self.background_paused)
         self.bus.device_code.connect(self.show_code)
         self.session.paletteChanged.connect(self._palette_changed)
         self.session.noticeNeeded.connect(self._show_notice)
@@ -551,8 +548,7 @@ class SpindleWindow(QMainWindow):
         return self.delivery_log
 
     def background_line(self) -> bool:
-        return bool(self.provider_session.is_apple and self.settings.effective_background_alpha
-                    and not self.auto_queue.alpha_tripped)
+        return bool(self.provider_session.is_apple and self.settings.effective_background_alpha)
 
     def player_name(self) -> str:
         """The provider requests go to now ('Apple Music' in a normal run)."""
@@ -915,7 +911,7 @@ class SpindleWindow(QMainWindow):
     def refresh_queue(self):
         pending = self._active_requests()
         self.reasons.forget_missing({r.id for r in pending})
-        alpha_line = bool(self.settings.effective_background_alpha and not self.auto_queue.alpha_tripped)
+        alpha_line = bool(self.settings.effective_background_alpha)
         self._views = views.view_requests(pending, native_enabled=self.settings.native_queue_enabled,
                                           background_line=alpha_line, protect_foreground=self.settings.protect_foreground,
                                           reasons=self.reasons.reasons, active_provider=self.provider_session.name)
@@ -1355,27 +1351,12 @@ class SpindleWindow(QMainWindow):
         self.native_queue.allow_focus_handoff = self.settings.effective_focus_handoff
         self.native_queue.protect_foreground = self.settings.protect_foreground
         self.native_queue.background_alpha = self.settings.effective_background_alpha
-        if self.settings.effective_background_alpha:
-            self.auto_queue.reset_alpha()
         self.auto_queue.wake()
         self.log(
             'Automatic Apple Music requests '
             + ('enabled.' if self.settings.native_queue_enabled else 'disabled.')
-            + (' Background delivery (private alpha) is on.'
+            + (' Background delivery is on.'
                if self.settings.effective_background_alpha else '')
-        )
-        self.settings_page.reload()
-        self.refresh_queue()
-
-    def background_paused(self, reason: str):
-        """Apple Music was observed taking focus or un-minimizing: switch the alpha off and say why."""
-        self.settings.background_delivery_alpha = False
-        self.settings.save()
-        self.native_queue.background_alpha = False
-        self.log(
-            'Background delivery was turned off: ' + str(reason)[:200] + ' '
-            'Requests are saved and continue in game-safe mode. To turn it back on, tick it again '
-            'in Settings; Spindle does not need to restart.'
         )
         self.settings_page.reload()
         self.refresh_queue()

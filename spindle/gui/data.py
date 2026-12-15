@@ -297,7 +297,7 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
                   reasons: dict | None = None, active_provider: str = 'apple_music') -> list[RequestView]:
     """Map the store's active requests to truthful labels, in their real order.
 
-    background_line: background delivery is on and not paused, so requests go
+    background_line: background delivery is on, so requests go
     in one at a time with Play Next and wait for the one ahead to start.
     active_provider: requests of any other provider are shown as held, never as delivered.
     """

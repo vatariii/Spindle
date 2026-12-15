@@ -281,7 +281,7 @@ def test_post_hoc_interference_is_flagged_even_when_verified():
     backend = FakeBackend([q(), q(), q(), q(), q(T), q(T)], witness=witness)
     result = backend.deliver(SONG, gate_ok)
     assert result.verified and result.interference
-    assert 'paused' in result.reason
+    assert 'took focus' in result.reason and 'paused' not in result.reason
 
 
 def test_winevent_warnings_are_carried_not_treated_as_interference():

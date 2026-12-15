@@ -237,14 +237,14 @@ class Uia2Backend:
                 record['unminimized_by_streamer'] = streamer
                 if not result.interference and not streamer:
                     result = Delivery(result.verified, result.reason + ' Apple Music was un-minimized during '
-                                      'the attempt; background delivery was paused.', result.uncertain, True,
+                                      'the attempt, so it stopped safely.', result.uncertain, True,
                                       result.add_attempted, result.warnings, permanent=False)
         if focus_summary:
             warnings = tuple(focus_summary.get('warnings', ()))
             interference = bool(focus_summary.get('interference')) or result.interference
             reason = result.reason
             if focus_summary.get('interference') and not result.interference:
-                reason += ' Apple Music took focus during the attempt; background delivery was paused.'
+                reason += ' Apple Music took focus during the attempt, so it stopped safely.'
             result = Delivery(result.verified, reason, result.uncertain, interference,
                               result.add_attempted, warnings,
                               permanent=result.permanent and not interference and not result.uncertain)
@@ -418,7 +418,7 @@ class Uia2Backend:
                                   'will try again later.')
             if a.first_write_ns is not None:
                 raise PreAddAbort('Apple Music was un-minimized after Spindle started changing things, '
-                                  'with no sign of a click elsewhere first. Background delivery was paused.',
+                                  'with no sign of a click elsewhere first, so the attempt stopped safely.',
                                   interference=True)
             raise PreAddAbort('Apple Music was restored before Spindle changed anything, so the attempt '
                               'stopped and will try again later.')
@@ -427,7 +427,7 @@ class Uia2Backend:
         try:
             a.guard.check(after_write=a.first_write_ns is not None)
         except InterferenceError as exc:
-            raise PreAddAbort(str(exc) + ' Background delivery was paused.', interference=True) from exc
+            raise PreAddAbort(str(exc) + ' The attempt stopped safely.', interference=True) from exc
         except ForegroundChangedError as exc:
             raise PreAddAbort('You switched windows during the attempt, so it stopped safely and will '
                               'try again later.') from exc

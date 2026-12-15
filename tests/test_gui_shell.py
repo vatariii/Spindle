@@ -1,7 +1,7 @@
 """The redesigned window: same handlers, one decoder, compact windows that never take focus.
 
 Runs offscreen in a throwaway data folder. Background services are not
-started: the delivery worker stays idle and background delivery stays off.
+started: the delivery worker stays idle, and the real Apple Music bridge is refused.
 """
 import gc
 import json
@@ -68,9 +68,11 @@ def add(window, track, viewer='fan'):
     return rid
 
 
-def test_background_services_and_alpha_stay_off_in_tests(window):
-    assert window.settings.background_delivery_alpha is False
-    assert not window.auto_queue.__dict__.get('_thread') or not window.auto_queue._thread.is_alive()
+def test_background_services_stay_off_in_tests(window):
+    # Background delivery is on by default (as for a new streamer), but the delivery worker is not
+    # started here, and conftest refuses the real Apple Music bridge.
+    assert window.settings.background_delivery_alpha is True
+    assert window.auto_queue.thread is None
 
 
 def test_request_actions_reach_the_original_handlers(window, monkeypatch):
@@ -224,6 +226,19 @@ def test_no_lookups_and_no_row_covers_until_the_notice_is_answered(qapp, window)
 
 
 def test_states_on_screen_match_the_store(window):
+    a = add(window, SONG)
+    b = add(window, SECOND)
+    window.store.mark_queued(a)
+    window.refresh_queue()
+    labels = [v.label for v in window.now_page.thread.model_.views]
+    # Background delivery is on by default: one at a time with Play Next.
+    assert labels[0] == 'Next in Apple Music, confirmed'
+    assert 'game-safe' not in labels[1]
+    assert window.now_page.summary.text() == "1 next in Apple Music, 1 in Spindle's line"
+
+
+def test_states_on_screen_match_the_store_in_game_safe_mode(window):
+    window.settings.background_delivery_alpha = False             # the streamer turned it off
     a = add(window, SONG)
     b = add(window, SECOND)
     window.store.mark_queued(a)

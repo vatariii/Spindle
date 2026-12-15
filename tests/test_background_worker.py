@@ -1,4 +1,6 @@
 """AutoQueueService with the background delivery alpha (mock adapter)."""
+import time
+
 from spindle.auto_queue import QUARANTINE_AFTER_CHECKS, AutoQueueService
 from spindle.models import Track
 from spindle.native_queue import Delivery
@@ -165,20 +167,61 @@ def test_uncertain_request_blocks_later_requests_in_fifo_order(tmp_path):
         store.close()
 
 
-def test_interference_trips_alpha_and_falls_back_to_protected_path(tmp_path):
-    reasons = []
-    native = Native([interference_before_add])
-    store, worker = worker_for(tmp_path, native, on_interference=reasons.append)
+def test_interference_stops_the_attempt_and_retries_in_the_background(tmp_path):
+    # Owner decision: background delivery never pauses itself. The attempt stops, the request
+    # goes back in line, and after the wait it is tried again on the background path.
+    reasons, messages = [], []
+    native = Native([interference_before_add, adds])
+    native.background_alpha = True
+    store, worker = worker_for(tmp_path, native, on_interference=reasons.append, on_status=messages.append)
     try:
         request_id = add(store)
         worker._deliver_one()
-        assert worker.alpha_tripped and reasons
-        assert len(store.pending()) == 1
+        assert reasons and len(store.pending()) == 1
+        assert native.background_alpha is True                       # never switched off here
+        assert worker._alpha_active()
+        assert worker.next_retry[request_id] - time.monotonic() > 25   # Apple Music is left alone a while
+        assert worker.permanent_failures.get(request_id, 0) == 0        # never counts toward setting it aside
+        assert any('Background delivery stays on' in m and 'before anything was added' in m for m in messages)
+        assert not any('paused' in m.lower() or 'turned off' in m.lower() for m in messages)
+        worker._deliver_one()                                          # still waiting: nothing touched
+        assert native.background_calls == 1
         worker.next_retry[request_id] = 0
         worker._deliver_one()
-        assert native.background_calls == 1 and native.legacy_calls == 1
-        worker.reset_alpha()
-        assert not worker.alpha_tripped
+        assert native.background_calls == 2 and native.legacy_calls == 0
+        assert [r.id for r in store.queued()] == [request_id]
+    finally:
+        store.close()
+
+
+def test_repeated_interference_never_sets_the_request_aside_or_switches_paths(tmp_path):
+    native = Native([interference_before_add] * 6)
+    store, worker = worker_for(tmp_path, native)
+    try:
+        request_id = add(store)
+        for _ in range(6):
+            worker.next_retry[request_id] = 0
+            worker._deliver_one()
+        assert native.background_calls == 6 and native.legacy_calls == 0
+        assert [r.id for r in store.pending()] == [request_id]
+    finally:
+        store.close()
+
+
+def test_interference_after_a_confirmed_add_still_marks_it_queued(tmp_path):
+    def adds_but_focus_seen(gate):
+        assert gate({'state': 'empty', 'rows': []})
+        return Delivery(True, 'confirmed. Apple Music took focus during the attempt, so it stopped safely.',
+                        interference=True, add_attempted=True)
+    messages = []
+    native = Native([adds_but_focus_seen])
+    store, worker = worker_for(tmp_path, native, on_status=messages.append)
+    try:
+        request_id = add(store)
+        worker._deliver_one()
+        assert [r.id for r in store.queued()] == [request_id]
+        assert any('added and confirmed' in m and 'stays on' in m for m in messages)
+        assert worker._alpha_active()
     finally:
         store.close()
 
@@ -447,12 +490,12 @@ def test_request_that_started_during_the_check_is_played_not_removed(tmp_path):
         store.close()
 
 
-def test_focus_change_during_a_check_pauses_without_changing_the_request(tmp_path):
-    paused = []
+def test_focus_change_during_a_check_waits_without_changing_the_request(tmp_path):
+    seen = []
     native = Native([adds, adds])
     now = NowPlaying(playing('Lovesick', 'Laufey'))
     store, worker = feeder(tmp_path, native, now)
-    worker.on_interference = paused.append
+    worker.on_interference = seen.append
     try:
         first = add(store)
         add(store, SECOND)
@@ -461,9 +504,13 @@ def test_focus_change_during_a_check_pauses_without_changing_the_request(tmp_pat
         native.check_results = [Delivery(False, 'not there. Apple Music took focus during the check.',
                                          interference=True)]
         worker._deliver_one()
-        assert worker.alpha_tripped and paused
+        assert seen and worker._alpha_active()
         assert [r.id for r in store.queued()] == [first]  # not marked removed
         assert native.background_calls == 1
+        checks = native.checks
+        for _ in range(10):                               # no tight loop of checks: it waits
+            worker._deliver_one()
+        assert native.checks == checks and native.background_calls == 1
     finally:
         store.close()
 

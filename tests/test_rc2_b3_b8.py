@@ -50,7 +50,7 @@ def service(store, native, events, tripped):
     return s
 
 
-def test_interference_during_a_reconcile_check_pauses_background_delivery(tmp_path):
+def test_interference_during_a_reconcile_check_waits_and_keeps_background_delivery_on(tmp_path):
     store = QueueStore(tmp_path / 'q.db')
     rid, _ = in_flight(store, SONG)
     store.add(LATER, 'w', 'w', cooldown_seconds=0)
@@ -58,9 +58,9 @@ def test_interference_during_a_reconcile_check_pauses_background_delivery(tmp_pa
     events, tripped = [], []
     worker = service(store, native, events, tripped)
     worker._deliver_one()
-    assert worker.alpha_tripped and tripped == [TOOK_FOCUS]
-    assert native.background_alpha is False                  # the background path stops at once
-    assert any('Background delivery paused' in e for e in events)
+    assert tripped == [TOOK_FOCUS]
+    assert native.background_alpha is True and worker._alpha_active()   # never switched off by itself
+    assert any('Background delivery stays on' in e for e in events)
     state = store.delivery_state(rid)
     assert state['status'] == 'verifying' and state['delivery_phase'] == 'add_in_flight'   # verification-only
     assert native.enqueued == []
@@ -88,7 +88,7 @@ def test_safe_reconciliation_still_confirms_the_request(tmp_path):
     worker = service(store, native, events, tripped)
     worker._deliver_one()
     assert store.delivery_state(rid)['status'] == 'queued'
-    assert not worker.alpha_tripped and tripped == [] and native.background_alpha is True
+    assert tripped == [] and native.background_alpha is True
     store.close()
 
 
@@ -98,7 +98,7 @@ def test_warning_only_notifications_are_recorded_but_do_not_pause(tmp_path):
     native = Background([Delivery(False, 'Not visible yet.', uncertain=True, warnings=('focus event seen',))])
     worker = service(store, native, [], [])
     worker._deliver_one()
-    assert not worker.alpha_tripped and native.background_alpha is True
+    assert native.background_alpha is True
     assert store.delivery_state(rid)['status'] == 'verifying'
     store.close()
 

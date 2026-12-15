@@ -166,11 +166,11 @@ def test_a_reload_keeps_an_edit_that_is_waiting_to_save(qapp, tmp_path, monkeypa
     try:
         page = w.settings_page
         page.form.max_queue.setValue(19)
-        w.background_paused('Apple Music took focus.')            # reloads the page while the edit waits
+        page.reload()                                             # a reload while the edit waits
         assert page.form.max_queue.value() == 19 and page.pending
         page.flush()
         saved = Settings.load(tmp_path / 'Spindle')
-        assert saved.max_queue == 19 and saved.background_delivery_alpha is False
+        assert saved.max_queue == 19 and saved.background_delivery_alpha is True
     finally:
         w.session.shutdown()
         w.thumbs.stop()

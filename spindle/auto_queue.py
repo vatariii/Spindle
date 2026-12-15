@@ -92,11 +92,11 @@ class AutoQueueService:
         self._apple_adapter = None
         self.native_queue = native_queue
         self.is_enabled = is_enabled
-        # Background delivery alpha: opt-in, and switched off for the rest of
-        # the session as soon as Apple Music is observed taking focus.
+        # Background delivery: follows the streamer's setting and nothing else. When Apple Music is
+        # seen coming to the front, that one attempt stops and is tried again later; the setting
+        # is never changed here. on_interference only observes (diagnostics and tests).
         self.alpha_enabled = alpha_enabled or (lambda: False)
         self.on_interference = on_interference or (lambda reason: None)
-        self.alpha_tripped = False
         # One request at a time (background delivery): a request is placed with
         # Play Next only once the previous one has started playing.
         self.now_playing = now_playing or (lambda: None)
@@ -179,28 +179,32 @@ class AutoQueueService:
         return self._apple_adapter
 
     def _alpha_active(self):
-        return not self.alpha_tripped and bool(self.alpha_enabled()) and self.apple.can_gate
+        return bool(self.alpha_enabled()) and self.apple.can_gate
 
-    def _trip(self, reason):
-        """Observed interference: stop using the alpha path until re-enabled."""
-        if not self.alpha_tripped:
-            self.alpha_tripped = True
-            # Stop background calls at once, before the interface processes the
-            # pause; the streamer's Settings choice turns it back on (reset_alpha).
-            if hasattr(self.native_queue, 'background_alpha'):
-                self.native_queue.background_alpha = False
-            self.on_status(
-                'Background delivery paused: ' + str(reason)[:200]
-                + ' Requests are still saved. To turn it back on, tick Background delivery in '
-                'Settings again; Spindle does not need to restart. The attempt record is in the '
-                'diagnostics folder.'
-            )
-            self.on_interference(str(reason))
+    # After Apple Music is seen coming to the front, Spindle leaves it alone at least this long
+    # before touching it again, so a game is not interrupted by quick repeats.
+    INTERFERENCE_WAIT_SECONDS = 30
 
-    def reset_alpha(self):
-        """Called when the streamer turns background delivery back on."""
-        self.alpha_tripped = False
-        self.wake()
+    def _interference(self, request_id, reason, outcome='stopped'):
+        """Apple Music came to the front during an attempt or a check. Background delivery stays on.
+
+        ``outcome``: 'stopped' (nothing was added; tried again after a wait), 'checking' (the add
+        may have gone through, so only Playing Next is checked from now on), 'added' (confirmed) or
+        'check' (a read-only look at Playing Next stopped; it looks again after a wait)."""
+        start = f'Apple Music came to the front while Spindle was working on request #{request_id}'
+        if outcome == 'check':
+            message = (f'Apple Music came to the front while Spindle was checking Playing Next for request '
+                       f'#{request_id}, so the check stopped. Spindle looks again shortly.')
+        elif outcome == 'added':
+            message = start + '. The song was added and confirmed.'
+        elif outcome == 'checking':
+            message = (start + ', so that step stopped. It may already be in Apple Music, so Spindle '
+                       'checks Playing Next and does not add it again.')
+        else:
+            message = start + ', so that step stopped safely before anything was added. Spindle tries again shortly.'
+        self._quiet_status(request_id, reason, message + ' Background delivery stays on; the attempt record '
+                           'is in the diagnostics folder.')
+        self.on_interference(str(reason))
 
     def _backoff(self, request_id, minimum=None):
         count = self.failure_count.get(request_id, 0) + 1
@@ -260,10 +264,10 @@ class AutoQueueService:
             result = Delivery(False, type(exc).__name__)
         if getattr(result, 'interference', False):
             # Apple Music came to the front during the check: the same rule as an
-            # attempt. Pause background delivery; the request stays verification-only,
-            # and the check is not counted as evidence that the song is absent.
-            self._trip(result.reason)
-            self.next_retry[request_id] = time.monotonic() + 30
+            # attempt. The request stays verification-only, the check is not counted
+            # as evidence that the song is absent, and the next check waits.
+            self._interference(request_id, result.reason, 'check')
+            self.next_retry[request_id] = time.monotonic() + self.INTERFERENCE_WAIT_SECONDS
             self.on_change()
             self._wait(3)
             return
@@ -426,8 +430,10 @@ class AutoQueueService:
             result = Delivery(False, type(exc).__name__, uncertain=True)
         if getattr(result, 'interference', False):
             # Apple Music came to the front during the check: same rule as an
-            # attempt. Pause background delivery and leave the request alone.
-            self._trip(result.reason)
+            # attempt. Leave the request alone and look again after a wait.
+            self._interference(request.id, result.reason, 'check')
+            self._next_check[request.id] = time.monotonic() + self.INTERFERENCE_WAIT_SECONDS
+            self._wait(3)
             return True
         if result.verified:
             self._placed_while[request.id] = key  # look again only when the song changes
@@ -504,20 +510,21 @@ class AutoQueueService:
             self._placed_while[request_id] = placed_while
             if placed_while is None:
                 self._next_check[request_id] = time.monotonic() + self.NO_MEDIA_CHECK_SECONDS
-        if delivery.interference:
-            self._trip(delivery.reason)
         released = None
         if not delivery.verified:
             # Atomic: refused by SQLite once add_in_flight is committed.
             released = self.store.release_unsubmitted(request_id, token)
             if released and delivery.uncertain:
                 delivery = Delivery(False, 'Apple Music did not respond before Add to Queue, so nothing '
-                                    'was added. ' + delivery.reason)
+                                    'was added. ' + delivery.reason, interference=delivery.interference)
             elif not released:
                 # add_in_flight was committed: verification-only, never permanent.
                 delivery = Delivery(False, delivery.reason, uncertain=True,
                                     interference=delivery.interference,
                                     add_attempted=delivery.add_attempted, warnings=delivery.warnings)
+        if delivery.interference:
+            self._interference(request_id, delivery.reason,
+                               'added' if delivery.verified else 'checking' if delivery.uncertain else 'stopped')
         if delivery.warnings and delivery.verified:
             self.on_status('Apple Music focus notifications were recorded for review: '
                            + ' '.join(delivery.warnings))
@@ -567,7 +574,7 @@ class AutoQueueService:
             f'Automatic queue request #{request_id} pending; '
             'will retry without interrupting the active game.',
         )
-        self._backoff(request_id)
+        self._backoff(request_id, minimum=self.INTERFERENCE_WAIT_SECONDS if delivery.interference else None)
         self._wait(3)
 
     def _count_permanent(self, request_id, track, delivery) -> bool:
