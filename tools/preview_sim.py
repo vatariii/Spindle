@@ -469,14 +469,15 @@ class PreviewMonitor:
                 pass
 
     def follow(self, session) -> None:
-        self.session = session
-        self._last = object()
+        with self._lock:
+            self.session = session
+            self._last = object()
         self.publish()
 
-    def current(self):
+    def current(self, session=None):
         """(Track or None, position ms, art key) for the active simulated player."""
         w = self.world
-        if self.session.is_apple:
+        if (session or self.session).is_apple:
             with w.apple_bridge.lock:
                 t = w.apple_bridge.current
                 if t is None:
@@ -495,14 +496,17 @@ class PreviewMonitor:
 
     def publish(self) -> None:
         with self._lock:
-            track, position, key = self.current()
+            # Everything published says which session it was read from; the window drops what was
+            # read from a session that is no longer active (a reconnect, a switch) where it applies it.
+            session = self.session
+            track, position, key = self.current(session)
             if track != self._last:
                 self._last = track
-                self.on_track(track)
+                self.on_track(track, session=session)
             if self.on_details is None:
                 return
             if track is None:
-                self.on_details(None)
+                self.on_details(None, session=session)
                 return
             thumb = self.world.art.png(key)
             details = {'key': (track.title, track.artist, track.album), 'album_artist': '',
@@ -511,7 +515,7 @@ class PreviewMonitor:
             # A player without a cover answers the same way a few times; the window then stops
             # waiting for one and shows its placeholder.
             for _ in range(1 if thumb else 3):
-                self.on_details(details)
+                self.on_details(details, session=session)
 
 
 # --------------------------------------------------------------------------- the world

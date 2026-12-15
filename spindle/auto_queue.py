@@ -72,7 +72,7 @@ class AutoQueueService:
     def __init__(self, store, native_queue, is_enabled, on_status=None,
                  on_change=None, retry_seconds=8.0, max_retry_seconds=60.0,
                  alpha_enabled=None, on_interference=None, now_playing=None,
-                 provider_session: ProviderSession | None = None, clock=None):
+                 provider_session: ProviderSession | None = None, clock=None, on_health=None):
         self.store = store
         # None means Apple Music, exactly as before providers existed.
         self.session = ensure_usable(provider_session) if provider_session is not None else None
@@ -105,6 +105,10 @@ class AutoQueueService:
         self._no_song_since = {}
         self.on_status = on_status or (lambda message: None)
         self.on_change = on_change or (lambda: None)
+        # Told (on this thread, with the session concerned) when what the diagnostics show changes:
+        # a pause, a problem, a device change, or the first success after trouble. Never on a timer.
+        self.on_health = on_health or (lambda session: None)
+        self._troubled = False
         self.retry_seconds = retry_seconds
         self.max_retry_seconds = max_retry_seconds
         self.stop_event = threading.Event()
@@ -229,6 +233,13 @@ class AutoQueueService:
             if self.store.release_unsubmitted(request_id):
                 self.on_change()
             return
+        if state.get('delivery_phase') in ('claimed', ''):
+            # A foreground attempt commits nothing before it clicks Add to Queue, so one that
+            # stopped part way (Spindle closed or crashed) may have added the song. It is
+            # checked only, and the streamer can settle it from here.
+            if self.store.settle_uncertain_claim(
+                    request_id, 'Spindle stopped while adding this request, so it may already be in Apple Music.'):
+                self.on_change()
         deadline = self.next_retry.get(request_id, 0)
         if time.monotonic() < deadline:
             self._wait(min(deadline - time.monotonic(), 3))
@@ -274,8 +285,8 @@ class AutoQueueService:
             if self.store.quarantine(request_id, result.reason):
                 self.on_status(
                     f'Request #{request_id} ({request.title} — {request.artist}) could not be '
-                    'confirmed in Apple Music. Please check Playing Next: press ✓ if the song '
-                    'is there, or × to drop the request. Spindle keeps checking but will not add it again.'
+                    'confirmed in Apple Music. Please check Playing Next: Mark played if the song '
+                    'is there, or Mark resolved to stop tracking it. Spindle keeps checking but will not add it again.'
                 )
                 self.on_change()
         else:
@@ -527,6 +538,10 @@ class AutoQueueService:
             return
 
         if delivery.uncertain:
+            if released is None:
+                # Foreground attempt: the claim becomes "sent, checking only", so the streamer
+                # can act on it at once instead of waiting for quarantine.
+                self.store.settle_uncertain_claim(request_id, delivery.reason)
             self._quiet_status(
                 request_id, delivery.reason,
                 f'Request #{request_id} may already be queued. '
@@ -617,6 +632,7 @@ class AutoQueueService:
         self._next_watch = 0.0
         self._next_sweep = 0.0
         self._health = _fresh_health()
+        self._troubled = False
 
     def request_check(self, request_id: int) -> None:
         """The streamer asked for one read-only check of an uncertain request ("Check queue").
@@ -688,14 +704,31 @@ class AutoQueueService:
     def _pause(self, session, exc: RateLimited) -> None:
         """Any call that learns the provider wants Spindle to wait pauses every later call."""
         session.pause(exc.retry_after, str(exc)[:200] or 'The provider asked Spindle to wait.', self.clock)
-        self._problem(exc.reason if exc.reason in _PROBLEMS else 'rate_limited')
+        self._problem(exc.reason if exc.reason in _PROBLEMS else 'rate_limited')     # tells the diagnostics
 
     def _succeeded(self, operation: str) -> None:
+        first = operation not in self._health['last_success']
         self._health['last_success'][operation] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        if first or self._troubled:         # a recovery (or a first success) changes what diagnostics say
+            self._troubled = False
+            self._health_changed()
 
     def _problem(self, word: str) -> None:
         self._health['last_problem'] = word if word in _PROBLEMS else 'other'
         self._health['last_problem_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        self._troubled = True
+        self._health_changed()
+
+    def _set_device(self, state: str) -> None:
+        if self._health['device'] != state:
+            self._health['device'] = state
+            self._health_changed()
+
+    def _health_changed(self) -> None:
+        try:
+            self.on_health(self.session)
+        except Exception:               # the diagnostics never stop delivery
+            pass
 
     def health(self) -> dict:
         """What the diagnostics may show about the active provider, from calls Spindle already
@@ -773,7 +806,7 @@ class AutoQueueService:
         rid = request.id
         if outcome in (Outcome.ACCEPTED, Outcome.CONFIRMED):
             self._succeeded('submit')
-            self._health['device'] = 'active'
+            self._set_device('active')
             after = self._snapshot(session)
             seen = observe(before, after, ref)
             evidence = _evidence(seen, 'after_add')
@@ -795,7 +828,7 @@ class AutoQueueService:
             return
         self._problem(result.detail or 'other')
         if result.detail in ('no_active_device', 'restricted_device'):
-            self._health['device'] = 'none' if result.detail == 'no_active_device' else 'restricted'
+            self._set_device('none' if result.detail == 'no_active_device' else 'restricted')
         if outcome is Outcome.UNCERTAIN:
             if not self.store.mark_uncertain(rid, token, result.reason):
                 self._changed_meanwhile(request, name, 'may have taken the song')
@@ -913,8 +946,10 @@ class AutoQueueService:
         once playback moves on from that song, and history says why.
 
         A track that is already playing can play again (queued twice, chosen again). That counts
-        only when two reads show it ending and beginning again (spindle.providers.occurrence); a
-        seek, a pause or a gap too long to tell is recorded as ambiguous, never as an occurrence."""
+        only when two reads show it ending and beginning again (spindle.providers.occurrence), and
+        then only as the same matching evidence, marked as a replay or a seek: a seek back to the
+        start timed near the end looks exactly the same, so it is never proof of a new play. A
+        repeat-one replay, a pause or a gap too long to tell is recorded as ambiguous."""
         provider = session.provider
         now = self.clock()
         if now < self._next_watch or Capability.PLAYBACK_SNAPSHOT not in provider.capabilities:
@@ -936,7 +971,7 @@ class AutoQueueService:
             return      # a late answer from a provider that is no longer active
         self._succeeded('playback_read')
         device = getattr(snap, 'device', None) if snap is not None else None
-        self._health['device'] = ('none' if device is None else 'restricted' if device.restricted else 'active')
+        self._set_device('none' if device is None else 'restricted' if device.restricted else 'active')
         if snap is None or snap.item is None:
             return      # nothing loaded: not a song change, and the last read stays the comparison
         sample = Sample.of(snap, self.clock())
@@ -980,11 +1015,17 @@ class AutoQueueService:
         evidence = {'observation': MATCHING, 'when': 'playback',
                     'at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
         if transition is Transition.RESTARTED:
-            evidence['occurrence'] = 'restart'
+            # A new play and a seek back to the start near the end read the same: kept as such.
+            evidence['occurrence'] = 'restart_or_seek'
         if self.store.record_observation(match.id, evidence):
             self._observed[match.id] = current
-            self.on_status(f'Matching track observed playing for request #{match.id} ({match.title} — {match.artist}). '
-                           f'Spindle cannot tell whether it is the copy it sent.')
+            if transition is Transition.RESTARTED:
+                self.on_status(f'The same song was seen starting again for request #{match.id} ({match.title} — '
+                               f'{match.artist}): a new play, or a seek back to the start. Spindle cannot tell '
+                               'which, or whether it is the copy it sent.')
+            else:
+                self.on_status(f'Matching track observed playing for request #{match.id} ({match.title} — '
+                               f'{match.artist}). Spindle cannot tell whether it is the copy it sent.')
             self.on_change()
 
     def _sweep_accepted(self):

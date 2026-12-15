@@ -548,13 +548,35 @@ class Inspector(Panel):
 # What an empty history tab says under each filter: where such requests are, and never that
 # "seen" or "expired" means played.
 HISTORY_EMPTY = {
-    'confirmed': {'played': 'No played requests are confirmed or marked by you yet.',
-                  'removed': 'Requests you marked resolved appear here.'},
+    'played': {'played': 'No request has been seen playing after Spindle placed it yet.',
+               'removed': 'Played requests are listed under Played.'},
+    'yours': {'played': 'You have not marked any request played.',
+              'removed': 'You have not marked any request resolved.'},
     'seen': {'played': 'No request was retired after a matching track was seen playing. Seen is not proof it played.',
              'removed': 'Requests seen but not attributed are listed under Played, as seen (not proof).'},
     'expired': {'played': 'Expired requests were never confirmed playing, so they are listed under Removed.',
                 'removed': 'No accepted request expired unobserved.'},
 }
+
+
+def history_tab_text(key: str, label: str, counts: dict) -> tuple[str, str]:
+    """(button text, accessible name) for the Played or Removed tab. The number follows the rules
+    Stats counts by; seen or expired requests are named beside it, never added to it."""
+    n = counts[key]
+    extra_key, extra_word = ('seen', 'seen') if key == 'played' else ('expired', 'expired')
+    extra = counts[extra_key]
+    shown = f'{label}   {n}' if n else label
+    if extra:
+        shown += f' + {extra} {extra_word}'
+    if key == 'played':
+        name = f'Played: {n} played or marked played by you'
+        if extra:
+            name += f'; {extra} more seen playing, not proof'
+    else:
+        name = f'Removed: {n} removed from Spindle or marked resolved'
+        if extra:
+            name += f'; {extra} more expired unobserved'
+    return shown, name
 
 
 class StudioPage(QWidget):
@@ -725,7 +747,9 @@ class StudioPage(QWidget):
                 or query in v.who.lower()
         active = ctx.request_views()
         group = self.history_filter.value() or 'all'
-        past = requests_data.filter_history(ctx.past_views(), group)
+        everything_past = ctx.past_views()
+        counts = requests_data.history_counts(everything_past)
+        past = requests_data.filter_history(everything_past, group)
         self.history_row.setVisible(self.current_tab in ('played', 'removed'))
         sets = {
             'next': [v for v in active if v.key not in ('look', 'held')],
@@ -736,6 +760,12 @@ class StudioPage(QWidget):
         }
         chat = ctx.chat_entries()
         for key, label in self.TABS:
+            if key in ('played', 'removed'):
+                # Whatever the filter shows, the number follows the rules Stats counts by.
+                shown, name = history_tab_text(key, label, counts)
+                self.tab_buttons[key].setText(shown)
+                self.tab_buttons[key].setAccessibleName(name)
+                continue
             n = len(chat) if key == 'chat' else len(sets[key])
             self.tab_buttons[key].setText(f'{label}   {n}' if n else label)
         # Held requests (another provider's, waiting) have a tab only while there are some.

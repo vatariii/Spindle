@@ -25,7 +25,7 @@ from .catalog import Catalog
 from .commands import CommandEngine
 from .native_queue import NativeQueueBridge, played_track_match
 from .providers.session import ProviderSession, ensure_usable
-from .queue_store import QueueStore
+from .queue_store import QueueStore, StoreMigrationError
 from .settings import Settings, data_dir
 from .twitch import TwitchClient
 from .gui import anim, brand, data as views, fonts, theme
@@ -47,10 +47,14 @@ DELIVERY_WORDS = ('playing next', 'play next', 'apple music', 'request #', 'queu
 
 
 class Bus(QObject):
-    provider = Signal(object)
+    # Updates that cross threads carry what they were read from or told about, and are checked where
+    # the window applies them: a provider switch's generation, and the provider session a song or
+    # its details were read from (None in a normal Apple Music run, where nothing ever switches).
+    provider = Signal(object, object)       # (session, generation)
     status = Signal(str)
-    track = Signal(object)
-    details = Signal(object)
+    track = Signal(object, object)          # (track, session it was read from)
+    details = Signal(object, object)        # (details, session they were read from)
+    health = Signal(object)                 # the delivery worker's diagnostics changed (session concerned)
     queue_changed = Signal()
     chat = Signal(str)
     device_code = Signal(str, str)
@@ -135,6 +139,7 @@ class SpindleWindow(QMainWindow):
             lambda: self.settings.native_queue_enabled,
             on_status=self.bus.status.emit,
             on_change=self.bus.queue_changed.emit,
+            on_health=self.bus.health.emit,
             alpha_enabled=lambda: self.settings.effective_background_alpha,
             on_interference=self.bus.background_paused.emit,
             now_playing=self.engine.get_current,
@@ -145,7 +150,7 @@ class SpindleWindow(QMainWindow):
         self.engine.deferred_native_delivery = True
         self.engine.on_request_accepted = self.auto_queue.wake
         make_monitor = given('make_monitor') or AppleMusicMonitor
-        self.monitor = make_monitor(self.on_media, self.bus.status.emit, on_details=self.bus.details.emit)
+        self.monitor = make_monitor(self.on_media, self.bus.status.emit, on_details=self.on_media_details)
         # One switch for intake, delivery and this window together; only when a second provider
         # was supplied (never in a normal run).
         self.runtime = None
@@ -197,13 +202,18 @@ class SpindleWindow(QMainWindow):
         if self.preview_label:
             self.setWindowTitle('Spindle · ' + self.preview_label)
         self.bus.status.connect(self.on_status)
-        self.bus.track.connect(self.update_track)
-        self.bus.details.connect(self.update_details)
+        self.bus.track.connect(self._apply_track)
+        self.bus.details.connect(self._apply_details)
         # Chat and delivery announce each queue change from their own threads. Changes that arrive
         # together are drawn once, in the next pass of the event loop, not once each.
         self._queue_redraw = QTimer(self, singleShot=True, interval=0)
         self._queue_redraw.timeout.connect(self.refresh_queue)
         self.bus.queue_changed.connect(self._queue_redraw.start)
+        # The delivery worker says when its diagnostics change (a pause, a problem, a recovery): the
+        # provider panels follow once per pass of the event loop, on this thread. Nothing polls.
+        self._panels_redraw = QTimer(self, singleShot=True, interval=0)
+        self._panels_redraw.timeout.connect(self._update_provider_panels)
+        self.bus.health.connect(self._health_changed)
         # Listen and the compact players follow the song, the queue and status lines; updates that
         # arrive together refresh them once.
         self._compact_redraw = QTimer(self, singleShot=True, interval=0)
@@ -765,13 +775,32 @@ class SpindleWindow(QMainWindow):
             return True
         return getattr(track, 'provider', 'apple_music') == self.runtime.session.name
 
-    def on_media(self, track):
-        if not self._from_active_provider(track):
+    def _stale(self, session) -> bool:
+        """True for a result read from a provider session that is no longer the active one: a late
+        answer from before a switch or a reconnect of the same provider. Never in a normal run."""
+        return session is not None and self.runtime is not None and session is not self.runtime.session
+
+    def on_media(self, track, session=None):
+        """The media monitor's report (its thread). ``session`` is the provider session it was read
+        from, when the monitor follows sessions (the developer preview)."""
+        if self._stale(session) or not self._from_active_provider(track):
             return
         self.engine.set_current(track)
-        self.bus.track.emit(track)
+        self.bus.track.emit(track, session)
         # A request may have just started playing: let the next one go in.
         self.auto_queue.wake()
+
+    def on_media_details(self, details, session=None):
+        if not self._stale(session):
+            self.bus.details.emit(details, session)
+
+    def _apply_track(self, track, session=None):
+        if not self._stale(session):        # checked again here: a switch may have committed since
+            self.update_track(track)
+
+    def _apply_details(self, details, session=None):
+        if not self._stale(session):
+            self.update_details(details)
 
     def update_track(self, track):
         if not self._from_active_provider(track):
@@ -908,18 +937,19 @@ class SpindleWindow(QMainWindow):
         self._refresh_compact()
 
     def resolve(self, request_id, action):
-        if action == 'played':
-            # The owner's decision, compared against the request as it was shown.
-            v = self._view_for(request_id)
-            if self.store.owner_mark_played(request_id, v.expect if v is not None and v.expect else None):
-                self.log(f'Request #{request_id} marked played.')
-                self._queue_redraw.start()  # several marked together are redrawn once
-            else:
-                self._changed_before(request_id)
-            return
-        if self.store.change(request_id, action):
+        """Mark played or remove: the owner's decision, compared against the request as it was
+        shown, so a request the worker picked up in the meantime is left alone."""
+        if action not in ('played', 'removed'):
+            raise ValueError('invalid request status')
+        v = self._view_for(request_id)
+        expect = v.expect if v is not None and v.expect else None
+        done = (self.store.owner_mark_played(request_id, expect) if action == 'played'
+                else self.store.owner_remove(request_id, expect))
+        if done:
             self.log(f'Request #{request_id} marked {action}.')
             self._queue_redraw.start()      # several marked together are redrawn once
+        else:
+            self._changed_before(request_id)
 
     def _view_for(self, request_id):
         return next((x for x in self._views if x.id == request_id), None)
@@ -1138,14 +1168,20 @@ class SpindleWindow(QMainWindow):
         ProviderSwitchBlocked and changes nothing when the switch is refused. A listener that fails
         does not undo the switch: it stands, the log says so, and Refresh tells the listeners again."""
         summary = self.runtime.switch(target)
-        self._report_listener_failures(summary.listener_failures)
+        if self.runtime.is_current(summary.generation):
+            # Otherwise a newer switch has committed since: its own notification told every
+            # listener again, and its caller reports how that went.
+            self._report_listener_failures(summary.listener_failures)
         return summary
 
     def refresh_provider_view(self):
         """Tell every listener (this window included) the active provider again."""
         if self.runtime is None:
             return ()
+        generation = self.runtime.generation
         failures = self.runtime.rebind()
+        if not self.runtime.is_current(generation):
+            return failures         # a newer switch has committed meanwhile and reports for itself
         if failures:
             self._report_listener_failures(failures, again=True)
         else:
@@ -1173,19 +1209,25 @@ class SpindleWindow(QMainWindow):
         self._update_provider_panels()
 
     def _provider_listener(self, session):
-        """ProviderRuntime calls this on the thread that switched; the window rebinds on its own."""
+        """ProviderRuntime calls this on the thread that switched; the window rebinds on its own,
+        with the generation of the switch it was told about."""
         from PySide6.QtCore import QThread
+        generation = self.runtime.delivering if self.runtime is not None else None
         if QThread.currentThread() is self.thread():
-            self._provider_switched(session)
+            self._provider_switched(session, generation)
         else:
-            self.bus.provider.emit(session)
+            self.bus.provider.emit(session, generation)
 
-    def _provider_switched(self, session=None):
+    def _provider_switched(self, session=None, generation=None):
         """Intake and delivery switched together: follow them with the media source, the held filter,
         covers and every status line. Layout, playback preferences and windows stay as they are.
 
         The runtime's session is the authority: a notification can arrive late (from another thread,
-        after a newer switch), so the session it carries is only a hint. A stale one is ignored."""
+        after a newer switch), so the session it carries is only a hint. One for an older generation
+        is dropped here, where it would be applied (the newer switch's own notification follows);
+        one without a generation (not from the runtime) is ignored if its session is not current."""
+        if generation is not None and self.runtime is not None and not self.runtime.is_current(generation):
+            return
         current = self._active_session() if self.runtime is not None else session
         if current is None:
             return
@@ -1247,6 +1289,13 @@ class SpindleWindow(QMainWindow):
         from .gui.provider_health import connection_state, describe
         return describe(session, self.auto_queue.health(), connection=connection_state(session.provider),
                         native_enabled=self.settings.native_queue_enabled)
+
+    def _health_changed(self, session=None):
+        """The worker's diagnostics changed (queued here from its thread). Dropped when they concern
+        a session that is no longer active, and when there is no provider panel (a normal run)."""
+        if self._stale(session) or not self.provider_panels or self.provider_session.is_apple:
+            return
+        self._panels_redraw.start()
 
     def _update_provider_panels(self):
         if not self.provider_panels or self.provider_session.is_apple:
@@ -1552,7 +1601,14 @@ def launch() -> int:
     fonts.load_fonts()
     app.setFont(fonts.font('body'))
     app.setWindowIcon(brand.app_icon())
-    window = SpindleWindow()
+    try:
+        window = SpindleWindow()
+    except StoreMigrationError as exc:
+        # The request database could not be opened safely (an interrupted upgrade or restore, a newer
+        # Spindle's database): say so instead of closing without a word. Nothing was changed.
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.critical(None, 'Spindle could not open its request database', str(exc))
+        return 1
     _listen_for_second_launch(window)
     window.show()
     return app.exec()

@@ -195,7 +195,8 @@ def test_unresolved_uncertain_add_is_quarantined_with_guidance(tmp_path):
             worker._deliver_one()
         request = store.verifying()[0]
         assert request.delivery_phase == 'quarantined'
-        assert any('press ✓' in m for m in messages)
+        # The guidance names the actions the window offers (there is no ✓ or × any more).
+        assert any('Mark played' in m and 'Mark resolved' in m for m in messages)
         assert native.background_calls == 1
     finally:
         store.close()

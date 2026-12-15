@@ -437,11 +437,11 @@ def test_a_new_play_of_a_track_already_playing_is_matching_evidence(env):
     env.provider.progress_ms = duration - 5_000
     env.clock.advance(16)
     env.step()
-    env.provider.progress_ms = 6_000                             # it ended and began again
+    env.provider.progress_ms = 6_000                             # it ended and began again (or was sought back)
     env.clock.advance(16)
     env.step()
     seen = evidence(env, rid)
-    assert seen['observation'] == 'matching_track_playing' and seen['occurrence'] == 'restart'
+    assert seen['observation'] == 'matching_track_playing' and seen['occurrence'] == 'restart_or_seek'
 
 
 def test_a_seek_back_in_the_same_play_is_not_an_occurrence(env):

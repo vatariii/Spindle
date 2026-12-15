@@ -155,6 +155,10 @@ class QueueStore:
         self.path = str(path)
         self.lock = RLock()
         self.backup: Path | None = None     # the copy made before an upgrade, if one was needed
+        # A restore that was interrupted is finished or undone from its record before anything opens
+        # the file, so an interrupted restore never leaves Spindle starting on an empty database.
+        from .restore import recover_interrupted
+        self.recovered = recover_interrupted(path)
         self._disk_usage = disk_usage
         self._timeout = timeout
         providers = frozenset(providers)
@@ -427,6 +431,24 @@ class QueueStore:
             self.conn.commit()
             return cur.rowcount > 0
 
+    def settle_uncertain_claim(self, request_id: int, reason: str) -> bool:
+        """An Apple Music foreground attempt claims the request but commits no add_in_flight
+        before it clicks. When it ends without knowing whether Add to Queue went through, or
+        Spindle stopped during it, the request is from then on treated like any add that may
+        have reached the player: it is only checked, never sent again on its own, and the
+        streamer can check it, mark it played or mark it resolved. A background (uia2) claim
+        is not touched: it commits add_in_flight itself before Play Next."""
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET delivery_phase='add_in_flight', delivery_outcome='uncertain', "
+                "attempt_token='', last_reason=?, updated_at=? "
+                "WHERE id=? AND provider='apple_music' AND status='verifying' "
+                "AND delivery_phase IN ('claimed','') AND delivery_backend IN ('legacy','')",
+                (str(reason)[:500], utcnow().isoformat(), request_id),
+            )
+            self.conn.commit()
+            return cur.rowcount > 0
+
     def release_unsubmitted(self, request_id: int, token: str | None = None) -> bool:
         """Return a request to pending after a proven no-write failure.
 
@@ -508,10 +530,26 @@ class QueueStore:
         """The streamer says the song played. Recorded as their decision, not as Spindle's proof."""
         extra, params = self._expect(expect)
         with self.lock:
+            # A request Spindle had already confirmed in Playing Next keeps that confirmation
+            # (rows from 0.7.0 carry it only in their 'verified' phase).
             cur = self.conn.execute(
                 f"UPDATE song_requests SET status='played', delivery_phase='owner_played', attempt_token='', "
+                f"delivery_outcome=CASE WHEN delivery_phase='verified' THEN 'confirmed' ELSE delivery_outcome END, "
                 f"last_reason='Marked played by the streamer.', updated_at=? "
                 f"WHERE id=? AND status IN {_ACTIVE} AND delivery_phase NOT IN ('claimed')" + extra,
+                [utcnow().isoformat(), request_id, *params])
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def owner_remove(self, request_id: int, expect=None) -> bool:
+        """The streamer removes a request that is waiting in line or already in the player's queue
+        (where it stays). Never one that is being sent or checked: if the worker claimed it after
+        it was shown, nothing happens and the caller is told."""
+        extra, params = self._expect(expect)
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET status='removed', attempt_token='', updated_at=? "
+                "WHERE id=? AND status IN ('pending','queued')" + extra,
                 [utcnow().isoformat(), request_id, *params])
             self.conn.commit()
             return cur.rowcount > 0
@@ -787,64 +825,13 @@ class QueueStore:
             self.conn.close()
 
 
-def restore_backup(db: Path | str, backup: Path | str, *, timeout: float = 1.0) -> Path:
-    """Put a backup Spindle made before an upgrade back in place of the request database.
-
-    Run it with Spindle closed. Nothing is deleted: the current database is first copied, through
-    SQLite's backup API, to ``<name>.before-restore-<time>.bak`` beside it and verified; then the
-    backup's content replaces the live database's in one SQLite backup (WAL included), and the
-    result is verified. Refuses, changing nothing, if the backup does not verify or another
-    program is using the database. Returns the path of the copy of the replaced database."""
-    db, backup = Path(db).resolve(), Path(backup).resolve()
-    if not backup.is_file():
-        raise StoreMigrationError(f'There is no backup at {backup}.')
-    try:
-        check = sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)
-        try:
-            ok = check.execute('PRAGMA integrity_check').fetchone()[0]
-            wanted = check.execute('SELECT COUNT(*) FROM song_requests').fetchone()[0]
-        finally:
-            check.close()
-    except sqlite3.Error as exc:
-        raise StoreMigrationError(f'That backup cannot be read ({exc}). Nothing was changed.') from None
-    if ok != 'ok':
-        raise StoreMigrationError(f'That backup does not verify ({ok}). Nothing was changed.')
-    keep = db.with_name(f'{db.name}.before-restore-{utcnow().strftime("%Y%m%dT%H%M%SZ")}.bak')
-    n = 1
-    while keep.exists():
-        n += 1
-        keep = db.with_name(f'{db.name}.before-restore-{utcnow().strftime("%Y%m%dT%H%M%SZ")}-{n}.bak')
-    live = sqlite3.connect(str(db), timeout=timeout)
-    try:
-        try:
-            live.execute('BEGIN IMMEDIATE')     # nobody else may be writing while it is replaced
-            live.rollback()
-        except sqlite3.OperationalError:
-            raise StoreMigrationError('Another program is using the request database. Close Spindle and try '
-                                      'again. Nothing was changed.') from None
-        copy = sqlite3.connect(str(keep))
-        try:
-            live.backup(copy)
-            copy.execute('PRAGMA journal_mode=DELETE')
-            if copy.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
-                raise StoreMigrationError('The current database could not be kept safely. Nothing was changed.')
-        finally:
-            copy.close()
-        source = sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)
-        try:
-            source.backup(live)
-        finally:
-            source.close()
-        restored = live.execute('SELECT COUNT(*) FROM song_requests').fetchone()[0]
-        if live.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or restored != wanted:
-            raise StoreMigrationError(f'The restored database did not verify. The database it replaced is kept at '
-                                      f'{keep}.')
-    except sqlite3.Error as exc:
-        raise StoreMigrationError(f'The backup could not be restored ({exc}). The current database is kept at '
-                                  f'{keep}.') from None
-    finally:
-        live.close()
-    return keep
+def restore_backup(db: Path | str, backup: Path | str, **options) -> Path:
+    """Put a backup Spindle made before an upgrade back in place of the request database, with
+    Spindle closed. See :mod:`spindle.restore` for how it stays safe. Returns where the database it
+    replaced is kept. Raises StoreMigrationError (nothing changed, or every change undone)."""
+    from .restore import restore_backup as restore
+    options.pop('timeout', None)        # older callers passed a lock timeout; the restore no longer waits
+    return restore(db, backup, **options).kept
 
 
 def _observation(observation: dict | None) -> str:

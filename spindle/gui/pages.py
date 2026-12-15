@@ -15,7 +15,8 @@ ROLE = Qt.ItemDataRole.UserRole + 7
 
 
 APPLE_FOOTNOTE = ('“Confirmed” means Spindle read the song in Apple Music’s Playing Next after placing it. '
-                  'Requests you add yourself are not counted as viewers.')
+                  '“Played” includes requests you marked played. Requests you add yourself are not counted as '
+                  'viewers.')
 
 
 class ActivityModel(QAbstractListModel):
@@ -253,7 +254,8 @@ class StatsPage(QWidget):
         self.captions['confirmed'].setText('confirmed in Apple Music' if apple else 'confirmed in Apple Music (earlier)')
         self.footnote.setText(APPLE_FOOTNOTE if apple else (
             f'“Confirmed” applies to Apple Music only: Spindle read the song in its Playing Next after placing it. '
-            f'{name} only accepts adds, so its requests are never counted as confirmed. '
+            f'{name} only accepts adds, so its requests are never counted as confirmed, and a matching song '
+            'seen playing is not counted as played. “Played” includes requests you marked played. '
             'Requests you add yourself are not counted as viewers.'))
         stats = self.ctx.stats_for(self.window_choice.value())
         for key, widget in self.values.items():

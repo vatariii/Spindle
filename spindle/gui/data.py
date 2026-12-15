@@ -46,6 +46,18 @@ class RequestView:
 
 APPLE = 'apple_music'
 AMBIGUOUS = 'same_track_ambiguous'      # evidence: the same song seen again, a new play not told from a replay
+MATCHING = 'matching_track_playing'     # evidence: a matching song seen playing, not proof it was this copy
+
+
+def _evidence(request) -> str:
+    return getattr(request, 'observation', '') or ''
+
+
+def _seen_again(request) -> bool:
+    """Matching evidence from the same song starting again: a new play, or a seek back timed like
+    one. Spindle cannot tell which (stored as 'restart_or_seek'; 'restart' in Stage 4 profiles)."""
+    evidence = _evidence(request)
+    return MATCHING in evidence and '"occurrence": "restart' in evidence
 ACTION_ORDER = ('open', 'wake', 'check', 'played', 'retry', 'resolve', 'remove')
 _APPLE_URLS = ('https://music.apple.com/', 'https://itunes.apple.com/')
 
@@ -142,9 +154,11 @@ def _past_label(request) -> tuple[str, str]:
     if phase == 'owner_resolved':
         return 'removed', f'Marked resolved. Not cancelled in {player}'
     if phase == 'observed_retired':
+        if _seen_again(request):
+            return 'played', 'Matching track seen starting again (a replay or a seek; not proof)'
         return 'played', 'Matching track seen playing (not proof)'
     if phase == 'expired_unobserved':
-        if AMBIGUOUS in (getattr(request, 'observation', '') or ''):
+        if AMBIGUOUS in _evidence(request):
             return 'removed', 'No longer tracked (same song seen again, could not tell; not proof)'
         return 'removed', 'No longer tracked (never seen playing)'
     if request.status == 'played':
@@ -153,32 +167,53 @@ def _past_label(request) -> tuple[str, str]:
 
 
 # History filters: how a request left the live list, told apart by what Spindle actually knows.
-# Only the first group is ever counted as played or confirmed; "seen" and "expired" are evidence
-# Spindle kept, never proof that a request played.
+# "Played" is Spindle's own outcome; "Marked by you" is the streamer's decision, not something
+# Spindle confirmed; "seen" and "expired" are evidence Spindle kept, never proof that a request played.
 HISTORY_FILTERS = (
     ('all', 'All', 'Every request that left the live list.'),
-    ('confirmed', 'Confirmed & owner actions',
-     'Confirmed in Apple Music, played, or marked played or resolved by you.'),
-    ('seen', 'Seen, not attributed',
+    ('played', 'Played',
+     'Spindle placed the request with Play Next and then saw it playing in Apple Music.'),
+    ('yours', 'Marked by you',
+     'You marked it played or resolved. Your decision, not something Spindle confirmed.'),
+    ('seen', 'Seen, not proof',
      'A matching track was seen playing, but Spindle cannot tell it was this request. Not proof it played.'),
-    ('expired', 'Expired / unobserved',
+    ('expired', 'Expired',
      'Accepted, then no longer tracked: never seen playing, or seen too ambiguously to tell. Not proof either way.'),
 )
 
 
 def history_group(v) -> str:
-    """'confirmed', 'seen', 'expired' or '' (only in All) for a history row, from its stored status
-    and phase only: the same rules the stats use, so nothing seen or expired counts as played."""
+    """'played', 'yours', 'seen', 'expired' or '' (removed from Spindle; only in All) for a history
+    row, from its stored status and phase only: the same rules the stats use."""
     phase = getattr(v, 'phase', '') or ''
     if phase == 'observed_retired':
         return 'seen'
     if phase == 'expired_unobserved':
         return 'expired'
     if phase in ('owner_played', 'owner_resolved'):
-        return 'confirmed'
+        return 'yours'
     if getattr(v, 'status', '') == 'played':
-        return 'confirmed'          # Apple Music verified, or played as Spindle saw it
+        return 'played'             # Spindle saw it play after placing it (Apple Music)
     return ''
+
+
+def history_counts(past) -> dict:
+    """Counts for the Played and Removed tabs over the history Studio shows, whatever filter is
+    chosen, by the rules the Stats page uses: ``played`` (Spindle's outcome plus requests you marked
+    played) and ``removed`` (removed from Spindle plus marked resolved). ``seen`` and ``expired`` are
+    shown beside them, never added to them, as Stats never counts them as played."""
+    counts = {'played': 0, 'seen': 0, 'removed': 0, 'expired': 0}
+    for v in past:
+        group = history_group(v)
+        if group == 'seen':
+            counts['seen'] += 1
+        elif group == 'expired':
+            counts['expired'] += 1
+        elif getattr(v, 'key', '') == 'played':
+            counts['played'] += 1
+        else:
+            counts['removed'] += 1
+    return counts
 
 
 def filter_history(past, group: str) -> list:
@@ -236,7 +271,10 @@ def _other_provider_label(r, name: str, active_name: str, held: bool):
     if r.status == 'queued' and AMBIGUOUS in (getattr(r, 'observation', '') or ''):
         return ('next', f'Accepted by {name}. The same song was seen playing again, but Spindle cannot tell a new '
                         'play from a replay. That is not proof', 'Accepted')
-    if r.status == 'queued' and 'matching_track_playing' in (getattr(r, 'observation', '') or ''):
+    if r.status == 'queued' and _seen_again(r):
+        return ('next', f'The same song was seen starting again in {name}: a new play, or a seek back to the '
+                        'start. That is not proof this copy is the one playing', 'Matching track seen')
+    if r.status == 'queued' and MATCHING in _evidence(r):
         return ('next', f'Matching track observed playing in {name}. That is not proof this copy is the one '
                         'playing', 'Matching track seen')
     if r.status == 'queued':

@@ -521,8 +521,8 @@ def test_history_filters(world, qapp):
     win = world.window
     past = win.past_views()
     groups = {v.phase: views.history_group(v) for v in past}
-    assert groups == {'observed_retired': 'seen', 'expired_unobserved': 'expired', 'owner_played': 'confirmed',
-                      'owner_resolved': 'confirmed'}
+    assert groups == {'observed_retired': 'seen', 'expired_unobserved': 'expired', 'owner_played': 'yours',
+                      'owner_resolved': 'yours'}
     assert [v.phase for v in views.filter_history(past, 'seen')] == ['observed_retired']
     assert len(views.filter_history(past, 'all')) == len(past)
     studio = win.studio_page
@@ -531,8 +531,10 @@ def test_history_filters(world, qapp):
     assert not studio.history_row.isHidden()
     model = studio.table.model_
     assert {v.phase for v in model.views} == {'observed_retired', 'owner_played'}
-    studio.history_filter.buttons['confirmed'].click()
+    studio.history_filter.buttons['yours'].click()
     assert [v.phase for v in model.views] == ['owner_played']
+    studio.history_filter.buttons['played'].click()                 # nothing Spindle saw play here
+    assert studio.table.isHidden() and 'seen playing after Spindle placed it' in studio.empty.text()
     studio.history_filter.buttons['seen'].click()
     assert [v.phase for v in model.views] == ['observed_retired']
     assert 'not proof' in model.views[0].label
@@ -541,12 +543,11 @@ def test_history_filters(world, qapp):
     assert 'never confirmed playing' in studio.empty.text()
     win.show_studio_tab('removed')
     assert [v.phase for v in model.views] == ['expired_unobserved']
-    assert studio.tab_buttons['removed'].text().endswith('1')
+    assert studio.tab_buttons['removed'].text() == 'Removed   1 + 1 expired'      # resolved; expired beside it
     studio.history_filter.buttons['all'].click()
     assert {v.phase for v in model.views} == {'expired_unobserved', 'owner_resolved'}
-    for _key, label, tip in views.HISTORY_FILTERS:
-        assert 'played' not in label.lower()
-    assert 'Not proof' in dict((k, t) for k, _l, t in views.HISTORY_FILTERS)['seen']
+    tips = {k: t for k, _l, t in views.HISTORY_FILTERS}
+    assert 'Not proof' in tips['seen'] and 'not something Spindle confirmed' in tips['yours']
     win.show_studio_tab('next')
     assert studio.history_row.isHidden()
 
@@ -625,7 +626,7 @@ def test_keyboard_shortcuts_and_tab_order(world, qapp):
     button.setFocus()
     QTest.keyClick(studio.history_filter, Qt.Key.Key_Right)
     pump(qapp)
-    assert studio.history_filter.value() == 'confirmed'
+    assert studio.history_filter.value() == 'played'
     # The provider diagnostics' Refresh is a real, focusable button with a name.
     panel = win.provider_panels[1]
     assert panel.refresh_button.focusPolicy() != Qt.FocusPolicy.NoFocus

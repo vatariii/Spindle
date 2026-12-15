@@ -13,6 +13,16 @@ provider together, never as separate flags. :class:`ProviderRuntime` does it in 
    labels). A listener that fails is isolated and reported; the switch stands, and ``rebind()``
    tells the listeners again.
 
+Notifications are delivered one at a time, never two at once. A notification stops before its next
+listener as soon as a newer switch commits, and the newer one waits for the listener still running,
+so every listener's last call is always for the newest switch. None of the engine's, the worker's
+or the transition lock is held while a listener runs. A listener may switch or rebind from inside
+its call (the newer notification is delivered there and then, and the outer one stops); it must
+not wait for another thread that could itself be switching. While a listener runs,
+``delivering`` is the generation it is being told about: anything it hands to another thread
+(the window's queued updates) carries that number and is dropped where it is applied if a newer
+switch has committed meanwhile.
+
 Nothing is moved, converted or deleted. Requests of the other provider stay in the database and
 are shown as held; switching back picks them up where they were. Real playback is never stopped,
 paused or moved to another device.
@@ -55,6 +65,7 @@ class SwitchSummary:
     # and delivery use the target); call ProviderRuntime.rebind() to tell the listeners again.
     listener_failures: tuple = ()
     reconnect: bool = False         # a new session for the same provider (sign-in renewed, for example)
+    generation: int = 0             # the switch this summary reports (compare with ProviderRuntime.generation)
 
     @property
     def blocked(self) -> bool:
@@ -97,6 +108,19 @@ class ProviderRuntime:
         # Transitions are serialized: two switches never interleave their commits or notifications'
         # generation checks. It is never held while a listener runs.
         self._transition = threading.Lock()
+        # Notifications are serialized too (re-entrant, so a listener can switch or rebind). Only this
+        # lock is held while listeners run.
+        self._dispatch = threading.RLock()
+        self._local = threading.local()
+
+    @property
+    def delivering(self):
+        """The generation the listener running on this thread is being told about (None outside a
+        listener call)."""
+        return getattr(self._local, 'generation', None)
+
+    def is_current(self, generation) -> bool:
+        return generation == self.generation
 
     @property
     def name(self) -> str:
@@ -135,7 +159,7 @@ class ProviderRuntime:
         ensure_usable(target)
         with self._transition:
             if target is self.session:
-                return self.summary(target)
+                return replace(self.summary(target), generation=self.generation)
             with self.engine.intake_lock:
                 if not self.worker._attempt_lock.acquire(timeout=0.5):
                     raise ProviderSwitchBlocked(self.summary(target).sentence())
@@ -158,7 +182,7 @@ class ProviderRuntime:
                 finally:
                     self.worker._attempt_lock.release()
         self.worker.wake()
-        return replace(summary, listener_failures=self._notify(target, generation))
+        return replace(summary, listener_failures=self._notify(target, generation), generation=generation)
 
     def rebind(self) -> tuple:
         """Tell every listener the current session again, for example after one failed. Returns
@@ -169,16 +193,21 @@ class ProviderRuntime:
 
     def _notify(self, session: ProviderSession, generation: int) -> tuple:
         failures = []
-        for listener in list(self.listeners):
-            if generation != self.generation:
-                break           # a newer switch has committed and notifies for itself
-            try:
-                listener(session)
-            except Exception as exc:
-                name = getattr(listener, '__qualname__', None) or type(listener).__name__
-                failures.append(ListenerFailure(str(name)[:80], type(exc).__name__))
-                log.warning('A provider listener (%s) failed after switching to %s: %s', name, session.name,
-                            type(exc).__name__)
-        if generation == self.generation:
-            self.listener_failures = tuple(failures)
+        with self._dispatch:            # one notification at a time; a newer one waits for this listener
+            for listener in list(self.listeners):
+                if generation != self.generation:
+                    break           # a newer switch has committed and notifies for itself
+                outer = self.delivering
+                self._local.generation = generation
+                try:
+                    listener(session)
+                except Exception as exc:
+                    name = getattr(listener, '__qualname__', None) or type(listener).__name__
+                    failures.append(ListenerFailure(str(name)[:80], type(exc).__name__))
+                    log.warning('A provider listener (%s) failed after switching to %s: %s', name, session.name,
+                                type(exc).__name__)
+                finally:
+                    self._local.generation = outer
+            if generation == self.generation:
+                self.listener_failures = tuple(failures)
         return tuple(failures)

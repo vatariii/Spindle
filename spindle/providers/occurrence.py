@@ -5,7 +5,11 @@ track a few seconds apart are usually one play continuing. Sometimes the track e
 again between them (it was queued twice, or the listener chose it again); sometimes the listener
 only dragged the position back. A track ID alone cannot tell these apart, so this module compares
 progress with the time that passed and the track's length, and says "ambiguous" whenever the
-reads could fit more than one story. It never invents a new occurrence.
+reads could fit more than one story.
+
+Even RESTARTED is only plausible: a listener who drags the position back to the start just as the
+track would have ended produces exactly the same two reads. Callers keep it as matching evidence
+of a possible new play, never as proof that a request played or where it was placed.
 
 Only the reads the delivery worker already makes are used: nothing here asks the provider for
 anything. Nothing here is stored either; the context value is compared in memory only.
@@ -47,7 +51,8 @@ class Transition(Enum):
     FIRST = 'first'             # nothing earlier to compare with (start, restart, switch, nothing loaded before)
     CHANGED = 'changed'         # a different track
     CONTINUING = 'continuing'   # the same play: progress moved with time, or stood still while paused
-    RESTARTED = 'restarted'     # the same track ended during the gap and began again: a new occurrence
+    RESTARTED = 'restarted'     # the same track plausibly ended in the gap and began again, or was sought back
+                                # to the start at that moment: a possible new occurrence, never proof
     SEEK = 'seek'               # the position jumped without the track ending: the same occurrence
     AMBIGUOUS = 'ambiguous'     # a new occurrence cannot be told from a seek or a replay
     UNKNOWN = 'unknown'         # progress or length missing: nothing can be said

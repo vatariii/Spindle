@@ -2,9 +2,13 @@ name: Tests and Windows preview
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/spotify-foundation]
   pull_request:
   workflow_dispatch:
+
+# Read the code, nothing else: no job writes to the repository, releases or packages.
+permissions:
+  contents: read
 
 jobs:
   tests:
@@ -21,7 +25,8 @@ jobs:
       - name: Compile modules
         run: python -m compileall -q spindle app.py
   build-preview:
-    if: github.event_name != 'pull_request'
+    # Only main builds the downloadable preview: a development branch is tested, never packaged.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: tests
     runs-on: windows-latest
     steps:

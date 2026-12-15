@@ -10,9 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'spindle' / 'assets' / 'brand'
 
 
-def test_version_is_the_stable_release():
+def test_version_is_the_release_candidate():
     from spindle import __version__
-    assert __version__ == '0.7.0'
+    assert __version__ == '0.8.0rc1'
 
 
 def test_mark_and_small_master_stay_on_the_96_unit_grid(qapp):
@@ -82,5 +82,6 @@ def test_about_dialog_shows_the_outlined_wordmark(qapp):
     dialog = AboutDialog()
     assert dialog.findChildren(WordmarkLabel)
     texts = ' '.join(label.text() for label in dialog.findChildren(QLabel))
-    assert 'Crimson Text' in texts and 'version 0.7.0' in texts and 'Inter Display' not in texts
+    from spindle import __version__
+    assert 'Crimson Text' in texts and f'version {__version__}' in texts and 'Inter Display' not in texts
     dialog.deleteLater()
