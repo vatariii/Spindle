@@ -231,7 +231,8 @@ class MusicService(QObject):
         window.settings.save()
         window.refresh_queue()
         n = purged['deleted']
-        parts = [f'Signed out of Spotify. {unlinked.message.split(" To revoke")[0]}',
+        signed_out = unlinked.message.split(' To revoke')[0].replace('Signed out', 'Signed out of Spotify', 1)
+        parts = [signed_out,
                  f'Deleted {n} Spotify request{"s" if n != 1 else ""} from this PC'
                  + (f', including {purged["backups"]} backup file{"s" if purged["backups"] != 1 else ""}'
                     if purged['backups'] else '') + '.']

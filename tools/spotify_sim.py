@@ -88,7 +88,10 @@ class FakeSpotifyAPI:
         self.refresh = 'sim-refresh-1'
         self.issued = 0
         self.adds = 0                   # adds that landed
+        self.landed: dict = {}          # track ID -> adds that landed (the soak checks nothing is sent twice)
         self.calls: dict = {}
+        self.wait_until = 0.0           # the end of the last wait Spotify asked for (429 Retry-After)
+        self.early_calls = 0            # Web API calls that arrived before that wait was over
 
     # Faults and playback ------------------------------------------------------------------
     def fail_next(self, fault: str, times: int = 1) -> None:
@@ -138,12 +141,16 @@ class FakeSpotifyAPI:
                 return Response(200, {'content-type': 'image/png'}, png(n))
             if host == 'accounts.spotify.com':
                 return self._token(data or {})
+            if host == 'api.spotify.com' and self.clock() < self.wait_until:
+                self.early_calls += 1
             if headers.get('Authorization') != f'Bearer {self.access}' or not self.access:
                 return Response(401, {}, b'{"error":{"status":401,"message":"The access token expired"}}')
             fault = self._fault(method)
             if fault == 'rate_limited':
+                self.wait_until = max(self.wait_until, self.clock() + 3)
                 return Response(429, {'retry-after': '3'}, b'{"error":{"status":429}}')
             if fault == 'quota':
+                self.wait_until = max(self.wait_until, self.clock() + 60)
                 return Response(429, {'retry-after': '60'}, b'{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}')
             if fault == 'expired':
                 self.access = ''
@@ -183,6 +190,7 @@ class FakeSpotifyAPI:
                     return Response(400, {}, b'{"error":{"status":400,"message":"Invalid track uri"}}')
                 self.queue.append(tid)
                 self.adds += 1
+                self.landed[tid] = self.landed.get(tid, 0) + 1
                 if self.current is None:
                     self.current, self.playing, self.position = self.queue.pop(0), True, 0
                 if fault == 'lost_after_write':
