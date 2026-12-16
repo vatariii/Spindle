@@ -4,7 +4,7 @@ import os
 import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 # One writer at a time within Spindle (chat commands and the interface save from
@@ -45,6 +45,9 @@ class Settings:
     # Windows Credential Manager, never here.
     music_service: str = 'apple_music'
     spotify_client_id: str = ''
+    # Client IDs whose saved Spotify sign-in could not be deleted from Credential Manager. Spindle
+    # never uses such a sign-in and tries to delete it again at every start (not secrets: IDs only).
+    spotify_undeleted_sign_ins: list = field(default_factory=list)
 
     @property
     def effective_focus_handoff(self) -> bool:

@@ -80,8 +80,14 @@ class SpotifyAccount:
     # State ---------------------------------------------------------------------------------
     @property
     def remembers_sign_in(self) -> bool:
-        """The sign-in survives a restart (Windows Credential Manager confirmed working)."""
-        return bool(getattr(self.store, 'persistent', False))
+        """The sign-in survives a restart (Windows Credential Manager confirmed working). Read from
+        the sign-in's own store: it falls back to memory if Credential Manager stops saving."""
+        return bool(getattr(self.auth.store, 'persistent', False))
+
+    @property
+    def sign_in_id(self) -> str:
+        """The current sign-in's id ('' when signed out). Spotify requests are stamped with it."""
+        return self.auth.sign_in_id
 
     @property
     def signing_in(self) -> bool:

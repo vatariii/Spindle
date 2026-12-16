@@ -103,6 +103,12 @@ class ProviderSession:
     def is_spotify(self) -> bool:
         return self.profile.id == SPOTIFY
 
+    def sign_in_id(self) -> str:
+        """The streamer's current Spotify sign-in id ('' when signed out, and for every other
+        provider). Requests are stamped with it and only ever sent through the same sign-in."""
+        account = self.account
+        return getattr(account, 'sign_in_id', '') or '' if account is not None else ''
+
     @property
     def name(self) -> str:
         return self.profile.name

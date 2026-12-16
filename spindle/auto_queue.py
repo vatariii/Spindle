@@ -133,10 +133,17 @@ class AutoQueueService:
             self.next_retry.pop(request_id, None)
             self.failure_count.pop(request_id, None)
             self.permanent_failures.pop(request_id, None)
-            # Retry from Spindle: a set-aside request goes back to its place in line.
+            # Retry from Spindle: a set-aside request goes back to its place in line. A Spotify
+            # request set aside because the sign-in changed is the streamer's choice to send it
+            # through the sign-in in use now, so it is stamped with that one.
             return_to_line = getattr(self.store, 'return_to_line', None)
-            if callable(return_to_line) and return_to_line(request_id):
-                self.on_change()
+            session = self.session
+            sign_in = session.sign_in_id() if session is not None and hasattr(session, 'sign_in_id') else ''
+            if callable(return_to_line):
+                moved = (return_to_line(request_id, rebind=(session.name, sign_in)) if sign_in
+                         else return_to_line(request_id))
+                if moved:
+                    self.on_change()
         self.wake_event.set()
 
     def stop(self):
@@ -683,6 +690,14 @@ class AutoQueueService:
         verifying = self.store.verifying(provider)
         if verifying:
             request = verifying[0]
+            if self._other_sign_in(session, request) and request.delivery_phase == 'add_in_flight':
+                # Sent through an earlier sign-in: this sign-in's queue says nothing about it, so it is
+                # not checked here. The streamer looks in Spotify and resolves it.
+                if self.store.quarantine(request.id, OTHER_SIGN_IN_SENT):
+                    self.on_status(f'Request #{request.id} ({request.title} — {request.artist}) was sent with an '
+                                   f'earlier {session.profile.display_name} sign-in. {OTHER_SIGN_IN_SENT}')
+                    self.on_change()
+                return
             if request.delivery_phase == 'quarantined':
                 # The automatic checks are used up: nothing reads the provider for it any more,
                 # and no further adds go out until the streamer resolves it.
@@ -702,6 +717,13 @@ class AutoQueueService:
             self._wait(min(deadline - now, 3))
             return
         self._append_deliver(session, request)
+
+    @staticmethod
+    def _other_sign_in(session, request) -> bool:
+        """A request taken under a different sign-in than the one in use now (Spotify only; never
+        while signed out, when no sign-in is in use to compare with)."""
+        current = session.sign_in_id() if hasattr(session, 'sign_in_id') else ''
+        return bool(current) and getattr(request, 'delivery_backend', '') != current
 
     def _append_backoff(self, request_id, minimum=None):
         seconds = self._backoff(request_id, minimum)
@@ -787,7 +809,21 @@ class AutoQueueService:
         with self._attempt_lock:
             if generation != self._generation or self.session is not session:
                 return
-            token = self.store.claim(request.id, session.name, owner=self.worker_id)
+            sign_in = session.sign_in_id() if hasattr(session, 'sign_in_id') else ''
+            if sign_in and request.delivery_backend != sign_in:
+                # Taken under another sign-in (another account, or another Client ID): never sent with
+                # this one. Every such request is set aside at once; the streamer chooses.
+                moved = self.store.set_aside_other_sign_ins(session.name, sign_in, OTHER_SIGN_IN_WAITING)
+                if moved:
+                    self.on_status(f'{len(moved)} {name} request{"s" if len(moved) != 1 else ""} '
+                                   f'{"were" if len(moved) != 1 else "was"} taken with a different {name} sign-in '
+                                   f'and {"were" if len(moved) != 1 else "was"} set aside. Nothing was sent. Wake '
+                                   f'one to send it with the sign-in in use now, or remove it.')
+                    self.on_change()
+                return
+            # The claim keeps the sign-in stamp (delivery_backend), so a request that goes back to
+            # waiting is still tied to the sign-in it was taken under.
+            token = self.store.claim(request.id, request.delivery_backend or session.name, owner=self.worker_id)
             if not token:
                 self._wait(0.1)
                 return
@@ -806,7 +842,12 @@ class AutoQueueService:
                 self.on_change()
                 return
             try:
-                result = session.provider.submit(ref, Capability.ADD_TO_QUEUE)
+                if session.is_spotify:
+                    # Sent only with a token of the request's own sign-in (refused otherwise, unsent).
+                    result = session.provider.submit(ref, Capability.ADD_TO_QUEUE,
+                                                     sign_in_id=request.delivery_backend)
+                else:
+                    result = session.provider.submit(ref, Capability.ADD_TO_QUEUE)
                 if not isinstance(result, SubmitResult):
                     result = SubmitResult(Outcome.UNCERTAIN, 'The provider gave no usable answer. It may or may not '
                                           'have been added.', ref, detail='no_answer')
@@ -918,6 +959,12 @@ class AutoQueueService:
         if not automatic and self._paused(session):
             self.on_status(f'{name} asked Spindle to wait, so request #{rid} was not checked. Try again shortly.')
             return
+        if self._other_sign_in(session, request):
+            if not automatic:
+                self.on_status(f'Request #{rid} was sent with an earlier {name} sign-in, so this sign-in\'s queue '
+                               f'says nothing about it. Nothing was read. Look in {name}, then mark it played or '
+                               'resolved.')
+            return
         generation = self._generation
         state = self.store.delivery_state(rid) or {}
         try:
@@ -979,7 +1026,8 @@ class AutoQueueService:
         now = self.clock()
         if now < self._next_watch or Capability.PLAYBACK_SNAPSHOT not in provider.capabilities:
             return
-        accepted = self.store.queued(session.name)
+        # What this sign-in's player plays is evidence only about requests sent through it.
+        accepted = [r for r in self.store.queued(session.name) if not self._other_sign_in(session, r)]
         if not accepted:
             return
         self._next_watch = now + PLAYBACK_WATCH_SECONDS
@@ -1098,6 +1146,10 @@ class AutoQueueService:
 
 MATCHING = 'matching_track_playing'
 AMBIGUOUS = 'same_track_ambiguous'
+OTHER_SIGN_IN_WAITING = ('Taken with a different Spotify sign-in (another account or Client ID). Nothing was sent. '
+                         'Wake it to send it with the sign-in in use now, or remove it.')
+OTHER_SIGN_IN_SENT = ('Spindle cannot check the account it was sent to, so it stopped checking and will not send '
+                      'it again. Look in Spotify, then mark it played or resolved.')
 
 
 def _fresh_health() -> dict:

@@ -145,7 +145,10 @@ class SpotifyProvider:
         # complete: a song missing from it is not proof that it is not queued.
         return QueueSnapshot(SPOTIFY, self.clock(), current, upcoming, complete=False)
 
-    def submit(self, ref: TrackRef, capability: Capability, device_id: str = '') -> SubmitResult:
+    def submit(self, ref: TrackRef, capability: Capability, device_id: str = '',
+               sign_in_id: Optional[str] = None) -> SubmitResult:
+        """Add one song. With ``sign_in_id`` (the sign-in the request was taken under) it is sent only
+        through that sign-in; with any other, nothing is sent (NOT_SENT)."""
         if ref.provider != SPOTIFY:
             return SubmitResult(Outcome.NOT_SENT, 'That song belongs to another provider.', ref,
                                 detail='provider_mismatch')
@@ -153,7 +156,10 @@ class SpotifyProvider:
         if capability is not Capability.ADD_TO_QUEUE:
             raise Unsupported('Spotify only offers adding to the queue.')
         try:
-            self.client.add_to_queue(parse.uri(ref), device_id)
+            if sign_in_id is None:
+                self.client.add_to_queue(parse.uri(ref), device_id)
+            else:
+                self.client.add_to_queue(parse.uri(ref), device_id, sign_in_id=sign_in_id)
         except Uncertain as exc:
             return SubmitResult(Outcome.UNCERTAIN, str(exc), ref, detail='uncertain')
         except (Unreachable, AuthRequired) as exc:

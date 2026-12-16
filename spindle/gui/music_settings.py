@@ -30,9 +30,13 @@ STEPS = ('1. Open the Spotify developer dashboard and sign in with your Spotify 
 PRIVACY = ('What Spindle keeps from Spotify: your sign-in, in Windows Credential Manager on this PC; the songs viewers '
            'request while Spotify is in use, in Spindle\'s request list on this PC, deleted 5 days after each request '
            'finishes; and covers, in memory only. Spindle asks Spotify only for permission to read and add to your '
-           'playback queue: never your profile, e-mail, playlists, library or listening history. Nothing from '
-           'Spotify is sent anywhere else. Disconnect and delete removes the sign-in and every Spotify request from '
-           'this PC.')
+           'playback queue: never your profile, e-mail, playlists, library or listening history. Spindle posts song '
+           'titles and artists from Spotify in your Twitch chat when it answers chat commands such as !sr, !queue '
+           'and !song, and !song '
+           'names whatever is playing on your Spotify, including songs you chose yourself. Twitch shows those '
+           'messages in your channel and keeps them under its own terms. Nothing else from Spotify leaves this PC. '
+           'Disconnect and delete removes the sign-in and every Spotify request from this PC; it cannot remove '
+           'messages already posted in chat.')
 
 
 class MusicSection(QWidget):

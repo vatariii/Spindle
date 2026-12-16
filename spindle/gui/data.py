@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..native_queue import played_track_match
 from ..providers.session import display_name
+from ..queue_store import ACCOUNT_CHANGED
 
 LOCAL_VIEWER = 'local'
 
@@ -90,6 +91,9 @@ def action_text(v, name: str) -> tuple[str, str, str]:
     if name == 'open':
         return 'open', 'Open in Apple Music', 'Open in Apple Music'
     if name == 'wake':
+        if not apple and getattr(v, 'phase', '') == 'set_aside':
+            return 'retry', 'Wake delivery', (f'Put it back in line, to be sent with the {player} sign-in in use '
+                                              'now. Never sends it twice.')
         return 'retry', 'Wake delivery', 'Wake delivery (never sends it twice)'
     if name == 'check':
         if apple:
@@ -281,6 +285,9 @@ def _other_provider_label(r, name: str, active_name: str, held: bool):
         return ('next', f'Accepted by {name}. That is not proof it is in the queue or will play next',
                 'Accepted')
     if r.status == 'pending' and r.delivery_phase == 'set_aside':
+        if getattr(r, 'delivery_outcome', '') == ACCOUNT_CHANGED:
+            return ('look', f'Needs a look: taken with a different {name} sign-in or app. Nothing was sent. Wake it to '
+                            'send it with the sign-in in use now, or remove it', 'Needs a look')
         return ('look', f'Needs a look: {name} could not take this request. Nothing was added; remove it',
                 'Needs a look')
     if r.delivery_phase == 'quarantined':

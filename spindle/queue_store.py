@@ -23,6 +23,11 @@ safe to recover after crashes and timeouts:
 * ``accepted``      -- (on a *queued* row) an append-only provider acknowledged
                        the add. Not proof of placement or playback.
 
+A Spotify request is stamped, in ``delivery_backend``, with the sign-in id it was taken under
+(spindle.providers.spotify.tokens). It is only ever sent through that sign-in: after a change of
+account or Client ID it is set aside (``delivery_outcome`` ``account_changed``) until the streamer
+sends it to the new sign-in or removes it.
+
 ``delivery_outcome`` keeps what the provider answered (confirmed, accepted,
 uncertain, not_sent, rejected, unavailable) apart from ``observation``, the
 last read-only evidence, which never changes the outcome.
@@ -124,6 +129,17 @@ _V1_INDEXES = (
 MAX_OBSERVATION_CHARS = 2000
 METADATA_RETENTION_DAYS = 30
 _ACTIVE = "('pending','verifying','queued')"
+ACCOUNT_CHANGED = 'account_changed'
+# Spindle 0.7.0 knows nothing of providers: it would take a waiting Spotify request for an Apple
+# Music one and try to add it there. Its claims always set delivery_backend to 'legacy' or 'uia2'
+# and never name a provider, so a claim of that shape on another provider's request is ignored by
+# the database itself: 0.7.0 finds the request not claimable and sends nothing. Spindle 0.8.0 and
+# later never claim another provider's request that way, so they are unaffected. Kept in every
+# database Spindle opens (CREATE ... IF NOT EXISTS), without changing the schema version.
+_DOWNGRADE_GUARD = """CREATE TRIGGER IF NOT EXISTS song_requests_keep_provider
+BEFORE UPDATE OF status ON song_requests
+WHEN OLD.provider <> 'apple_music' AND NEW.status = 'verifying' AND NEW.delivery_backend IN ('legacy', 'uia2')
+BEGIN SELECT RAISE(IGNORE); END"""
 
 
 def _upgrade_statements(existing: set) -> list:
@@ -192,6 +208,8 @@ class QueueStore:
                 # FULL sync: the add_in_flight commit must survive a crash or
                 # power loss that happens during the Apple Music Add call.
                 self.conn.execute('PRAGMA synchronous=FULL')
+                self.conn.execute(_DOWNGRADE_GUARD)
+                self.conn.commit()
                 self._prune_metadata()
         except sqlite3.OperationalError as exc:
             self.conn.close()
@@ -405,13 +423,38 @@ class QueueStore:
             self.conn.commit()
             return cur.rowcount > 0
 
-    def return_to_line(self, request_id: int) -> bool:
-        """Retry a set-aside request; it goes back to its original place in line."""
+    def set_aside_other_sign_ins(self, provider: str, sign_in_id: str, reason: str) -> list[int]:
+        """Set aside every waiting request of ``provider`` taken under another sign-in (or under none),
+        in one statement. Nothing was ever sent for them. Returns their ids."""
+        if not sign_in_id:
+            return []
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT id FROM song_requests WHERE provider=? AND status='pending' "
+                "AND delivery_phase<>'set_aside' AND delivery_backend<>? ORDER BY id", (provider, sign_in_id)).fetchall()
+            ids = [row['id'] for row in rows]
+            if ids:
+                self.conn.executemany(
+                    "UPDATE song_requests SET delivery_phase='set_aside', delivery_outcome=?, attempt_token='', "
+                    "last_reason=?, updated_at=? WHERE id=? AND status='pending' AND delivery_backend<>?",
+                    [(ACCOUNT_CHANGED, str(reason)[:500], utcnow().isoformat(), i, sign_in_id) for i in ids])
+            self.conn.commit()
+            return ids
+
+    def return_to_line(self, request_id: int, rebind: tuple | None = None) -> bool:
+        """Retry a set-aside request; it goes back to its original place in line. ``rebind``
+        (provider, sign-in id): the streamer chose to send a request of that provider through the
+        sign-in in use now, so it is stamped with it."""
+        provider, sign_in_id = rebind if rebind and rebind[1] else ('', '')
         with self.lock:
             cur = self.conn.execute(
-                "UPDATE song_requests SET delivery_phase='', updated_at=? "
+                "UPDATE song_requests SET delivery_phase='', updated_at=?, "
+                "delivery_backend=CASE WHEN provider=? AND ?<>'' THEN ? ELSE delivery_backend END, "
+                "delivery_outcome=CASE WHEN provider=? AND ?<>'' AND delivery_outcome=? THEN '' "
+                "ELSE delivery_outcome END "
                 "WHERE id=? AND status='pending' AND delivery_phase='set_aside'",
-                (utcnow().isoformat(), request_id),
+                (utcnow().isoformat(), provider, sign_in_id, sign_in_id, provider, sign_in_id, ACCOUNT_CHANGED,
+                 request_id),
             )
             self.conn.commit()
             return cur.rowcount > 0
@@ -814,7 +857,9 @@ class QueueStore:
 
     def add(self, track: Track, viewer_id: str, viewer_name: str,
             max_queue=30, max_per_viewer=2, cooldown_seconds=90,
-            *, is_broadcaster: bool = False) -> tuple[int, int]:
+            *, is_broadcaster: bool = False, sign_in_id: str = '') -> tuple[int, int]:
+        """Admit one request. ``sign_in_id``: for Spotify, the sign-in it is taken under; it is only
+        ever sent through that sign-in."""
         try:
             provider = ProviderId(track.provider).name
         except (ValueError, TypeError):
@@ -838,11 +883,12 @@ class QueueStore:
                                    track_id=track.track_id)
                 cursor = self.conn.execute('''INSERT INTO song_requests
                     (title,artist,album,duration_ms,track_id,url,viewer_id,viewer_name,status,created_at,
-                     explicitness,clean_requested,provider)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                     explicitness,clean_requested,provider,delivery_backend)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     (track.title,track.artist,track.album,track.duration_ms,track.track_id,track.url,
                      viewer_id,viewer_name,'pending',utcnow().isoformat(),
-                     track.explicitness, int(bool(track.clean_requested)), provider))
+                     track.explicitness, int(bool(track.clean_requested)), provider,
+                     sign_in_id if provider != 'apple_music' else ''))
                 self.conn.commit()
             except BaseException:
                 self.conn.rollback()

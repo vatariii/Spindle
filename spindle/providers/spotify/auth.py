@@ -11,6 +11,9 @@
 * After ``unlink`` nothing refreshes from a stored token until you sign in again, even if the
   credential store could not delete it.
 * A throttled token endpoint (429) pauses sign-in and refresh calls like any other 429.
+* Every sign-in gets a new sign-in id (spindle.providers.spotify.tokens), kept with the refresh
+  token. ``access_token(sign_in_id)`` refuses a token of any other sign-in, so a request taken
+  under one sign-in can never be sent with another (a different account, or a different app).
 """
 from __future__ import annotations
 
@@ -24,7 +27,7 @@ from urllib.parse import urlencode
 
 from . import callback, limits, pkce
 from .errors import AppConfigError, AuthRequired, Malformed, QuotaExceeded, RateLimited, ServiceError, Unreachable
-from .tokens import Cleared, MemoryTokenStore, StoreFailure, TokenStore, Tokens
+from .tokens import Cleared, MemoryTokenStore, StoreFailure, TokenStore, Tokens, new_sign_in_id
 from .transport import Transport, TransportError
 
 AUTHORIZE_URL = 'https://accounts.spotify.com/authorize'
@@ -33,6 +36,8 @@ TOKEN_URL = 'https://accounts.spotify.com/api/token'
 # user-read-playback-state; Get the User's Queue lists user-read-currently-playing as well; Add
 # Item to Playback Queue needs user-modify-playback-state. No playlist or library access.
 SCOPES = ('user-read-playback-state', 'user-read-currently-playing', 'user-modify-playback-state')
+SIGN_IN_CHANGED = ('The Spotify sign-in changed since this request was taken, so it was not sent with the new '
+                   'sign-in.')
 _FORM = {'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'}
 
 
@@ -65,6 +70,8 @@ class Auth:
         self.refresh_checked = False    # a refresh actually succeeded in this run (not just a saved token)
         self.rotations = 0              # refresh answers that carried a new refresh token
         self.storage_warning = ''
+        # The sign-in id of the saved sign-in (read once here), until a token of this run carries its own.
+        self._saved_sign_in = self._load_saved_sign_in()
 
     # Sign-in -------------------------------------------------------------------------------
     def authorize_url(self, pair: pkce.PkcePair) -> str:
@@ -73,6 +80,52 @@ class Auth:
             'code_challenge_method': 'S256', 'code_challenge': pair.challenge, 'state': pair.state,
             'scope': ' '.join(self.scopes),
         })
+
+    # Sign-in ids --------------------------------------------------------------------------
+    def _store_load(self):
+        load = getattr(self.store, 'load_sign_in', None)
+        if load is not None:
+            return load()
+        return self.store.load_refresh(), ''
+
+    def _store_save(self, store, refresh_token: str, sign_in_id: str) -> None:
+        save = getattr(store, 'save_sign_in', None)
+        if save is not None:
+            save(refresh_token, sign_in_id)
+        else:
+            store.save_refresh(refresh_token)
+
+    def _load_saved_sign_in(self) -> str:
+        try:
+            refresh, sign_in_id = self._store_load()
+        except StoreFailure:
+            return ''
+        if not refresh:
+            return ''
+        if not sign_in_id:
+            # Saved before sign-in ids existed (a 0.9.0 test build): from now on it is a sign-in of its
+            # own. Requests stamped by that build carry no id and are not sent with it.
+            sign_in_id = new_sign_in_id()
+            try:
+                self._store_save(self.store, refresh, sign_in_id)
+            except StoreFailure:
+                pass
+        return sign_in_id
+
+    @property
+    def sign_in_id(self) -> str:
+        """The current sign-in's id, or '' when there is no sign-in to use. Read without waiting."""
+        tokens = self._tokens
+        if tokens is not None:
+            return tokens.sign_in_id
+        return '' if self._unlinked else self._saved_sign_in
+
+    def ignore_saved(self) -> None:
+        """Never use the saved sign-in (one that could not be deleted) until a new sign-in."""
+        with self._lock:
+            self._tokens = None
+            self._unlinked = True
+            self._saved_sign_in = ''
 
     def login(self, port: int, path: str, timeout: float = 180.0, cancel: threading.Event | None = None,
               wait=callback.wait_for_code) -> None:
@@ -96,8 +149,10 @@ class Auth:
         with self._lock:
             if generation != self._generation:
                 raise AuthRequired('You unlinked while signing in, so this sign-in was not kept.')
+            sign_in_id = new_sign_in_id()
+            self._accept_locked(payload, previous_refresh='', sign_in_id=sign_in_id)
             self._unlinked = False
-            self._accept_locked(payload, previous_refresh='')
+            self._saved_sign_in = sign_in_id
 
     # Tokens --------------------------------------------------------------------------------
     @property
@@ -134,23 +189,35 @@ class Auth:
         except StoreFailure:
             return False
 
-    def access_token(self) -> str:
+    def access_token(self, sign_in_id: Optional[str] = None) -> str:
+        """A usable access token. With ``sign_in_id``, only a token of that sign-in: any other raises
+        AuthRequired before anything is sent."""
         tokens = self._tokens
         if tokens is not None and tokens.fresh(self.clock()):
+            if sign_in_id is not None and tokens.sign_in_id != sign_in_id:
+                raise AuthRequired(SIGN_IN_CHANGED)
             return tokens.access_token
         with self._lock:
             tokens = self._tokens          # another thread may have refreshed while we waited
+            current = self.sign_in_id
+            if sign_in_id is not None and current and current != sign_in_id:
+                raise AuthRequired(SIGN_IN_CHANGED)
             if tokens is not None and tokens.fresh(self.clock()):
                 return tokens.access_token
-            return self._refresh_locked().access_token
+            tokens = self._refresh_locked()     # signed out: AuthRequired, nothing sent
+            if sign_in_id is not None and tokens.sign_in_id != sign_in_id:
+                raise AuthRequired(SIGN_IN_CHANGED)
+            return tokens.access_token
 
     def token_rejected(self, access_token: str) -> None:
         """Spotify answered 401 to this token: refresh before the next call, once."""
         with self._lock:
             if self._tokens is not None and self._tokens.access_token == access_token:
-                self._tokens = Tokens('', self._tokens.refresh_token, 0, self._tokens.scope)
+                t = self._tokens
+                self._tokens = Tokens('', t.refresh_token, 0, t.scope, t.sign_in_id)
 
     def _refresh_locked(self) -> Tokens:
+        sign_in_id = self.sign_in_id
         if self._tokens is not None:
             refresh = self._tokens.refresh_token
         elif self._unlinked:
@@ -162,14 +229,16 @@ class Auth:
                 raise AuthRequired(f'{exc} Sign in again.') from None
         if not refresh:
             raise AuthRequired('Sign in to Spotify first.')
+        if not sign_in_id:
+            sign_in_id = self._saved_sign_in = new_sign_in_id()
         self.refreshes += 1
         payload = self._token_call({'grant_type': 'refresh_token', 'refresh_token': refresh,
                                     'client_id': self.client_id})
-        return self._accept_locked(payload, previous_refresh=refresh)
+        return self._accept_locked(payload, previous_refresh=refresh, sign_in_id=sign_in_id)
 
-    def _accept_locked(self, payload: dict, previous_refresh: str) -> Tokens:
+    def _accept_locked(self, payload: dict, previous_refresh: str, sign_in_id: str) -> Tokens:
         try:
-            tokens = Tokens.from_response(payload, self.clock(), previous_refresh)
+            tokens = Tokens.from_response(payload, self.clock(), previous_refresh, sign_in_id)
         except ValueError as exc:
             raise Malformed(str(exc)) from None
         missing = set(self.scopes) - set(tokens.scope) if tokens.scope else set()
@@ -182,19 +251,19 @@ class Auth:
             if tokens.refresh_token != previous_refresh:
                 self.rotations += 1
         if tokens.refresh_token != previous_refresh:
-            self._save_locked(tokens.refresh_token)
+            self._save_locked(tokens.refresh_token, sign_in_id)
         return tokens
 
-    def _save_locked(self, refresh_token: str) -> None:
+    def _save_locked(self, refresh_token: str, sign_in_id: str) -> None:
         try:
-            self.store.save_refresh(refresh_token)
+            self._store_save(self.store, refresh_token, sign_in_id)
             return
         except StoreFailure:
             pass
         # The new token lives in memory for this run. The stored one has been replaced by Spotify
         # (or belongs to an older sign-in), so remove it rather than leave a stale credential.
         old_store, self.store = self.store, MemoryTokenStore()
-        self.store.save_refresh(refresh_token)
+        self._store_save(self.store, refresh_token, sign_in_id)
         cleared = old_store.clear()
         self.storage_warning = ('Windows Credential Manager stopped accepting the sign-in, so it is kept in memory '
                                 'until you quit.' + (' The older saved sign-in could not be removed; delete '
@@ -230,6 +299,7 @@ class Auth:
             if form.get('grant_type') == 'refresh_token':
                 # Spotify says this refresh token is no longer valid: it is safe and right to forget it.
                 self._tokens = None
+                self._saved_sign_in = ''
                 self.store.clear()
             raise AuthRequired('Spotify no longer accepts this sign-in. Sign in again.', r.status)
         if r.status in (400, 401) and error in ('invalid_client', 'unauthorized_client'):
@@ -246,12 +316,14 @@ class Auth:
             self._generation += 1
             self._tokens = None
             self._unlinked = True
+            self._saved_sign_in = ''
             cleared = self.store.clear()
         revoke = ' To revoke the app itself, remove it at https://www.spotify.com/account/apps/'
         if cleared is Cleared.FAILED:
-            return UnlinkResult(cleared, 'Signed out for this run, but the saved sign-in could not be removed from '
-                                'Windows Credential Manager and may still be there. Delete the entry "Spindle Spotify" in '
-                                'Credential Manager.' + revoke)
+            return UnlinkResult(cleared, 'Signed out, but the saved sign-in could not be removed from Windows '
+                                'Credential Manager and may still be there. Spindle will not use it, and tries to '
+                                'delete it again each time it starts; you can also delete the entry "Spindle Spotify" '
+                                'in Credential Manager.' + revoke)
         if cleared is Cleared.ABSENT:
             return UnlinkResult(cleared, 'Signed out. No sign-in was saved on this PC.' + revoke)
         return UnlinkResult(cleared, 'Signed out and removed the saved sign-in from this PC.' + revoke)

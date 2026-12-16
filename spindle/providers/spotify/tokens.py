@@ -4,10 +4,16 @@ Only the refresh token is kept between runs, in Windows Credential Manager, unde
 ("Spindle Spotify", one per Client ID). The access token lives in memory for its hour. If
 Credential Manager cannot be confirmed, nothing is kept and Spindle asks you to sign in again
 next time.
+
+Each sign-in has a *sign-in id*: a random value made when the streamer signs in, kept in the same
+entry as the refresh token and gone with it. It is not an account identifier and says nothing
+about the account. Spotify requests are stamped with the sign-in id they were taken under, so a
+request is only ever sent through the sign-in it was taken for (see spindle.auto_queue).
 """
 from __future__ import annotations
 
 import json
+import secrets
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -16,6 +22,12 @@ from typing import Optional, Protocol
 KEYRING_SERVICE = 'Spindle Spotify'
 EXPIRY_MARGIN_SECONDS = 60          # refresh a minute early
 _SECURE_BACKENDS = ('WinVaultKeyring',)
+SIGN_IN_PREFIX = 'spotify@'
+
+
+def new_sign_in_id() -> str:
+    """A fresh sign-in id: random, never derived from the account."""
+    return SIGN_IN_PREFIX + secrets.token_hex(8)
 
 
 @dataclass(repr=False)
@@ -24,6 +36,7 @@ class Tokens:
     refresh_token: str
     expires_at: float               # wall-clock seconds
     scope: frozenset = field(default_factory=frozenset)
+    sign_in_id: str = ''            # the sign-in these tokens belong to (not a secret, not an account id)
 
     def __repr__(self) -> str:
         return f'Tokens(<redacted>, scope={sorted(self.scope)}, expires_at={self.expires_at:.0f})'
@@ -34,7 +47,7 @@ class Tokens:
         return bool(self.access_token) and now < self.expires_at - EXPIRY_MARGIN_SECONDS
 
     @classmethod
-    def from_response(cls, payload: dict, now: float, previous_refresh: str = '') -> 'Tokens':
+    def from_response(cls, payload: dict, now: float, previous_refresh: str = '', sign_in_id: str = '') -> 'Tokens':
         """Build tokens from a token endpoint answer. A refresh answer may or may not include a
         new refresh token; when it does the old one is replaced, when not the old one stays."""
         access = payload.get('access_token')
@@ -48,7 +61,7 @@ class Tokens:
         except (TypeError, ValueError):
             lifetime = 0
         scope = frozenset(str(payload.get('scope', '')).split())
-        return cls(access, refresh, now + lifetime, scope)
+        return cls(access, refresh, now + lifetime, scope, sign_in_id)
 
 
 class Cleared(Enum):
@@ -74,15 +87,22 @@ class MemoryTokenStore:
 
     def __init__(self):
         self._refresh: Optional[str] = None
+        self._sign_in_id = ''
 
     def load_refresh(self):
         return self._refresh
 
+    def load_sign_in(self):
+        return self._refresh, self._sign_in_id
+
     def save_refresh(self, refresh_token):
         self._refresh = refresh_token
 
+    def save_sign_in(self, refresh_token, sign_in_id):
+        self._refresh, self._sign_in_id = refresh_token, sign_in_id
+
     def clear(self):
-        had, self._refresh = self._refresh is not None, None
+        had, self._refresh, self._sign_in_id = self._refresh is not None, None, ''
         return Cleared.DELETED if had else Cleared.ABSENT
 
 
@@ -122,24 +142,35 @@ class KeyringTokenStore:
         if not ok:
             raise StoreUnavailable('Windows Credential Manager did not keep a test value.')
 
-    def load_refresh(self):
+    def load_sign_in(self):
+        """(refresh token or None, sign-in id or ''). An entry saved before sign-in ids existed has none."""
         try:
             raw = self.backend.get_password(KEYRING_SERVICE, self.account)
         except Exception:
             raise StoreFailure('Windows Credential Manager could not be read.') from None
         if not raw:
-            return None
+            return None, ''
         try:
-            value = json.loads(raw).get('refresh_token')
+            data = json.loads(raw)
+            value, sign_in_id = data.get('refresh_token'), data.get('sign_in', '')
         except (ValueError, AttributeError):
-            return None
-        return value if isinstance(value, str) and value else None
+            return None, ''
+        value = value if isinstance(value, str) and value else None
+        sign_in_id = sign_in_id if isinstance(sign_in_id, str) and sign_in_id.startswith(SIGN_IN_PREFIX) else ''
+        return value, (sign_in_id if value else '')
 
-    def save_refresh(self, refresh_token):
+    def load_refresh(self):
+        return self.load_sign_in()[0]
+
+    def save_sign_in(self, refresh_token, sign_in_id):
         try:
-            self.backend.set_password(KEYRING_SERVICE, self.account, json.dumps({'refresh_token': refresh_token}))
+            self.backend.set_password(KEYRING_SERVICE, self.account,
+                                      json.dumps({'refresh_token': refresh_token, 'sign_in': sign_in_id}))
         except Exception:
             raise StoreFailure('Windows Credential Manager refused to save the sign-in.') from None
+
+    def save_refresh(self, refresh_token):
+        self.save_sign_in(refresh_token, '')
 
     def clear(self) -> Cleared:
         """Delete the stored sign-in and read it back to be sure it is gone."""

@@ -48,3 +48,6 @@ class Request:
     checks: int = 0                     # automatic read-only checks of an uncertain add
     updated_at: str = ''
     attempts: int = 0
+    # The sending side: Apple Music's delivery path, or for Spotify the sign-in id the request was
+    # taken under (spindle.providers.spotify.tokens). Never an account identifier.
+    delivery_backend: str = ''

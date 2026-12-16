@@ -90,14 +90,16 @@ class SpotifyClient:
             raise Malformed('Spotify sent an unreadable queue.')
         return body
 
-    def add_to_queue(self, track_uri: str, device_id: str = '') -> None:
+    def add_to_queue(self, track_uri: str, device_id: str = '', sign_in_id: Optional[str] = None) -> None:
         """Send one Add to Queue. Returns when Spotify answered success (2xx, "command received").
 
-        Raises Uncertain when the command may have reached Spotify without a definite answer."""
+        With ``sign_in_id``, it is sent only with a token of that sign-in (AuthRequired otherwise,
+        before anything is sent). Raises Uncertain when the command may have reached Spotify
+        without a definite answer."""
         params = {'uri': track_uri}
         if device_id:
             params['device_id'] = device_id
-        self._call('POST', '/me/player/queue', 'add_to_queue', params=params, write=True)
+        self._call('POST', '/me/player/queue', 'add_to_queue', params=params, write=True, sign_in_id=sign_in_id)
 
     def image(self, url: str) -> bytes:
         """A cover image from Spotify's image host, as delivered. Not authenticated, not retried,
@@ -121,14 +123,15 @@ class SpotifyClient:
             raise error
 
     def _call(self, method: str, path: str, operation: str, params: Optional[dict] = None,
-              write: bool = False):
+              write: bool = False, sign_in_id: Optional[str] = None):
         attempts = 1 if write else READ_ATTEMPTS
         auth_retried = False
         attempt = 0
         while True:
             attempt += 1
             self._check_pause()
-            token = self.auth.access_token()            # AuthRequired / Unreachable: nothing sent
+            # AuthRequired / Unreachable: nothing sent. A write is tied to the sign-in it was taken for.
+            token = self.auth.access_token() if sign_in_id is None else self.auth.access_token(sign_in_id)
             started = self.clock()
             try:
                 r = self.transport.request(method, API + path, {'Authorization': f'Bearer {token}',

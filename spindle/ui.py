@@ -160,7 +160,8 @@ class SpindleWindow(QMainWindow):
         self._make_runtime = given('make_runtime')
         if self.alternate_session is None:
             from .music_service import MusicService
-            self.music = MusicService(self, given('spotify_account'), given('spotify_account_factory'))
+            self.music = MusicService(self, given('spotify_account'), given('spotify_account_factory'),
+                                      given('spotify_forget'))
             self.music.changed.connect(self._music_changed, Qt.ConnectionType.QueuedConnection)
             self.alternate_session = self.music.session
         if self.alternate_session is not None:
@@ -1560,7 +1561,7 @@ class SpindleWindow(QMainWindow):
         if session is not None and not session.is_apple:
             # An append-only service only acknowledges adds: count those, and say so.
             self.now_page.set_numbers(stats.accepted, stats.requesters, minutes,
-                                      f'songs added to {session.profile.display_name}')
+                                      f'songs {session.profile.display_name} accepted')
         else:
             self.now_page.set_numbers(stats.confirmed, stats.requesters, minutes)
 

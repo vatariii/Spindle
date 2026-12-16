@@ -244,7 +244,7 @@ def main():
                 continue
             kind = text.split()[0] + (' link' if 'open.spotify.com' in text else '')
             checks['chat'][kind] = checks['chat'].get(kind, 0) + 1
-            if reply and 'accepted' in reply:
+            if reply and ('accepted' in reply or 'received' in reply):
                 checks['chat']['accepted'] = checks['chat'].get('accepted', 0) + 1
                 if waiting_first[0] and not apple:
                     waiting_first[0] = False

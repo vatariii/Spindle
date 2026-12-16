@@ -72,9 +72,10 @@ Requests can now go to Spotify instead of Apple Music. Spotify works through a f
 
 - **Set up in Settings > Music service.** Create an app in the Spotify developer dashboard, add the redirect address Spindle shows, paste the app's Client ID and sign in. Spotify Premium is needed to queue songs.
 - **Same chat commands.** `!sr` takes a song and artist or a Spotify song link. Spindle adds each request to the end of your Spotify queue, one at a time.
-- **Honest counts.** Spotify only says it *accepted* an add, so Spindle counts Spotify requests as added, never as confirmed. If Spotify doesn't answer, Spindle never sends the song twice.
+- **Honest counts.** Spotify only says it *accepted* an add, so Spindle counts Spotify requests as accepted, never as confirmed, and a song seen playing is reported as seen, not as proof. If Spotify doesn't answer, Spindle never sends the song twice.
+- **Tied to your sign-in.** A Spotify request is only ever sent with the sign-in it came in under. After a new sign-in or a new Client ID, waiting requests are set aside until you **Wake** or **Remove** them.
 - **Rate limits respected.** When Spotify asks Spindle to wait, every call waits.
-- **Disconnect and delete.** One button signs you out and deletes your Spotify sign-in and every Spotify request from your PC. Twitch gets a **Disconnect** too.
+- **Disconnect and delete.** One button signs you out and deletes your Spotify sign-in and every Spotify request from your PC, in one step. If Windows Credential Manager won't delete the sign-in, Spindle never uses it again and retries at every start. Twitch gets a **Disconnect** too.
 
 **Spindle is not made, approved or endorsed by Spotify.** Spotify's developer terms may limit how apps are used, including on public streams, and an app in development mode works only for the Spotify accounts you add to it. Check that your use fits Spotify's terms before you go live. See [privacy and terms for Spotify](docs/SPOTIFY_PRIVACY_AND_TERMS.md) and the [0.9.0 release notes](docs/release-v0.9.0/RELEASE_NOTES.md).
 
@@ -101,7 +102,7 @@ The full list is in the [0.8.0 release notes](docs/release-v0.8.0/RELEASE_NOTES.
 
 There is no installer. To remove Spindle, delete its folder. Settings and history live in `%LOCALAPPDATA%\Spindle`; delete that folder as well to remove them.
 
-**Upgrading from an earlier version:** quit Spindle from its tray icon, replace the program folder with the new one, and start the new `Spindle.exe`. Your settings, request history and Twitch login carry over. 0.9.0 uses 0.8.0's database layout, so going back to 0.8.0 only takes the old program folder; 0.8.0 keeps Spotify requests but never sends them. Don't go back to 0.7.0 while Spotify requests are waiting. When upgrading from 0.7.0, the first time 0.9.0 starts it saves a checked copy of your request database beside it (`requests.db.pre-v0-<date>.bak` in `%LOCALAPPDATA%\Spindle`) and then updates the database in place. If the update can't finish, Spindle leaves the database as it was, says why and closes. Spindle 0.7.0 can still open the updated database as long as no Spotify requests are waiting. To put the saved copy back, see *Restoring a backup* under Troubleshooting. If a pinned taskbar shortcut still shows the old icon, unpin it and pin the new `Spindle.exe`; Windows caches icons.
+**Upgrading from an earlier version:** quit Spindle from its tray icon, replace the program folder with the new one, and start the new `Spindle.exe`. Your settings, request history and Twitch login carry over. 0.9.0 uses 0.8.0's database layout, so going back to 0.8.0 only takes the old program folder; 0.8.0 keeps Spotify requests but never sends them. Go back to 0.8.0 rather than 0.7.0: 0.7.0 can't send a Spotify request to Apple Music, but it stops at one, so use **Disconnect and delete** first. When upgrading from 0.7.0, the first time 0.9.0 starts it saves a checked copy of your request database beside it (`requests.db.pre-v0-<date>.bak` in `%LOCALAPPDATA%\Spindle`) and then updates the database in place. If the update can't finish, Spindle leaves the database as it was, says why and closes. Spindle 0.7.0 can still open the updated database as long as no Spotify requests are waiting. To put the saved copy back, see *Restoring a backup* under Troubleshooting. If a pinned taskbar shortcut still shows the old icon, unpin it and pin the new `Spindle.exe`; Windows caches icons.
 
 ## Chat commands
 
@@ -118,11 +119,13 @@ Viewers and moderators follow your limits. Your own requests as the broadcaster 
 
 ## How 0.9.0 was tested
 
-**1100 automated tests** pass on Windows, and GitHub Actions passed on the same code. 35 of them are new for Spotify. They cover sign-in, search and links, each way an add can turn out, rate limits, a missing device, playback, switching services, and Disconnect and delete.
+**By hand, against the real services.** Before release, the owner ran an 11-item hands-on checklist with a real Spotify account and the Apple Music app: Spotify sign-in, song requests, delivery to the Spotify queue, playback detection, the compact players, staying signed in across restarts, switching between services, and Apple Music delivery. All 11 passed. A last round of fixes came after that (requests tied to the sign-in they came in under, Disconnect and delete in one step, clearer wording and privacy text, a guard against 0.7.0); those are covered by automated tests.
 
-A 150-minute simulated session ran the real window and request worker against a simulated Spotify, Apple Music and Twitch chat, with injected rate limits, expired sign-ins, server errors and lost answers. Every 30 minutes it switched to Apple Music and back, and every hour it ran Disconnect and delete. Nothing was added twice, no call went out while Spotify had asked Spindle to wait, and there were no errors. Memory rose slowly over the run, from about 87 MB to 100 MB, and was still rising slightly at the end.
+**1125 automated tests** pass on Windows. They cover sign-in, search and links, each way an add can turn out, rate limits, a missing device, playback, switching services, sign-in changes, and Disconnect and delete.
 
-**Spotify has not been tested against the real service yet.** Everything above is simulated and ran offscreen, not on a physical display. Apple Music's delivery is unchanged from 0.8.0 apart from one fix for two attempts starting at once.
+A 150-minute simulated session ran the real window and request worker against a simulated Spotify, Apple Music and Twitch chat, with injected rate limits, expired sign-ins, server errors and lost answers. Every 30 minutes it switched to Apple Music and back, and every hour it ran Disconnect and delete. Nothing was added twice, no call went out while Spotify had asked Spindle to wait, and there were no errors. Memory rose slowly over the run, from about 87 MB to 100 MB, and was still rising slightly at the end. It ran before the last round of fixes, which don't change what it measured.
+
+The simulated tests ran offscreen, not on a physical display. Apple Music's delivery is unchanged from 0.8.0 apart from one fix for two attempts starting at once. Details are in the [0.9.0 qualification report](docs/release-v0.9.0/QUALIFICATION.md).
 
 ## How 0.8.0 was tested
 
@@ -159,7 +162,7 @@ The packaged release candidate was also checked on one PC (Intel Core i9-14900F,
 <summary><b>Privacy in detail</b></summary>
 <br>
 
-Catalog lookups go to Apple's public search, or to Spotify's Web API when Spotify is in use. Twitch sign-in and chat go to Twitch. Spotify sign-in, search, playback reads, queue adds and covers go only to Spotify; Spindle asks Spotify for no profile, playlist, library or history access. Details: [privacy and terms for Spotify](docs/SPOTIFY_PRIVACY_AND_TERMS.md). If you turn on animated covers, the playing song's artist and album name are sent to artwork.m8tec.top, an independent artwork service not run by Apple or Spindle. The videos come from Apple's servers into a size-limited cache you can clear in Settings. Your Twitch account, viewers' names, Apple ID, queue and listening history are never sent. Spindle does not download music or rebroadcast audio.
+Catalog lookups go to Apple's public search, or to Spotify's Web API when Spotify is in use. Twitch sign-in and chat go to Twitch. Spotify sign-in, search, playback reads, queue adds and covers go only to Spotify; Spindle asks Spotify for no profile, playlist, library or history access. When Spotify is in use, Spindle's chat replies (`!sr`, `!queue`, `!remove`, `!song`) post song titles and artists from Spotify in your public Twitch chat, including whatever you are playing yourself when someone asks `!song`; Twitch keeps those messages under its own terms. Details: [privacy and terms for Spotify](docs/SPOTIFY_PRIVACY_AND_TERMS.md). If you turn on animated covers, the playing song's artist and album name are sent to artwork.m8tec.top, an independent artwork service not run by Apple or Spindle. The videos come from Apple's servers into a size-limited cache you can clear in Settings. Your Twitch account, viewers' names, Apple ID, queue and listening history are never sent. Spindle does not download music or rebroadcast audio.
 
 </details>
 

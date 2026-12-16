@@ -141,7 +141,11 @@ def test_settle_never_touches_another_provider_or_a_settled_row(tmp_path):
     try:
         other = Track('Signal Fire', 'Test Artist', 'Test Album', 180000, 'syn-1', provider='synthetic')
         rid, _ = store.add(other, 'v1', 'quietfox', cooldown_seconds=0)
-        assert store.claim(rid, 'legacy', owner='w')
+        # 0.9.0: the database refuses an Apple-path claim ('legacy'/'uia2') of another provider's
+        # request (the 0.7.0 downgrade guard). A claim with no backend still reaches settle, whose
+        # provider check is what this test is about.
+        assert store.claim(rid, 'legacy', owner='w') is None
+        assert store.claim(rid, '', owner='w')
         assert not store.settle_uncertain_claim(rid, 'x')
         apple, _ = store.add(APPLE_SONG, 'v2', 'lowtide', cooldown_seconds=0)
         token = store.claim(apple, 'legacy')

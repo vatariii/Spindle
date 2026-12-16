@@ -82,7 +82,7 @@ def env(tmp_path):
 
 
 def request_id(reply):
-    assert 'accepted' in reply, reply
+    assert 'received' in reply, reply
     return int(reply.split('#')[1].split()[0])
 
 
@@ -194,7 +194,7 @@ def test_search_while_signed_out_is_unavailable_not_a_crash():
 
 def test_a_chat_request_is_found_saved_and_added_to_the_spotify_queue(env):
     rid = request_id(env.chat('ada', '!sr slow orbit'))
-    assert 'add it to Spotify automatically' in env.chat('ada', '!sr copper rain')
+    assert 'send it to Spotify automatically' in env.chat('ada', '!sr copper rain')
     env.worker.run_once()
     s = env.store.delivery_state(rid)
     assert s['status'] == 'queued' and s['delivery_outcome'] == 'accepted'
@@ -435,13 +435,13 @@ def test_settings_takes_a_client_id_signs_in_switches_and_deletes(spotify_window
     assert w._active_session().is_spotify and w.engine.session.is_spotify
     assert 'Client ID' in music.set_client_id('fedcba9876543210fedcba9876543210')   # refused while active
     reply = w.engine.handle('ada', 'ada', '!sr slow orbit')
-    assert 'accepted' in reply
+    assert 'received' in reply
     w.auto_queue.run_once()
     assert made['api'].adds == 1
     pump()
     w._update_numbers()
     count, caption = w.now_page.numbers[0]
-    assert (count.text(), caption.text()) == ('1', 'songs added to Spotify')
+    assert (count.text(), caption.text()) == ('1', 'songs Spotify accepted')
 
     result = music.disconnect_and_delete()
     assert 'Deleted 1 Spotify request' in result and 'Signed out of Spotify' in result

@@ -146,7 +146,7 @@ class ActivityPage(QWidget):
         entries = self.ctx.activity_entries()
         mode = self.filter.value()
         if mode == 'requests':
-            entries = [e for e in entries if e[2] in ('request', 'confirmed', 'playing')]
+            entries = [e for e in entries if e[2] in ('request', 'confirmed', 'accepted', 'playing')]
         elif mode == 'attention':
             entries = [e for e in entries if e[2] == 'attention']
         self.model.set_entries(entries)

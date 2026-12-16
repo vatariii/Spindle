@@ -46,7 +46,7 @@ def state(env, rid):
 
 def request(env, user, text):
     reply = env.chat(user, text)
-    assert 'accepted' in reply, reply
+    assert 'received' in reply, reply
     return int(reply.split('#')[1].split()[0])
 
 
