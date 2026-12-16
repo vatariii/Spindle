@@ -6,7 +6,8 @@ refused rather than followed.
 """
 from __future__ import annotations
 
-from ...catalog import CatalogError, CatalogUnavailable
+from ...catalog import CatalogError, CatalogUnavailable, prefer_standard_edition, same_song
+from ...matching import choose
 from ..contracts import Availability, ProviderError, RateLimited, Rating, Unsupported
 from ..session import track_from_provider
 
@@ -40,12 +41,27 @@ class SpotifyCatalog:
         found = [t for t in found if t.ref.provider == self.provider.id]
         if not found:
             raise CatalogError('I could not find that song. Try including the artist or pasting a Spotify song link.')
-        chosen = found[0]
-        if prefer_clean and chosen.rating is Rating.EXPLICIT:
-            # Spotify marks explicit recordings only; one not marked is the best clean match it offers.
-            title = chosen.title.casefold()
-            chosen = next((t for t in found if t.rating is not Rating.EXPLICIT and t.title.casefold() == title),
-                          chosen)
+        if link:
+            chosen = found[0]           # a link names one exact recording: never replaced by a search
+        else:
+            # Scored like Apple Music requests (spindle.matching), never the first result taken blindly.
+            # The provider's order breaks exact ties, so the choice is deterministic.
+            tracks = [track_from_provider(t, self.display_name) for t in found]
+            picked = choose(query, tracks, 'a Spotify song link')
+            picked = prefer_standard_edition(picked, tracks, query)
+            chosen = found[next(i for i, t in enumerate(tracks) if t is picked)]
+
+        def same(t, other):
+            return same_song(t.title, t.artist_line, other.title, other.artist_line)
+
+        if prefer_clean and chosen.rating is Rating.EXPLICIT and not link:
+            # Spotify marks explicit recordings only; one not marked, of the same title *and* artist, is
+            # the best clean match it offers. Another artist's song of the same name is never used.
+            chosen = next((t for t in found if t.rating is not Rating.EXPLICIT and same(t, chosen)), chosen)
+        if chosen.availability is Availability.UNAVAILABLE and not link:
+            # Another copy of the same recording (same title, artist and rating) that can be played.
+            chosen = next((t for t in found if t.availability is not Availability.UNAVAILABLE and same(t, chosen)
+                           and t.rating is chosen.rating), chosen)
         if chosen.availability is Availability.UNAVAILABLE:
             raise CatalogError(f'{chosen.title} cannot be played on Spotify here.')
         if self.covers is not None and chosen.artwork:

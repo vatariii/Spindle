@@ -289,7 +289,17 @@ class Catalog:
             url = 'https://itunes.apple.com/search?' + urlencode({'term': query, 'media': 'music', 'entity': 'song',
                                                                    'country': self.country, 'limit': 35})
         payload = self.fetch(url)
-        found = [track_from_api(r) for r in payload.get('results', []) if r.get('kind') == 'song' and r.get('trackId')]
+        results = payload.get('results', []) if isinstance(payload, dict) else None
+        if not isinstance(results, list):
+            raise CatalogUnavailable('Apple catalog sent an answer Spindle could not read. Try again shortly.')
+        found = []
+        for r in results:
+            if not (isinstance(r, dict) and r.get('kind') == 'song' and r.get('trackId')):
+                continue
+            try:
+                found.append(track_from_api(r))
+            except (AttributeError, TypeError, ValueError):
+                continue        # a song entry with fields of the wrong type is skipped, never guessed at
         if is_song_url(query):
             found = [t for t in found if t.track_id == apple_song_id(query)]
         else:
@@ -307,14 +317,6 @@ class Catalog:
         return prefer_variant(chosen, tracks, prefer_clean)
 
     def _best_scored(self, query: str, tracks: list[Track]) -> Track:
-        top = tracks[0]
-        best_score = relevance(query, top)
-        if best_score < .73 or not title_evidence(query, top):
-            raise CatalogError('I could not confidently match that song. Add the artist or use an Apple Music song link.')
-        if len(tracks) > 1:
-            second = tracks[1]
-            if relevance(query, second) >= best_score - .035 and not same_song(
-                second.title, second.artist, top.title, top.artist
-            ):
-                raise CatalogError('Several songs matched. Please include the artist and title or use a direct song link.')
-        return top
+        # The provider-neutral rules (spindle.matching), which import this module, so imported here.
+        from .matching import choose
+        return choose(query, tracks, 'an Apple Music song link')

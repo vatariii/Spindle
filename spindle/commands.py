@@ -10,6 +10,7 @@ from dataclasses import replace
 from threading import Lock, RLock
 from .catalog import (Catalog, CatalogError, CatalogUnavailable, MAX_LINK_CHARS, MAX_REQUEST_CHARS, norm,
                       split_clean_request, is_song_url)
+from .matching import admission_refusal, explicit_policy
 from .models import Track
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
@@ -180,11 +181,22 @@ class CommandEngine:
                     held = self._search_hold(user_id)
                     if held:
                         return held
-                track = self._lookup(query, clean_requested, user_id, is_broadcaster)
-                # A direct link to a clean recording is an explicit choice too.
+                # Explicit-content policy (B2), from the provider's explicit flag; never a lyrics check.
+                # Checked at admission only: requests already waiting or sent are never changed when
+                # the streamer switches the filter on (they were accepted under the policy then).
+                policy = explicit_policy(self.settings)
+                # With the filter on, the catalog prefers a clean recording of the same song.
+                track = self._lookup(query, clean_requested or policy != 'allow', user_id, is_broadcaster)
                 if track.provider != session.name:
                     return f'That song is not from {player}.'      # never sent across providers
-                if clean_requested or track.explicitness == 'cleaned' and is_link:
+                refusal = admission_refusal(track, policy, session.name, player, clean_requested)
+                if refusal:
+                    return refusal
+                if (clean_requested or track.explicitness == 'cleaned' and is_link
+                        or track.explicitness == 'cleaned' and policy != 'allow'):
+                    # A direct link to a clean recording is an explicit choice too, and a clean edition
+                    # admitted under the filter is delivered as clean (Apple Music's delivery picks the
+                    # clean or explicit row from this flag, not from the catalog ID).
                     track = replace(track, clean_requested=True)
                 if track.duration_ms > self.settings.max_duration_minutes * 60_000 and track.duration_ms > 0:
                     return f'{track.title} is longer than the {self.settings.max_duration_minutes}-minute request limit.'
