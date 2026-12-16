@@ -35,9 +35,13 @@ KEEPALIVE_DEFAULT_SECONDS = 10
 KEEPALIVE_MARGIN_SECONDS = 5
 # How long a new connection may take to say welcome.
 WELCOME_TIMEOUT_SECONDS = 30
+# Channel Points (spindle.channel_points): how often the redemptions waiting to be completed or
+# refunded are sent to Twitch, and unclear ones read back.
+REWARDS_SYNC_SECONDS = 5
 _TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
 _HELIX_URL = 'https://api.twitch.tv/helix/'
 _EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws'
+_REDEMPTION_ADD = 'channel.channel_points_custom_reward_redemption.add'
 _COMMANDS = frozenset({'!song', '!np', '!sr', '!request', '!queue', '!unrequest', '!remove'})
 # Helix calls repeated once after a 401 and a token refresh. A 401 means Twitch refused the
 # call before acting on it, so the repeat cannot double anything: GETs are safe, Twitch
@@ -112,8 +116,18 @@ class TwitchLoginRevoked(TwitchAuthError):
 
 
 class TwitchClient:
-    def __init__(self, client_id, engine, on_status, on_message, on_device_code=None):
+    def __init__(self, client_id, engine, on_status, on_message, on_device_code=None, rewards=None,
+                 extra_scopes: str = '', ask_extra_scopes: bool = False):
+        """``rewards``: a spindle.channel_points.ChannelPoints when the streamer turned Channel Points
+        on, else None (nothing about rewards is subscribed to or asked for). ``extra_scopes`` is the
+        one Channel Points scope; it is only requested at sign-in when ``ask_extra_scopes`` is True
+        (the streamer clicked to allow it), so nobody else is ever asked to sign in again."""
         self.client_id = client_id.strip()
+        self.rewards = rewards
+        self.extra_scopes = (extra_scopes or '').strip()
+        self.ask_extra_scopes = bool(ask_extra_scopes and self.extra_scopes)
+        self.granted_scopes = None      # what the login actually allows, once known
+        self.broadcaster_type = None    # 'affiliate', 'partner' or '' once known
         self.engine = engine
         self.on_status = on_status
         self.on_message = on_message
@@ -135,6 +149,7 @@ class TwitchClient:
         self._worker = None             # the task handling chat commands in order
         self._commands = None
         self._fatal = None              # a revoked login found while handling a command
+        self._rewards_sync = None       # the task completing and refunding Channel Points redemptions
 
     def _save_token(self):
         keyring.set_password(KEYRING_SERVICE, self.client_id, json.dumps(self.token))
@@ -202,23 +217,36 @@ class TwitchClient:
             self.token = self._load_token()
         except Exception as exc:
             raise TwitchError('Could not access your OS credential vault. No token was stored.') from exc
+        from .channel_points import requested_scopes
+        scopes = requested_scopes(SCOPES, self.extra_scopes if self.ask_extra_scopes else '')
+        wanted = set(scopes.split())
         if self.token:
             try:
                 data = self._request('GET', 'https://id.twitch.tv/oauth2/validate', session=self._http(),
                                      headers={'Authorization': f'Bearer {self.token["access_token"]}'})
-                if data.get('client_id') == self.client_id and set(SCOPES.split()).issubset(set(data.get('scopes', []))):
-                    return
+                granted = set(data.get('scopes') or [])
+                if data.get('client_id') == self.client_id and set(SCOPES.split()).issubset(granted):
+                    self.granted_scopes = granted
+                    if wanted <= granted:
+                        return
+                    # The streamer asked to allow Channel Points and this login does not: only a new
+                    # sign-in can add a scope (a refresh never does).
+                    self.token = None
             except (TwitchError, KeyError):
                 pass
+        if self.token:
             try:
                 self._refresh()
-                return
+                granted = self._token_scopes()
+                if granted is None or not self.ask_extra_scopes or wanted <= granted:
+                    self.granted_scopes = granted
+                    return
             except TwitchError:
                 self.on_status('Stored Twitch login expired. Please authorize again.')
 
         # Device Code Flow, supported for registered Twitch PUBLIC client apps.
         details = self._request('POST', 'https://id.twitch.tv/oauth2/device', session=self._http(), data={
-            'client_id': self.client_id, 'scopes': SCOPES,
+            'client_id': self.client_id, 'scopes': scopes,
         })
         code, url = details['user_code'], details['verification_uri']
         self.on_device_code(code, url)
@@ -231,7 +259,7 @@ class TwitchClient:
             try:
                 data = self._request('POST', _TOKEN_URL, session=self._http(), data={
                     'client_id': self.client_id,
-                    'scopes': SCOPES,
+                    'scopes': scopes,
                     'device_code': details['device_code'],
                     'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
                 })
@@ -247,8 +275,18 @@ class TwitchClient:
                 raise
             self.token = self._with_expiry(data)
             self._save_token()
+            self.granted_scopes = self._token_scopes()
             return
         raise TwitchError('Twitch authorization timed out or was canceled.')
+
+    def _token_scopes(self):
+        """The scopes a token response lists (Twitch sends them as 'scope'), or None if it does not."""
+        scope = (self.token or {}).get('scope')
+        if isinstance(scope, str):
+            return set(scope.split())
+        if isinstance(scope, (list, tuple)):
+            return set(scope)
+        return None
 
     def _headers(self):
         with self._token_lock:
@@ -386,13 +424,79 @@ class TwitchClient:
             self.on_status(f'Spindle is overloaded: {command} from @{name} was dropped and not processed. '
                            'They can send it again in a moment.')
 
+    def _admit_redemption(self, message_id, event):
+        """Put a Channel Points redemption in the same line as chat commands, so the two are handled
+        in the order they came. A full line drops it and says so; it stays open in Twitch."""
+        try:
+            self._commands.put_nowait(('redemption', message_id, event))
+        except asyncio.QueueFull:
+            name = event.get('user_name') or 'a viewer'
+            self.on_status(f'Spindle is overloaded: a Channel Points request from @{name} was not processed. It '
+                           "stays open in your Twitch reward queue.")
+
+    async def _process_redemption(self, kind, message_id, event):
+        rewards = self.rewards
+        if rewards is None:
+            return
+        if kind == 'resume':
+            text = await asyncio.to_thread(rewards.admit_recorded, event)
+        else:
+            name = event.get('user_name') or event.get('user_login') or 'viewer'
+            self.on_message(f'Channel Points from @{name}: {str(event.get("user_input") or "")[:200]}')
+            text = await asyncio.to_thread(rewards.process, event, message_id, broadcaster_user_id=self.user_id)
+        if not text:
+            return
+        try:
+            await self._send(text)
+        except Exception as exc:
+            self.on_status(f'Channel Points request processed, but Twitch reply failed: {str(exc)[:160]}')
+            if isinstance(exc, TwitchLoginRevoked):
+                raise
+        else:
+            self.on_message(f'Replied: {text}')
+
+    def _subscribe_rewards(self, session_id):
+        """Subscribe to the chosen reward's redemptions on this session. Any refusal turns Channel
+        Points off with a sentence saying why; chat is never affected (only a refused login is)."""
+        from .channel_points import subscription_body
+        rewards = self.rewards
+        rewards.granted_scopes, rewards.broadcaster_type = self.granted_scopes, self.broadcaster_type
+        rewards.client_id = self.client_id
+        state = rewards.availability()
+        if not state.can_admit:
+            if state.state != 'off':
+                self.on_status(f'Channel Points: {state.sentence}')
+            return
+        if not rewards.verify_reward(self, self.user_id):
+            return
+        try:
+            self._helix('POST', 'eventsub/subscriptions',
+                        subscription_body(self.user_id, rewards.settings.channel_points_reward_id, session_id))
+        except TwitchLoginRevoked:
+            raise
+        except TwitchError as exc:
+            rewards.disable('Channel Points requests are off: Twitch refused the subscription '
+                            f'({str(exc)[:120]}). Chat requests keep working.')
+
+    async def _sync_rewards(self):
+        """Complete or refund redemptions as their songs are confirmed or removed, until stopped."""
+        while True:
+            try:
+                await asyncio.to_thread(self.rewards.sync_once, self)
+            except Exception as exc:
+                self.on_status(f'Channel Points could not be updated: {str(exc)[:160]}')
+            await asyncio.sleep(REWARDS_SYNC_SECONDS)
+
     async def _work(self):
         """Handle queued chat commands one at a time, oldest first. Survives reconnects; ends
         only when cancelled."""
         while True:
             event = await self._commands.get()
             try:
-                await self._process_chat_event(event)
+                if isinstance(event, tuple):
+                    await self._process_redemption(*event)
+                else:
+                    await self._process_chat_event(event)
             except TwitchLoginRevoked as exc:
                 self._fatal = exc
                 self.running = False
@@ -416,6 +520,14 @@ class TwitchClient:
         self._fatal = None
         self._commands = asyncio.Queue(maxsize=COMMAND_QUEUE_SIZE)
         worker = self._worker = asyncio.create_task(self._work(), name='Twitch commands')
+        if self.rewards is not None:
+            # Redemptions recorded before Spindle stopped, but not yet admitted or refused.
+            for item in await asyncio.to_thread(self.rewards.resume):
+                try:
+                    self._commands.put_nowait(('resume', '', item.key))
+                except asyncio.QueueFull:
+                    break                           # the rest wait for the next start
+            self._rewards_sync = asyncio.create_task(self._sync_rewards(), name='Twitch Channel Points')
         receiver = self._receiver = asyncio.create_task(self._receive(), name='Twitch EventSub')
         if not self.running:
             receiver.cancel()                       # stop() came before the task existed
@@ -427,7 +539,10 @@ class TwitchClient:
         finally:
             self._receiver = None
             worker.cancel()
-            await asyncio.gather(worker, return_exceptions=True)
+            sync, self._rewards_sync = self._rewards_sync, None
+            if sync is not None:
+                sync.cancel()
+            await asyncio.gather(worker, *([sync] if sync is not None else []), return_exceptions=True)
             self._worker = None
             left = 0
             while not self._commands.empty():
@@ -473,6 +588,8 @@ class TwitchClient:
                                                   'user_id': self.user_id},
                                     'transport': {'method': 'websocket', 'session_id': session['id']},
                                 })
+                                if self.rewards is not None:
+                                    await asyncio.to_thread(self._subscribe_rewards, session['id'])
                             reuse_subscription = False
                             delay = RECONNECT_FIRST_SECONDS
                             self.on_status(f'Connected to Twitch chat as @{self.user_name}')
@@ -483,6 +600,14 @@ class TwitchClient:
                             if not self._first_seen(metadata.get('message_id')):
                                 continue
                             self._admit(payload.get('payload', {}).get('event', {}))
+                        elif (msg_type == 'notification' and self.rewards is not None
+                              and metadata.get('subscription_type') == _REDEMPTION_ADD):
+                            # Twitch may deliver a redemption twice too; the ledger also refuses
+                            # one it has seen in an earlier session (spindle.channel_points).
+                            if not self._first_seen(metadata.get('message_id')):
+                                continue
+                            self._admit_redemption(metadata.get('message_id') or '',
+                                                   payload.get('payload', {}).get('event', {}))
                         elif msg_type == 'session_reconnect':
                             new_url = payload.get('payload', {}).get('session', {}).get('reconnect_url')
                             if new_url and new_url.startswith('wss://eventsub.wss.twitch.tv/'):
@@ -492,6 +617,12 @@ class TwitchClient:
                                 break
                             raise TwitchError('Twitch sent an invalid reconnect URL.')
                         elif msg_type == 'revocation':
+                            revoked = (metadata.get('subscription_type')
+                                       or payload.get('payload', {}).get('subscription', {}).get('type'))
+                            if self.rewards is not None and revoked == _REDEMPTION_ADD:
+                                self.rewards.disable('Twitch ended the Channel Points subscription (the permission '
+                                                     'or the reward changed). Chat requests keep working.')
+                                continue
                             raise TwitchAuthError('Twitch chat permission was revoked.')
                     if reconnecting:
                         continue
@@ -525,6 +656,7 @@ class TwitchClient:
             identity = await asyncio.to_thread(self._helix, 'GET', 'users')
             user = identity['data'][0]
             self.user_id, self.user_name = user['id'], user['login']
+            self.broadcaster_type = str(user.get('broadcaster_type') or '')
             await self._listen()
         except asyncio.CancelledError:
             if self.running:
