@@ -91,10 +91,10 @@ def test_connect_saves_a_client_id_typed_a_moment_ago(qapp, window, monkeypatch)
     monkeypatch.setattr(window, 'connect_twitch', lambda: seen.append(window.settings.twitch_client_id))
     window.show_page('settings')
     page = window.settings_page
-    page.form.client.setText('fresh-id')
-    page.form.client.textEdited.emit('fresh-id')
+    page.form.client.setText('freshclientid0123456789ab')
+    page.form.client.textEdited.emit('freshclientid0123456789ab')
     page._connect()
-    assert seen == ['fresh-id']
+    assert seen == ['freshclientid0123456789ab']
 
 
 def test_cover_cache_never_confuses_two_images(qapp, window):
