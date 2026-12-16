@@ -90,6 +90,9 @@ class Settings:
     vip_cooldown_seconds: int = -1
     # Take viewers' requests only while Twitch says the stream is live. Off by default.
     live_only: bool = False
+    # Explicit songs: 'allow', 'no_explicit' or 'clean_only' (spindle.matching). Empty means "decided
+    # by allow_explicit", which older versions also read; Settings keeps the two in step when changed.
+    explicit_policy: str = ''
 
     def limits_for(self, roles=()) -> tuple[int, int]:
         """(requests per viewer, cooldown seconds) for a viewer with these Twitch roles."""

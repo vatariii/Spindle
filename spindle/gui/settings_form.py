@@ -10,7 +10,8 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QLineEdit, QSpinBox, QWidget
 
 from . import fonts
-from .widgets import Switch
+from .widgets import Segmented, Switch
+from ..matching import ALLOW, explicit_policy as policy_of
 
 ALPHA_NOTE = (
     "Background delivery uses Apple Music's accessibility controls with focus changes turned off. Keep Apple "
@@ -33,6 +34,11 @@ ROLE_NOTE = ('Taken from the badges Twitch sends with each message, never from w
 LIVE_NOTE = ("Viewers' requests are taken only while Twitch says your stream is live. While Spindle cannot tell, "
              'requests wait and chat is told why. You can still add requests from Spindle to test.')
 SAME = 'Same as everyone'
+EXPLICIT_NOTE = ('Uses the explicit label Apple Music or Spotify gives each recording. It does not check lyrics, and '
+                 'an unlabelled song can still contain explicit content. Spotify only labels explicit songs, so "Only '
+                 'marked clean" refuses every Spotify request. With explicit songs refused, a clean version of the same '
+                 'song is used when there is one; another song is never put in its place. Waiting requests that no '
+                 'longer qualify are set aside, not sent; songs already sent stay where they are.')
 
 # Role limits: in Settings, -1 means "the same as everyone"; the form shows that as the lowest value.
 ROLE_SPINS = ('subscriber_max_per_viewer', 'subscriber_cooldown_seconds', 'vip_max_per_viewer', 'vip_cooldown_seconds')
@@ -86,6 +92,9 @@ class CoreSettingsForm(QObject):
             box.setMinimumWidth(170)
         self.live_only = Switch()
         self.live_only.setAccessibleName('Only while live')
+        self.explicit = Segmented((('allow', 'Allow'), ('no_explicit', 'Refuse marked explicit'),
+                                   ('clean_only', 'Only marked clean')), policy_of(settings), 'Explicit songs')
+        self.explicit.changed.connect(lambda _v: self.edited.emit())
         for w in (self.client,):
             w.setFont(fonts.font('body'))
         self.load(settings)
@@ -141,6 +150,7 @@ class CoreSettingsForm(QObject):
             'background_delivery_alpha': self.background_alpha.setChecked,
             'allow_focus_handoff': self.allow_focus_handoff.setChecked,
             'live_only': self.live_only.setChecked,
+            'explicit_policy': self.explicit.set,
             **{key: (lambda v, box=box: box.setValue(v)) for key, box in self.role_spins.items()},
         }
         for key, setter in setters.items():
@@ -163,6 +173,7 @@ class CoreSettingsForm(QObject):
             'background_delivery_alpha': settings.background_delivery_alpha,
             'allow_focus_handoff': settings.allow_focus_handoff and not settings.protect_foreground,
             'live_only': bool(getattr(settings, 'live_only', False)),
+            'explicit_policy': policy_of(settings),
             **{key: _role_to_form(key, getattr(settings, key, -1)) for key in ROLE_SPINS},
         }
 
@@ -176,6 +187,7 @@ class CoreSettingsForm(QObject):
             'background_delivery_alpha': self.background_alpha.isChecked(),
             'allow_focus_handoff': self.allow_focus_handoff.isChecked(),
             'live_only': self.live_only.isChecked(),
+            'explicit_policy': self.explicit.value(),
             **{key: box.value() for key, box in self.role_spins.items()},
         }
 
@@ -198,6 +210,9 @@ class CoreSettingsForm(QObject):
         for key, value in edited.items():
             if key in ROLE_SPINS:
                 setattr(settings, key, _role_from_form(key, value))
+            elif key == 'explicit_policy':
+                settings.explicit_policy = value
+                settings.allow_explicit = value == ALLOW        # what older versions read
             elif key != 'allow_focus_handoff':
                 setattr(settings, key, value)
         if edited.keys() & {'allow_focus_handoff', 'protect_foreground', 'background_delivery_alpha'}:
@@ -231,10 +246,13 @@ class CoreSettingsForm(QObject):
                   'requests_enabled': self.enabled, 'native_queue_enabled': self.native_queue_enabled,
                   'protect_foreground': self.protect_foreground, 'background_delivery_alpha': self.background_alpha,
                   'allow_focus_handoff': self.allow_focus_handoff, 'live_only': self.live_only,
+                  'explicit_policy': self.explicit,
                   **self.role_spins}[key]
         widget.blockSignals(True)
         if key == 'twitch_client_id':
             widget.setText(value)
+        elif key == 'explicit_policy':
+            widget.set(value)
         elif isinstance(value, bool):
             widget.setChecked(value)
             if isinstance(widget, Switch):
@@ -256,7 +274,7 @@ class CoreSettingsForm(QObject):
         return any(getattr(probe, k) != getattr(settings, k) for k in (
             'twitch_client_id', 'max_queue', 'max_per_viewer', 'cooldown_seconds', 'max_duration_minutes',
             'requests_enabled', 'native_queue_enabled', 'protect_foreground', 'background_delivery_alpha',
-            'allow_focus_handoff', 'live_only', *ROLE_SPINS))
+            'allow_focus_handoff', 'live_only', 'explicit_policy', 'allow_explicit', *ROLE_SPINS))
 
     # Rows: (group, key, title, description, widget)
     def rows(self):
@@ -280,6 +298,7 @@ class CoreSettingsForm(QObject):
             ('rules', 'vip_cooldown', 'VIPs: cooldown', 'Time a VIP waits between requests.',
              self.role_spins['vip_cooldown_seconds']),
             ('rules', 'live_only', 'Only while live', LIVE_NOTE, self.live_only),
+            ('rules', 'explicit', 'Explicit songs', EXPLICIT_NOTE, self.explicit),
             ('delivery', 'native', 'Automatically add Twitch requests to Apple Music Up Next',
              'No approval step: requests go to Apple Music in the order they arrive.', self.native_queue_enabled),
             ('delivery', 'protect', 'Protect active apps (game-safe mode)',

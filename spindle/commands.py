@@ -10,6 +10,7 @@ from dataclasses import replace
 from threading import Lock, RLock
 from .catalog import (Catalog, CatalogError, CatalogUnavailable, MAX_LINK_CHARS, MAX_REQUEST_CHARS, norm,
                       split_clean_request, is_song_url, apple_song_id)
+from .matching import VARIANT_CHOSEN_AT_DELIVERY, admission_refusal, explicit_policy
 from .models import Track
 from .policy import Blocklist, BlocklistError, credited_names, normalize, song_key
 from .queue_store import QueueStore, QueueError
@@ -216,11 +217,22 @@ class CommandEngine:
                     held = self._search_hold(user_id)
                     if held:
                         return held
-                track = self._lookup(query, clean_requested, user_id, is_broadcaster)
-                # A direct link to a clean recording is an explicit choice too.
+                # Explicit-content policy (B2), from the provider's explicit flag; never a lyrics check.
+                # Checked at admission only: requests already waiting or sent are never changed when
+                # the streamer switches the filter on (they were accepted under the policy then).
+                policy = explicit_policy(self.settings)
+                # With the filter on, the catalog prefers a clean recording of the same song.
+                track = self._lookup(query, clean_requested or policy != 'allow', user_id, is_broadcaster)
                 if track.provider != session.name:
                     return f'That song is not from {player}.'      # never sent across providers
-                if clean_requested or track.explicitness == 'cleaned' and is_link:
+                refusal = admission_refusal(track, policy, session.name, player, clean_requested)
+                if refusal:
+                    return refusal
+                if (clean_requested or track.explicitness == 'cleaned' and is_link
+                        or track.explicitness == 'cleaned' and policy != 'allow'):
+                    # A direct link to a clean recording is an explicit choice too, and a clean edition
+                    # admitted under the filter is delivered as clean (Apple Music's delivery picks the
+                    # clean or explicit row from this flag, not from the catalog ID).
                     track = replace(track, clean_requested=True)
                 if track.duration_ms > self.settings.max_duration_minutes * 60_000 and track.duration_ms > 0:
                     return f'{track.title} is longer than the {self.settings.max_duration_minutes}-minute request limit.'
@@ -361,15 +373,29 @@ class CommandEngine:
         return out
 
     def request_block_reason(self, request) -> str | None:
-        """Why a saved request is blocked now, or None (the delivery worker asks just before sending).
-        The broadcaster's own requests follow the song and artist rules only."""
-        if self.policy is None:
-            return None
-        if request.viewer_id in self.broadcaster_ids:
-            match = self.policy.track_match(request.provider, request.track_id, request.title, request.artist)
-        else:
-            match = self.policy.request_match(request)
-        return match.message if match else None
+        """Why a saved request may not be sent now, or None (the delivery worker asks just before sending,
+        and sets the request aside, unsent, if there is a reason). Two things can have changed since it
+        was taken: the blocklist, and the explicit-song setting. The broadcaster's own requests follow
+        the song and artist rules and the explicit setting, never a viewer rule."""
+        if self.policy is not None:
+            if request.viewer_id in self.broadcaster_ids:
+                match = self.policy.track_match(request.provider, request.track_id, request.title, request.artist)
+            else:
+                match = self.policy.request_match(request)
+            if match:
+                return match.message
+        policy = explicit_policy(self.settings)
+        if policy != 'allow' and not (request.clean_requested and request.provider in VARIANT_CHOSEN_AT_DELIVERY):
+            # (A request that asked for the clean version is sent as clean by Apple Music's delivery,
+            # which picks the clean row itself and stops for review rather than add the explicit one.)
+            track = Track(request.title, request.artist, request.album, request.duration_ms, request.track_id,
+                          request.url, explicitness=request.explicitness, clean_requested=request.clean_requested,
+                          provider=request.provider)
+            if admission_refusal(track, policy, request.provider, self.session.profile.display_name,
+                                 request.clean_requested):
+                return ('The explicit-song setting changed after it was requested, and this recording no longer '
+                        'qualifies.')
+        return None
 
     def _block_command(self, command: str, arg: str, user_name: str, is_broadcaster: bool) -> str:
         if self.policy is None:

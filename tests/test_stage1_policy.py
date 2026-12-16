@@ -406,3 +406,46 @@ def test_clear_pending_loses_a_race_with_a_claim_safely(setup):
     store.claim(r.id, 'uia2')                               # the worker claims after the preview
     assert store.clear_pending([r.id]) == []
     assert store.verifying()[0].id == r.id
+
+
+# ---------------------------------------------------------------------- F-15: the explicit setting at delivery
+
+def test_explicit_setting_turned_on_sets_aside_waiting_explicit_requests_at_delivery(setup):
+    from spindle.auto_queue import AutoQueueService
+
+    engine, store, _blocklist, _catalog, settings = setup
+    explicit = Track('Loud', 'Band', 'Album', 180_000, '200001', 'https://music.apple.com/us/song/x/200001',
+                     explicitness='explicit')
+    clean_asked = Track('Loud Clean', 'Band', 'Album', 180_000, '200002', 'https://music.apple.com/us/song/x/200002',
+                        explicitness='explicit', clean_requested=True)
+    store.add(explicit, 'v1', 'fan', cooldown_seconds=0)
+    store.add(clean_asked, 'v2', 'fan2', cooldown_seconds=0)
+    first, second = store.pending()
+    assert engine.request_block_reason(first) is None                  # allowed: nothing changes
+    settings.allow_explicit = False
+    assert 'explicit-song setting changed' in engine.request_block_reason(first)
+    # Apple Music's delivery picks the clean row for a request that asked for it: still sendable.
+    assert engine.request_block_reason(second) is None
+    worker = AutoQueueService(store, type('N', (), {'enqueue': lambda *a, **k: None})(), lambda: True)
+    worker.policy_check = engine.request_block_reason
+    worker.run_once()
+    held = next(r for r in store.pending() if r.id == first.id)
+    assert held.delivery_phase == 'set_aside' and 'explicit-song setting' in held.last_reason
+
+
+def test_explicit_setting_round_trips_and_keeps_allow_explicit_for_older_versions(qapp, tmp_path):
+    from spindle.gui.settings_form import CoreSettingsForm
+
+    s = Settings()
+    form = CoreSettingsForm(s)
+    assert form.explicit.value() == 'allow'
+    form.explicit.buttons['clean_only'].click()
+    form.apply_to(s)
+    assert (s.explicit_policy, s.allow_explicit) == ('clean_only', False)
+    s.save(tmp_path)
+    again = Settings.load(tmp_path)
+    assert (again.explicit_policy, again.allow_explicit) == ('clean_only', False)
+    form.mark_saved(s)                       # what the page does after a save
+    form.explicit.buttons['allow'].click()
+    form.apply_to(s)
+    assert (s.explicit_policy, s.allow_explicit) == ('allow', True)
