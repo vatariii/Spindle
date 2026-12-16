@@ -243,8 +243,9 @@ any registration.**
 | E | **Ask for a Separate Agreement** (Terms §IX.1) | Unknown, likely legal time | The only route that can override §III.5 | Realistic for partners. Not likely for a small free tool, but the question in A can ask about it |
 | F | **Personal tier, own use only** | Free | Nothing distributable. It also does not make the Twitch use permitted | Keeps the private harness legal; does not lead to 0.9.0 |
 | G | **Stay Apple Music only** and keep improving it | Free | Ships now (0.8.1 with the two fixes) | Fallback whatever the answer |
+| H | **User-owned Spotify app** (each streamer's own Personal-tier app, as with Spindle's Twitch setup and Songify). Added after the owner's 15 December request: see [SONGIFY_REVIEW.md](SONGIFY_REVIEW.md) and [PLAN.md section 0](PLAN.md#0-the-owners-decision-before-building) | Free | No registration needed. The terms neither allow nor forbid it, and it does not resolve §III.5 | **Owner's decision**, ideally after A |
 
-**Not options:** one Client ID per streamer, each streamer running their own Personal app, private
+**Not options:** several Client IDs or developer accounts under the owner's control to multiply quota, private
 or unofficial APIs, automating the Spotify app, or buying "extended access" from anyone (forum users
 mention it being sold; that would break the Terms).
 

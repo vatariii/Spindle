@@ -3,6 +3,18 @@
 Date: **15 December 2026**. Branch `feature/v0.9.0-spotify`, from `main` at `d6eb3dd` (Spindle
 0.8.0, tag `v0.8.0`, both rechecked against GitHub before starting).
 
+## Update: Songify-style direction (same day)
+
+The owner asked to return to the Songify-style direction. Songify v2.1.1 was reviewed as an
+architectural reference only ([SONGIFY_REVIEW.md](SONGIFY_REVIEW.md)). The plan now centres on a
+**user-owned Spotify app**, the model Spindle already uses for Twitch.
+
+- **Technically viable:** almost all of the original plan carries over.
+- **Not settled:** Spotify's documents neither allow nor forbid the model. Policy §III.5 and
+  §III.10 still apply to the Twitch use, and Songify still operating is not proof of authorization.
+- **Next:** the owner's decision in [PLAN.md section 0](PLAN.md#0-the-owners-decision-before-building)
+  comes before any Spotify code is written.
+
 ## Authorization status
 
 **No Spotify approval exists.** Nothing was submitted, registered, accepted or sent. Spindle stays

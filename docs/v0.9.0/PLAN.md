@@ -1,28 +1,88 @@
 # Spindle 0.9.0: scope, interface and delta plan
 
-Status on **15 December 2026**: planning only. Spotify has **not** approved anything
-([APPROVAL.md](APPROVAL.md)), so nothing in sections 1 to 4 is built. Section 5 lists the
-provider-neutral fixes made now, which help Apple Music users whatever Spotify decides.
+Status on **15 December 2026**: planning only. Nothing in sections 1 to 4 is built yet. Section 5
+lists the provider-neutral fixes already made, which help Apple Music users whatever happens with
+Spotify.
+
+**Revised the same day** after the owner asked to return to the Songify-style direction. Spotify
+has **not** approved anything ([APPROVAL.md](APPROVAL.md)). Business registration is not the only
+route: the plan now centres on a **user-owned Spotify app**, like Spindle's Twitch setup and like
+Songify (see [SONGIFY_REVIEW.md](SONGIFY_REVIEW.md)). Section 0 holds the decision only the owner
+can make before anything is built.
 
 Baseline: `main` at `d6eb3dd` (Spindle 0.8.0, tag `v0.8.0`). Branch: `feature/v0.9.0-spotify`.
 
 Every example below uses invented data: the viewer `@lanternfish`, the song "Paper Comets" by
 Hollow Orchard. None of it comes from Spotify.
 
-## 1. Scope, by approval outcome
+## 0. The owner's decision before building
 
-The approved scope decides what 0.9.0 is. Nothing is built before the approval exists.
+**The route.** Each streamer creates their own Spotify app on the Personal tier, pastes its Client
+ID into Spindle, and signs in with PKCE. That makes the streamer the Spotify developer, using their
+own app for themselves. Spindle ships no Spotify Client ID and runs no server.
 
-| Approval | 0.9.0 contains | Release name |
+**What is documented** ([SONGIFY_REVIEW.md](SONGIFY_REVIEW.md) section 2):
+
+- Spotify's terms neither allow nor forbid this model.
+- The Personal tier covers the app owner plus five users, for a "personal, non-commercial project".
+- Songify has used this model since v1.7.0 and updated for the new terms on 8 December 2026,
+  without saying anything public about the tiers.
+
+**What is not settled:**
+
+- Whether Spotify counts many per-user apps for one distributed tool as one SDA using many
+  Security Codes (Policy §VII.2).
+- **Above all**, Policy §III.5 (no products "integrated with streams or any other content from
+  another service") and §III.10 (not "broadcast or played publicly"). They apply whoever owns the
+  Client ID, and Twitch song requests are the core of the feature.
+- Songify still operating proves nothing either way.
+
+**Who carries the risk:** mainly each streamer, whose own developer app Spotify could restrict or
+revoke. There is also reputational risk for Spindle, and the GitHub release could be named in a
+complaint.
+
+**The owner chooses one** (recorded here when decided):
+
+| | Choice | Effect |
 | --- | --- | --- |
-| None, or declined | Provider-neutral fixes only (section 5) | 0.8.x maintenance. Not "0.9.0 Spotify" |
-| Personal tier only | Nothing distributable. The personal harness stays private | No Spotify claim |
-| Business, in-app use only, streamer approves each request | Spotify sign-in, search, manual approval, Add to Queue, in-app status. No chat replies with song data, no overlay | "Spotify support (manual approval)" |
-| Business, Twitch chat requests approved as described | The full plan below, limited to the written conditions | "Spotify for Twitch song requests", only if those words match the approval |
+| A | **Ask first.** Post the forum question (APPROVAL.md 8.4). Build now on the branch, test privately on the owner's own account, and release only after an answer, or after a waiting period the owner sets | Recommended. Building and private testing within the Personal tier need no one's approval |
+| B | **Build and release as opt-in**, with plain disclosure that Spotify has not approved Spindle and that each streamer's use is under their own Spotify developer account and terms | The owner's informed acceptance of the §III.5 risk |
+| C | **Do not ship Spotify.** Keep the private harness, ship 0.8.1 with the Apple Music fixes | No Spotify risk |
 
-Never built without explicit written approval of that function: channel-points rewards, overlays,
-OBS sources, audio routing, public now-playing, automatic queueing, chat replies that carry
-Spotify title, artist or artwork, payments.
+**One more gate for building with Claude:** Developer Terms §IV.4 lets Spotify documentation and
+API material go into an AI coding tool only if the provider keeps nothing past the session, does
+not train on it and passes nothing on. The owner confirms that the Claude plan and settings in use
+meet those three conditions before the Spotify-specific code is written. Otherwise the owner
+writes or reviews that part themselves outside the tool. Without that confirmation, only the
+provider-neutral parts (engine, storage, deletion, interface states) are built with Claude.
+
+## 1. Scope
+
+0.9.0 is **Spotify as a second music service, using the streamer's own Spotify app**. It is opt-in.
+Apple Music stays the default and works exactly as in 0.8.0.
+
+**In:**
+
+- the Spotify Client ID setting and a setup guide;
+- sign-in (PKCE) and Disconnect with deletion;
+- search and Spotify link lookup;
+- the same request rules as Apple Music;
+- Add to Queue (append);
+- a read-only check of playback and the queue while a request waits;
+- in-app states with attribution;
+- chat replies and `!song` / `!np` / `!queue` within the display choice in section 3.
+
+**Out:**
+
+- skip, pause, resume, playlists, device transfer;
+- overlays, OBS sources, an upload server;
+- channel-points rewards and Bits;
+- a region proxy;
+- any paid tier, ads or donations tied to the Spotify feature (Policy §IV.2);
+- a Spindle-owned Client ID.
+
+**Release name:** "Spotify support (bring your own Spotify app)". Never "approved by Spotify",
+"official", or a claim that Spotify endorses Spindle.
 
 ## 2. How Spotify differs from Apple Music
 
@@ -42,7 +102,18 @@ interface must say them honestly.
 
 The 0.8.0 design stays: the Lead-in serif brand, Now, Studio, Activity, Settings, Stats, Listen,
 Mini and Micro, tray focus safety, and the 1100 × 700 minimum window. Spotify appears only in an
-approved build. An existing installation keeps Apple Music until the streamer changes it.
+build where the owner has chosen A (after the answer) or B in section 0. An existing installation
+keeps Apple Music until the streamer changes it.
+
+**Setting up Spotify.** Settings → Spotify shows a short guide, like the Twitch one:
+
+1. create an app in the Spotify Developer Dashboard, with redirect `http://127.0.0.1:<port>/callback`;
+2. tick Web API;
+3. paste the Client ID (no secret is ever asked for);
+4. Connect.
+
+The guide says plainly that this makes the streamer a Spotify developer under Spotify's Developer
+Terms, that Spotify Premium is required, and that Spotify has not approved or endorsed Spindle.
 
 **Choosing a service.** Settings → Music service shows two rows: Apple Music (current) and Spotify.
 Choosing Spotify opens a short Lead-in style panel: what Spindle will do (add to the end of your
@@ -52,7 +123,7 @@ requests stay with the service they were made for; they are never moved across.
 
 **Connecting.** Connect opens the system browser on Spotify's consent page. Spindle shows "Waiting
 for Spotify in your browser" with **Cancel**, and gives up after a few minutes. Success shows the
-account's display name only if the approval allows it; otherwise "Spotify connected". Failure says
+message "Spotify connected". Spindle reads no profile data, so it shows no account name. Failure says
 what happened and offers **Try again**.
 
 **Now.** The header names the service: "Spotify · Desk speakers" (an invented device). With no
@@ -63,49 +134,66 @@ Sending, **Accepted** ("Spotify received it. Spindle can't see where it went yet
 queue** when a queue read finds it. An add with no answer shows **Not sure it arrived** with Check
 queue, Mark played and Mark resolved. It is never resent automatically.
 
-**Artwork and attribution.** If artwork is allowed, it is shown as delivered, uncropped, with no
-colour taken from it: the atmosphere behind the window uses a neutral Spindle palette for Spotify
+**Artwork and attribution.** Artwork is shown as delivered, uncropped, with no colour taken
+from it (Policy §II.5 asks for metadata and cover art alongside playback): the atmosphere behind the window uses a neutral Spindle palette for Spotify
 tracks. Each Spotify item links to its Spotify page and carries the attribution the brand
 guidelines require. Spotify content is not shown beside Apple Music content.
 
 **Stats and history.** For Spotify, Stats counts requests and outcomes only (for example "12
-requests, 10 accepted, 1 not sure, 1 refused"). It keeps no song titles over time unless the
-approval allows it. A finished Spotify request is reduced to its outcome after a short retention
+requests, 10 accepted, 1 not sure, 1 refused"). It keeps no song titles over time (Terms §IV.3:
+no indefinite storage). A finished Spotify request is reduced to its outcome after a short retention
 period.
 
 **Disconnect.** Settings → Spotify → **Disconnect and delete**. It stops all Spotify traffic at
 once, deletes the sign-in from Credential Manager, deletes Spotify request rows and cached
 artwork, and reports what was deleted. If any step fails, it says which and offers Try again.
 
-**Chat.** `!sr` keeps working for Spotify only if the approval covers Twitch requests. Replies
-that contain the title and artist, and `!song`, `!np` and `!queue`, which post them to chat, are
-enabled for Spotify only if the approval allows showing that data to viewers. Otherwise the reply
-is neutral: "Request #14 received."
+**Chat.** `!sr` works for Spotify as for Apple Music. Replies containing the title and artist,
+and `!song`, `!np` and `!queue`, which post them to chat, follow one setting: **Song names in
+chat**. It is on for Apple Music as in 0.8.0. For Spotify the owner picks the default in section
+0, because posting Spotify metadata to a public chat is part of the §III.5 / §III.10 question.
+With it off, the reply is neutral: "Request #14 received."
 
-## 4. Implementation outline, after approval only
+## 4. Implementation, one pass, after the owner's decision in section 0
 
-One pass, limited to the written scope:
-
-1. **Provider.** A Spotify provider behind the existing `MusicProvider` contract, using the
-   approved app's single Client ID. The personal harness stays in `experiments/` and is not
-   imported. Rate limits honour `Retry-After` on every endpoint, with one shared pause.
+1. **Provider.** A Spotify provider in `spindle/providers/`, behind the existing `MusicProvider`
+   contract. It is written for production from the qualified harness logic (sign-in, tokens,
+   transport, limits) rather than importing `experiments/`, which stays unpackaged. It uses the
+   streamer's own Client ID. Rate limits honour `Retry-After` on every endpoint, with one shared
+   pause. Search sends no `market` (the 13 December finding).
 2. **Sign-in.** Authorization Code with PKCE (S256), `state`, a verified loopback redirect, a
-   timeout and cancellation. Only the approved scopes. The refresh token goes to Credential
-   Manager under a Spindle Spotify entry, separate from Twitch and from the personal harness.
+   timeout and cancellation. Three scopes only: read playback state, read the currently playing
+   track, modify playback state (for Add to Queue). The refresh token goes to Credential Manager
+   under a Spindle Spotify entry keyed by Client ID, separate from Twitch and from the harness.
+   Changing the Client ID deletes the old entry.
    Access tokens stay in memory. One refresh at a time; `invalid_grant` asks the streamer to
    sign in again without looping; network errors and `invalid_client` keep the stored token.
 3. **Engine.** The durable request engine, uncertainty quarantine and token-guarded attempts are
    reused unchanged. Requests stay with their original provider. A provider switch is one
    transaction.
-4. **Data.** Spotify rows are marked with their provider and pruned to outcome-only records after
-   the approved retention period. Backups taken after a disconnect contain no Spotify rows.
-   Restoring an older backup removes Spotify rows when the account was disconnected since.
-5. **Documents.** Privacy notice and end-user terms, written to Spotify's requirements and
-   reviewed by the owner.
-6. **Qualification.** One full test run and CI on the exact candidate, one 2 to 4 hour synthetic
-   soak with no Spotify calls, an owner-led Apple Music live check, owner-led Spotify checks
-   within the written scope, then the release review. Nothing is published without the owner's
-   approval.
+4. **Data.** Spotify rows are marked with their provider and reduced to outcome-only records once
+   finished, with a short retention period for the song details (proposed: end of session).
+   **Disconnect and delete** stops Spotify traffic, deletes the credential and Spotify rows, and
+   rewrites or removes backups that contain them, well within the five days of Terms §V.8. It
+   verifies the deletion and reports any failure. Restoring an older backup removes Spotify rows
+   when the account was disconnected since.
+5. **Blockers from the review** (section 5.3): provider error wording, the Apple Music attempt
+   lock, a schema step older versions refuse cleanly, Stats per provider, `!unrequest` by
+   provider, diagnostics without Spotify content.
+6. **Documents.**
+   - A privacy notice shown before connecting Spotify (Terms §V.12).
+   - An end-user agreement with Spotify's required clauses (§V.11): warranty disclaimers for
+     Spotify, no derivative works, no reverse engineering, Spindle responsible for its product,
+     Spotify as a third-party beneficiary.
+   - README and release notes without any approval or endorsement claim.
+   - The owner reviews all three.
+7. **Qualification.**
+   - One full test run and CI on the exact candidate.
+   - One 2 to 4 hour synthetic soak, with no Spotify calls, compared with 0.8.0.
+   - An owner-led Apple Music live check, which also covers the stale-menu fix and rc2's retry.
+   - An owner-led Spotify check on the owner's own Personal app and account: one or two manual
+     requests, Disconnect, and the deletion check.
+   - Then the release review. Nothing is published without the owner's approval.
 
 ## 5. Delta plan and provider-neutral work
 
