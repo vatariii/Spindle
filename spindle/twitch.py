@@ -38,7 +38,7 @@ WELCOME_TIMEOUT_SECONDS = 30
 _TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
 _HELIX_URL = 'https://api.twitch.tv/helix/'
 _EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws'
-_COMMANDS = frozenset({'!song', '!np', '!sr', '!request', '!queue', '!unrequest', '!remove'})
+_COMMANDS = frozenset({'!song', '!np', '!sr', '!request', '!queue', '!unrequest', '!remove', '!block', '!unblock'})
 # Helix calls repeated once after a 401 and a token refresh. A 401 means Twitch refused the
 # call before acting on it, so the repeat cannot double anything: GETs are safe, Twitch
 # keeps one subscription per type and session, and a refused chat message was never posted.
@@ -345,11 +345,14 @@ class TwitchClient:
         # Mods remain moderators but do not inherit broadcaster exemptions.
         is_broadcaster = bool(self.user_id and sender_id == self.user_id)
         is_moderator = is_broadcaster or bool({'moderator', 'broadcaster'} & badges)
+        # Roles for request limits, from Twitch's badges only (a founder is a subscriber).
+        roles = frozenset(({'subscriber'} if {'subscriber', 'founder'} & badges else set())
+                          | ({'vip'} if 'vip' in badges else set()))
         self.on_message(f'Received from @{sender_name}: {message}')
         try:
             response = await asyncio.to_thread(
                 self.engine.handle, sender_id, sender_name, message,
-                is_moderator, is_broadcaster,
+                is_moderator, is_broadcaster, roles,
             )
         except Exception as exc:
             self.on_status(f'Could not process {command}: {str(exc)[:160]}')
@@ -525,6 +528,8 @@ class TwitchClient:
             identity = await asyncio.to_thread(self._helix, 'GET', 'users')
             user = identity['data'][0]
             self.user_id, self.user_name = user['id'], user['login']
+            # The broadcaster is never a viewer the blocklist can stop.
+            getattr(self.engine, 'broadcaster_ids', set()).add(str(self.user_id))
             await self._listen()
         except asyncio.CancelledError:
             if self.running:

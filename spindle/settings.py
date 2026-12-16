@@ -80,6 +80,28 @@ class Settings:
     compaction_pending: bool = False
     # Twitch logins saved for a previous Client ID that Credential Manager would not delete; retried at start.
     twitch_undeleted_logins: list = field(default_factory=list)
+    # Limits for subscribers and VIPs, from the badges Twitch sends with each message (never from what
+    # a viewer types). -1 means "the same as everyone". Precedence: broadcaster (no limits), then VIP,
+    # then subscriber, then everyone; a VIP value left at -1 falls back to the subscriber value (for a
+    # subscribed VIP), then to everyone's. Moderators follow everyone's limits, as before.
+    subscriber_max_per_viewer: int = -1
+    subscriber_cooldown_seconds: int = -1
+    vip_max_per_viewer: int = -1
+    vip_cooldown_seconds: int = -1
+    # Take viewers' requests only while Twitch says the stream is live. Off by default.
+    live_only: bool = False
+
+    def limits_for(self, roles=()) -> tuple[int, int]:
+        """(requests per viewer, cooldown seconds) for a viewer with these Twitch roles."""
+        per_viewer, cooldown = self.max_per_viewer, self.cooldown_seconds
+        for role, n, wait in (('subscriber', self.subscriber_max_per_viewer, self.subscriber_cooldown_seconds),
+                              ('vip', self.vip_max_per_viewer, self.vip_cooldown_seconds)):   # later wins
+            if role in roles:
+                if isinstance(n, int) and not isinstance(n, bool) and n >= 1:
+                    per_viewer = n
+                if isinstance(wait, int) and not isinstance(wait, bool) and wait >= 0:
+                    cooldown = wait
+        return per_viewer, cooldown
 
     @property
     def effective_focus_handoff(self) -> bool:

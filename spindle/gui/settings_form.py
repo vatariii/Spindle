@@ -28,6 +28,26 @@ GAME_SAFE_NOTE = (
 TWITCH_NOTE = ('Connect a Twitch application registered as a Public Client. Spindle never needs a client secret. '
                'Register at dev.twitch.tv/console/apps; Device Code authorization runs in your browser.')
 BROADCASTER_NOTE = ('The broadcaster has unlimited requests and no cooldown. Viewer and moderator limits still apply.')
+ROLE_NOTE = ('Taken from the badges Twitch sends with each message, never from what a viewer types. A VIP who is '
+             'also a subscriber gets the VIP value where one is set. The broadcaster has no limits.')
+LIVE_NOTE = ("Viewers' requests are taken only while Twitch says your stream is live. While Spindle cannot tell, "
+             'requests wait and chat is told why. You can still add requests from Spindle to test.')
+SAME = 'Same as everyone'
+
+# Role limits: in Settings, -1 means "the same as everyone"; the form shows that as the lowest value.
+ROLE_SPINS = ('subscriber_max_per_viewer', 'subscriber_cooldown_seconds', 'vip_max_per_viewer', 'vip_cooldown_seconds')
+
+
+def _role_to_form(key, value):
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return 0 if key.endswith('per_viewer') else -1
+    return value
+
+
+def _role_from_form(key, value):
+    if key.endswith('per_viewer'):
+        return -1 if value < 1 else value
+    return -1 if value < 0 else value
 
 
 class CoreSettingsForm(QObject):
@@ -56,6 +76,16 @@ class CoreSettingsForm(QObject):
         self.allow_focus_handoff.setAccessibleName('Compatibility mode')
         self.background_alpha = Switch()
         self.background_alpha.setAccessibleName('Background delivery')
+        self.role_spins = {
+            'subscriber_max_per_viewer': self._spin(0, 15, '', 'Subscriber requests per viewer', SAME),
+            'subscriber_cooldown_seconds': self._spin(-1, 3600, ' sec', 'Subscriber cooldown', SAME),
+            'vip_max_per_viewer': self._spin(0, 15, '', 'VIP requests per viewer', SAME),
+            'vip_cooldown_seconds': self._spin(-1, 3600, ' sec', 'VIP cooldown', SAME),
+        }
+        for box in self.role_spins.values():
+            box.setMinimumWidth(170)
+        self.live_only = Switch()
+        self.live_only.setAccessibleName('Only while live')
         for w in (self.client,):
             w.setFont(fonts.font('body'))
         self.load(settings)
@@ -69,16 +99,18 @@ class CoreSettingsForm(QObject):
         self.allow_focus_handoff.toggled.connect(
             lambda enabled: self.background_alpha.setChecked(False) if enabled else None)
         # Qt sends the new value with each change; edited carries none, so drop it.
-        for w in (self.max_queue, self.per_viewer, self.cooldown, self.duration):
+        for w in (self.max_queue, self.per_viewer, self.cooldown, self.duration, *self.role_spins.values()):
             w.valueChanged.connect(lambda _value: self.edited.emit())
         self.client.textEdited.connect(lambda _text: self.edited.emit())
         for w in self.switches():
             w.toggled.connect(lambda _on: self.edited.emit())
 
-    def _spin(self, low, high, suffix, name):
+    def _spin(self, low, high, suffix, name, special=''):
         box = QSpinBox()
         box.setRange(low, high)
         box.setSuffix(suffix)
+        if special:
+            box.setSpecialValueText(special)      # shown at the lowest value
         box.setFont(fonts.font('number_small', 13))
         box.setAccessibleName(name)
         box.setAlignment(Qt.AlignmentFlag.AlignRight)
@@ -87,14 +119,15 @@ class CoreSettingsForm(QObject):
 
     def switches(self):
         return (self.enabled, self.native_queue_enabled, self.protect_foreground, self.allow_focus_handoff,
-                self.background_alpha)
+                self.background_alpha, self.live_only)
 
     def load(self, settings):
         self.settings = settings
         self._show(settings, only_changed=False)
 
     def _show(self, settings, only_changed: bool):
-        widgets = (self.client, self.max_queue, self.per_viewer, self.cooldown, self.duration) + self.switches()
+        widgets = ((self.client, self.max_queue, self.per_viewer, self.cooldown, self.duration)
+                   + tuple(self.role_spins.values()) + self.switches())
         wanted = self._values_of(settings)
         current = self._values()
         for w in widgets:
@@ -107,6 +140,8 @@ class CoreSettingsForm(QObject):
             'protect_foreground': self.protect_foreground.setChecked,
             'background_delivery_alpha': self.background_alpha.setChecked,
             'allow_focus_handoff': self.allow_focus_handoff.setChecked,
+            'live_only': self.live_only.setChecked,
+            **{key: (lambda v, box=box: box.setValue(v)) for key, box in self.role_spins.items()},
         }
         for key, setter in setters.items():
             if not only_changed or current[key] != wanted[key]:
@@ -127,6 +162,8 @@ class CoreSettingsForm(QObject):
             'native_queue_enabled': settings.native_queue_enabled, 'protect_foreground': settings.protect_foreground,
             'background_delivery_alpha': settings.background_delivery_alpha,
             'allow_focus_handoff': settings.allow_focus_handoff and not settings.protect_foreground,
+            'live_only': bool(getattr(settings, 'live_only', False)),
+            **{key: _role_to_form(key, getattr(settings, key, -1)) for key in ROLE_SPINS},
         }
 
     def _values(self) -> dict:
@@ -138,6 +175,8 @@ class CoreSettingsForm(QObject):
             'protect_foreground': self.protect_foreground.isChecked(),
             'background_delivery_alpha': self.background_alpha.isChecked(),
             'allow_focus_handoff': self.allow_focus_handoff.isChecked(),
+            'live_only': self.live_only.isChecked(),
+            **{key: box.value() for key, box in self.role_spins.items()},
         }
 
     def edited_values(self) -> dict:
@@ -157,7 +196,9 @@ class CoreSettingsForm(QObject):
         Fields named in ``skip`` are left as they are (a Client ID that is not one, for example)."""
         edited = {k: v for k, v in self.edited_values().items() if k not in skip}
         for key, value in edited.items():
-            if key != 'allow_focus_handoff':
+            if key in ROLE_SPINS:
+                setattr(settings, key, _role_from_form(key, value))
+            elif key != 'allow_focus_handoff':
                 setattr(settings, key, value)
         if edited.keys() & {'allow_focus_handoff', 'protect_foreground', 'background_delivery_alpha'}:
             settings.allow_focus_handoff = (
@@ -189,7 +230,8 @@ class CoreSettingsForm(QObject):
                   'cooldown_seconds': self.cooldown, 'max_duration_minutes': self.duration,
                   'requests_enabled': self.enabled, 'native_queue_enabled': self.native_queue_enabled,
                   'protect_foreground': self.protect_foreground, 'background_delivery_alpha': self.background_alpha,
-                  'allow_focus_handoff': self.allow_focus_handoff}[key]
+                  'allow_focus_handoff': self.allow_focus_handoff, 'live_only': self.live_only,
+                  **self.role_spins}[key]
         widget.blockSignals(True)
         if key == 'twitch_client_id':
             widget.setText(value)
@@ -214,7 +256,7 @@ class CoreSettingsForm(QObject):
         return any(getattr(probe, k) != getattr(settings, k) for k in (
             'twitch_client_id', 'max_queue', 'max_per_viewer', 'cooldown_seconds', 'max_duration_minutes',
             'requests_enabled', 'native_queue_enabled', 'protect_foreground', 'background_delivery_alpha',
-            'allow_focus_handoff'))
+            'allow_focus_handoff', 'live_only', *ROLE_SPINS))
 
     # Rows: (group, key, title, description, widget)
     def rows(self):
@@ -229,6 +271,15 @@ class CoreSettingsForm(QObject):
             ('rules', 'cooldown', 'Request cooldown', 'Time a viewer waits between requests. ' + BROADCASTER_NOTE,
              self.cooldown),
             ('rules', 'duration', 'Max song length', 'Longer songs are declined in chat.', self.duration),
+            ('rules', 'sub_per_viewer', 'Subscribers: per viewer', 'How many songs a subscriber can have waiting. '
+             + ROLE_NOTE, self.role_spins['subscriber_max_per_viewer']),
+            ('rules', 'sub_cooldown', 'Subscribers: cooldown', 'Time a subscriber waits between requests.',
+             self.role_spins['subscriber_cooldown_seconds']),
+            ('rules', 'vip_per_viewer', 'VIPs: per viewer', 'How many songs a VIP can have waiting.',
+             self.role_spins['vip_max_per_viewer']),
+            ('rules', 'vip_cooldown', 'VIPs: cooldown', 'Time a VIP waits between requests.',
+             self.role_spins['vip_cooldown_seconds']),
+            ('rules', 'live_only', 'Only while live', LIVE_NOTE, self.live_only),
             ('delivery', 'native', 'Automatically add Twitch requests to Apple Music Up Next',
              'No approval step: requests go to Apple Music in the order they arrive.', self.native_queue_enabled),
             ('delivery', 'protect', 'Protect active apps (game-safe mode)',

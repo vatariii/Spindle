@@ -98,6 +98,9 @@ class AutoQueueService:
         self._last_check_at = {}        # request id -> clock() of its last read-only check
         self._next_sweep = 0.0
         self._next_prune = 0.0
+        # The streamer's blocklist, checked again just before a waiting request is sent: a callable
+        # taking the request and returning a reason it is blocked, or None (spindle.policy).
+        self.policy_check = None
         self._signed_out_said = False   # the "not signed in" sentence was given (said once per sign-out)
         self._health = _fresh_health()
         self.worker_id = uuid.uuid4().hex[:12]
@@ -390,6 +393,8 @@ class AutoQueueService:
 
         # Preserve FIFO; never bypass an earlier request that's still pending.
         request = pending[0]
+        if self._blocked_now(request):
+            return
         request_id = request.id
         now = time.monotonic()
         deadline = self.next_retry.get(request_id, 0)
@@ -541,6 +546,26 @@ class AutoQueueService:
             self.on_change()
         self._forget(request.id)
         return False
+
+    def _blocked_now(self, request) -> bool:
+        """A waiting request that a blocklist rule added after it was taken now matches: it is set aside,
+        not sent (the streamer can see why, and wake it after unblocking). Only for a request that was
+        never sent; an uncertain or sent one is never changed. Returns True when it was set aside."""
+        check = self.policy_check
+        if check is None or request.status != 'pending' or request.delivery_outcome == 'uncertain':
+            return False
+        try:
+            reason = check(request)
+        except Exception:
+            # A blocklist problem never stops delivery of requests that were accepted under it.
+            return False
+        if not reason:
+            return False
+        if self.store.set_aside(request.id, f'Blocked after it was requested: {reason} Not sent.'):
+            self.on_status(f'Not sent: {request.title} — {request.artist}. {reason}')
+            self.on_change()
+        self._wait(0.1)
+        return True
 
     def _forget(self, request_id):
         self._placed_while.pop(request_id, None)
@@ -837,6 +862,8 @@ class AutoQueueService:
             self._wait(2)
             return
         request = pending[0]        # FIFO: never bypass an earlier request
+        if self._blocked_now(request):
+            return
         now = self.clock()
         deadline = max(self.next_retry.get(request.id, 0), self._pause_ends(session, now))
         if now < deadline:

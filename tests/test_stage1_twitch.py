@@ -109,7 +109,7 @@ class Engine:
         self.finished = threading.Event()
         self.handled = []
 
-    def handle(self, sender_id, sender_name, message, is_moderator, is_broadcaster):
+    def handle(self, sender_id, sender_name, message, is_moderator, is_broadcaster, roles=()):
         if 'slow' in message:
             self.started.set()
             assert self.gate.wait(5), 'the test never released the slow search'

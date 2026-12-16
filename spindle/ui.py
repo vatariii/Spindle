@@ -29,6 +29,7 @@ from .native_queue import NativeQueueBridge, played_track_match
 from .providers.session import ProviderSession, ensure_usable
 from .queue_store import QueueStore, StoreMigrationError
 from .settings import Settings, data_dir
+from .policy import Blocklist
 from .twitch import TwitchClient
 from .gui import anim, brand, data as views, fonts, theme
 from .gui.anim import MOTION
@@ -175,6 +176,13 @@ class SpindleWindow(QMainWindow):
         self.provider_session.provider.now_playing = self.engine.get_current
         self.engine.deferred_native_delivery = True
         self.engine.on_request_accepted = self.auto_queue.wake
+        # The streamer's blocklist: one for chat, the request box and Channel Points, checked again
+        # just before a waiting request is sent.
+        self.blocklist = given('blocklist') or Blocklist()
+        self.engine.policy = self.blocklist
+        self.auto_queue.policy_check = self.engine.request_block_reason
+        # Called with the ids of requests removed by Clear Pending (Channel Points refunds listen here).
+        self.cleared_listeners = []
         make_monitor = given('make_monitor') or (lambda on_track, on_status, on_details=None: PlaybackMonitor(
             on_track, on_status, on_details, apple_factory=AppleMusicMonitor))
         self.monitor = make_monitor(self.on_media, self.bus.status.emit, on_details=self.on_media_details)
@@ -617,11 +625,23 @@ class SpindleWindow(QMainWindow):
 
     def rules_summary(self):
         s = self.settings
-        return [('Requests in chat', 'Open' if s.requests_enabled else 'Closed'),
+        rows = [('Requests in chat', 'Open' if s.requests_enabled else 'Paused'),
+                ('Sending', 'On' if s.native_queue_enabled else 'Paused'),
                 ('Per viewer', f'{s.max_per_viewer} waiting'),
-                ('Cooldown', f'{s.cooldown_seconds} seconds'),
-                ('Longest song', f'{s.max_duration_minutes} minutes'),
-                ('Max pending', str(s.max_queue))]
+                ('Cooldown', f'{s.cooldown_seconds} seconds')]
+        for role, word in (('subscriber', 'Subscribers'), ('vip', 'VIPs')):
+            n, wait = s.limits_for({role})
+            if (n, wait) != (s.max_per_viewer, s.cooldown_seconds):
+                rows.append((word, f'{n} waiting, {wait} s cooldown'))
+        rows += [('Longest song', f'{s.max_duration_minutes} minutes'),
+                 ('Max pending', str(s.max_queue))]
+        if s.live_only:
+            live = {True: 'live now', False: 'offline: viewers wait', None: 'not known yet: viewers wait'}
+            rows.append(('Only while live', live.get(self.engine.stream_live, 'not known yet')))
+        counts = self.blocklist.counts()
+        if any(counts.values()):
+            rows.append(('Blocked', ', '.join(f'{n} {k}{"s" if n != 1 else ""}' for k, n in counts.items() if n)))
+        return rows
 
     def chat_message_for(self, v):
         if not v.viewer:
@@ -1549,6 +1569,66 @@ class SpindleWindow(QMainWindow):
         if accepted:
             self.apply_core_settings()
 
+    # ------------------------------------------------------------------ request controls (Studio)
+
+    def set_intake_open(self, open_: bool) -> None:
+        """Requests open or paused: whether new requests are taken. Waiting requests still go out."""
+        self.settings.requests_enabled = bool(open_)
+        self.settings.save()
+        self.log('Requests are open again.' if open_ else
+                 'Requests are paused: new requests in chat are refused. Waiting requests still go out.')
+        self.settings_page.sync_from_settings()
+        self.refresh_queue()
+
+    def set_sending(self, on: bool) -> None:
+        """Sending on or paused: whether waiting requests go to the music service. Intake is unchanged.
+        A request already being sent finishes; nothing more starts until sending is resumed."""
+        self.settings.native_queue_enabled = bool(on)
+        self.settings.save()
+        self.apply_core_settings()
+
+    def _clearable_count(self) -> int:
+        """How many requests Clear Pending would remove, read without waiting for a writer (the same
+        condition as QueueStore.clearable, on the read-only connection the interface uses)."""
+        active = self.history.active()
+        if active is None:
+            return 0                     # unreadable for a moment: the button waits for the next refresh
+        name = self.provider_session.name
+        return sum(r.status == 'pending' and r.delivery_outcome != 'uncertain' and r.provider == name
+                   for r in active)
+
+    def clear_waiting(self) -> list[int]:
+        """Clear Pending: after a preview and a confirmation, remove every request of the active service
+        that was never sent. Requests being sent, sent, accepted, confirmed, quarantined or uncertain are
+        never touched, and nothing is removed from the music service's own queue."""
+        player = self.player_name()
+        waiting = self.store.clearable(self.provider_session.name)
+        if not waiting:
+            self.log('No waiting requests to clear.')
+            return []
+        n = len(waiting)
+        shown = '\n'.join(f'• {r.title} — {r.artist} (@{r.viewer_name})' for r in waiting[:5])
+        if n > 5:
+            shown += f'\n…and {n - 5} more'
+        if not self.confirm(f'Clear {n} waiting request{"s" if n != 1 else ""}?',
+                            f'{"These requests have" if n != 1 else "This request has"} not been sent to {player} '
+                            'and will be removed from Spindle.\n\n' + shown,
+                            'Clear waiting',
+                            detail=f'Requests already sent, or being sent, stay where they are, and nothing is '
+                                   f'removed from {player}.'):
+            return []
+        removed = self.store.clear_pending([r.id for r in waiting])
+        kept = n - len(removed)
+        self.log(f'Cleared {len(removed)} waiting request{"s" if len(removed) != 1 else ""}.'
+                 + (f' {kept} had started sending meanwhile and {"were" if kept != 1 else "was"} kept.' if kept else ''))
+        for listener in list(self.cleared_listeners):
+            try:
+                listener(removed)
+            except Exception as exc:          # a listener's problem never undoes the clear
+                self.log(f'After clearing: {exc}')
+        self.refresh_queue()
+        return removed
+
     def apply_core_settings(self):
         """What open_settings did after the dialog was accepted (shared with the Settings page)."""
         self._twitch_client_id_applied()
@@ -1713,6 +1793,8 @@ class SpindleWindow(QMainWindow):
             line.set('attention', 'bad', f'{looks} {"needs" if looks == 1 else "need"} a look' if looks else '', link=True)
             line.set('requests', 'ok' if self.settings.requests_enabled else 'wait',
                      'Requests open' if self.settings.requests_enabled else 'Requests closed')
+        self.studio_page.set_controls(self.settings.requests_enabled, self.settings.native_queue_enabled,
+                                      self._clearable_count(), self.player_name())
         if self.listen_window is not None:
             self.listen_window.signals.set('twitch', twitch[0], twitch[1], False, twitch[3])
             self.listen_window.signals.set('delivery', *delivery)

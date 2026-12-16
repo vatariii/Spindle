@@ -1,0 +1,299 @@
+"""The streamer's blocklist: artists, songs and viewers who are not taken as requests.
+
+One policy for every way a request comes in (chat, the request box in Spindle, and Channel Points),
+whichever music service is in use. It is kept in ``blocklist.json`` beside the settings, written in
+one step so a crash never leaves half a file.
+
+Matching is exact after normalising, never a substring, so blocking "Halo" never blocks "Halo Halo"
+or every song with "halo" in it:
+
+* **Artist**: the whole credited artist, or one of the names in a credit joined by ",", "&",
+  "feat." or "ft." ("Beyoncé & JAY-Z" is caught by a rule for JAY-Z), or a name in the title's
+  "(feat. ...)" part.
+* **Song**: the music service's own song ID (meaningful only within that service), or the exact
+  title and artist, which also catches the same song from another service.
+* **Viewer**: the Twitch user ID, which stays the same when they rename. The name is kept only to
+  show the rule to the streamer and is updated when they are seen under a new one.
+
+Normalising: Unicode compatibility forms, case-folding, accents dropped from Latin letters only
+("Beyonce" matches "Beyoncé"; Japanese voicing marks and other scripts are left as they are),
+apostrophes removed and other punctuation treated as a space.
+
+The broadcaster and the request box are never blocked as viewers, but their requests still follow
+the artist and song rules: the streamer's exemption from limits is not an exemption from content
+rules. A rule added after a request was taken stops it at delivery if nothing was sent yet; a request
+already sent, or whose sending is uncertain, is never changed.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+import unicodedata
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from .settings import data_dir, write_atomically
+
+_log = logging.getLogger(__name__)
+
+KINDS = ('artist', 'song', 'viewer')
+FILE_NAME = 'blocklist.json'
+MAX_RULES = 5000                # far more than any streamer needs; keeps the file and checks small
+MAX_LABEL_CHARS = 200
+MAX_REASON_CHARS = 200
+# Viewer ids that are never viewers: the request box in Spindle.
+LOCAL_IDS = frozenset({'local'})
+
+_APOSTROPHES = re.compile(r"['‘’ʼ`´]")
+_CREDIT_SPLIT = re.compile(r'\s*(?:,|&|\bfeat\.?(?=\s)|\bft\.?(?=\s)|\bfeaturing\b)\s*', re.IGNORECASE)
+_FEATURED = re.compile(r'[(\[]\s*(?:feat\.?|ft\.?|featuring|with)\s+([^)\]]+)[)\]]', re.IGNORECASE)
+
+
+def _is_latin_base(ch: str) -> bool:
+    return ch.isascii() or 'LATIN' in unicodedata.name(ch, '')
+
+
+def normalize(text) -> str:
+    """The form two names are compared in. Empty for anything with no letters or digits."""
+    text = unicodedata.normalize('NFKC', str(text or '')).casefold()
+    text = _APOSTROPHES.sub('', text)
+    out, base = [], ''
+    for ch in unicodedata.normalize('NFD', text):
+        cat = unicodedata.category(ch)
+        if cat.startswith('M'):
+            if base and _is_latin_base(base):
+                continue            # an accent on a Latin letter: dropped
+            out.append(ch)          # a mark in another script is part of the letter: kept
+            continue
+        base = ch
+        out.append(ch if (cat[0] in 'LN') else ' ')
+    return ' '.join(unicodedata.normalize('NFC', ''.join(out)).split())
+
+
+def credited_names(artist: str, title: str = '') -> set[str]:
+    """Every name an artist rule can match for a song: the whole credit and each name in it."""
+    names = {normalize(artist)}
+    for part in _CREDIT_SPLIT.split(artist or ''):
+        names.add(normalize(part))
+    for featured in _FEATURED.findall(title or ''):
+        for part in _CREDIT_SPLIT.split(featured):
+            names.add(normalize(part))
+    names.discard('')
+    return names
+
+
+def song_key(title: str, artist: str) -> str:
+    t, a = normalize(title), normalize(artist)
+    return f'{t}␟{a}' if t and a else ''
+
+
+@dataclass
+class Rule:
+    kind: str                     # 'artist', 'song' or 'viewer'
+    key: str                      # normalised name, song key, or Twitch user id
+    label: str                    # what the streamer sees
+    provider: str = ''            # song rules: the service the song ID belongs to
+    track_id: str = ''            # song rules: that service's song ID
+    reason: str = ''
+    added_by: str = ''            # 'Spindle' or 'moderator <name>'
+    added_at: str = ''
+
+    def phrase(self) -> str:
+        """'artist Beyoncé', 'song Halo — Beyoncé', 'viewer @name' (for a sentence)."""
+        return {'artist': 'artist ', 'song': 'song ', 'viewer': 'viewer @'}[self.kind] + self.label
+
+    def describe(self) -> str:
+        kind = {'artist': 'Artist', 'song': 'Song', 'viewer': 'Viewer'}[self.kind]
+        return f'{kind}: {self.label}'
+
+
+@dataclass
+class Match:
+    rule: Rule
+    message: str                  # a short sentence for chat and the request list
+
+
+class BlocklistError(ValueError):
+    """A rule that cannot be added, with a sentence to show."""
+
+
+class Blocklist:
+    """Thread-safe: chat, the interface and the delivery worker use it at the same time."""
+
+    def __init__(self, directory: Path | None = None):
+        self.path = Path(directory or data_dir()) / FILE_NAME
+        self._lock = threading.RLock()
+        self._rules: list[Rule] = []
+        self.load_problem = ''
+        self.listeners = []           # called with no arguments after every change
+        self._load()
+
+    # ------------------------------------------------------------------ storage
+
+    def _load(self):
+        if not self.path.exists():
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding='utf-8'))
+            rules = []
+            for item in raw.get('rules', []):
+                if not isinstance(item, dict) or item.get('kind') not in KINDS or not item.get('key'):
+                    continue
+                known = {k: str(item.get(k) or '') for k in Rule.__dataclass_fields__}
+                rules.append(Rule(**known))
+            self._rules = rules[:MAX_RULES]
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            # Never overwrite a file Spindle could not read: it is kept beside, and the streamer told.
+            aside = self.path.with_name(f'blocklist.unreadable-{time.strftime("%Y%m%d-%H%M%S")}.json')
+            try:
+                os.replace(self.path, aside)
+                self.load_problem = (f'The blocklist could not be read, so Spindle started with an empty one. '
+                                     f'The old file was kept as {aside.name}.')
+            except OSError:
+                self.load_problem = 'The blocklist could not be read, so Spindle started with an empty one.'
+            _log.warning('blocklist unreadable: %s', type(exc).__name__)
+            self._rules = []
+
+    def _save(self):
+        data = {'version': 1, 'rules': [asdict(rule) for rule in self._rules]}
+        write_atomically(self.path, json.dumps(data, indent=2, ensure_ascii=False))
+
+    def _changed(self):
+        for listener in list(self.listeners):
+            try:
+                listener()
+            except Exception:              # a listener's problem never undoes a saved rule
+                _log.exception('blocklist listener failed')
+
+    # ------------------------------------------------------------------ reading
+
+    def rules(self, kind: str | None = None) -> list[Rule]:
+        with self._lock:
+            return [Rule(**asdict(r)) for r in self._rules if kind is None or r.kind == kind]
+
+    def counts(self) -> dict:
+        with self._lock:
+            return {kind: sum(r.kind == kind for r in self._rules) for kind in KINDS}
+
+    def search(self, text: str) -> list[Rule]:
+        """Rules whose label or reason contains ``text`` (for finding a rule, never for matching)."""
+        wanted = normalize(text)
+        rules = self.rules()
+        if not wanted:
+            return rules
+        return [r for r in rules if wanted in normalize(r.label) or wanted in normalize(r.reason)]
+
+    def find(self, kind: str, key: str) -> Rule | None:
+        with self._lock:
+            for rule in self._rules:
+                if rule.kind == kind and rule.key == key:
+                    return Rule(**asdict(rule))
+        return None
+
+    # ------------------------------------------------------------------ matching
+
+    def viewer_match(self, viewer_id: str, viewer_name: str = '') -> Match | None:
+        viewer_id = str(viewer_id or '')
+        if not viewer_id or viewer_id in LOCAL_IDS:
+            return None
+        with self._lock:
+            rule = next((r for r in self._rules if r.kind == 'viewer' and r.key == viewer_id), None)
+            if rule is None:
+                return None
+            if viewer_name and rule.label != viewer_name:
+                # Seen under a new name: the rule follows the ID, and shows the name in use now.
+                rule.label = str(viewer_name)[:MAX_LABEL_CHARS]
+                try:
+                    self._save()
+                except OSError:
+                    pass
+            return Match(Rule(**asdict(rule)), 'Your song requests are blocked in this channel.')
+
+    def track_match(self, provider: str, track_id: str, title: str, artist: str) -> Match | None:
+        names = credited_names(artist, title)
+        key = song_key(title, artist)
+        with self._lock:
+            for rule in self._rules:
+                if rule.kind == 'song' and ((rule.provider == provider and track_id and rule.track_id == track_id)
+                                            or (key and rule.key == key)):
+                    return Match(Rule(**asdict(rule)), f'{title} — {artist} is on the streamer\'s blocklist.')
+            for rule in self._rules:
+                if rule.kind == 'artist' and rule.key in names:
+                    return Match(Rule(**asdict(rule)), f'{rule.label} is on the streamer\'s blocklist.')
+        return None
+
+    def link_match(self, provider: str, track_id: str) -> Match | None:
+        """A song link's ID, checked before anything is looked up."""
+        if not track_id:
+            return None
+        with self._lock:
+            rule = next((r for r in self._rules if r.kind == 'song' and r.provider == provider
+                         and r.track_id == track_id), None)
+        return Match(Rule(**asdict(rule)), 'That song is on the streamer\'s blocklist.') if rule else None
+
+    def request_match(self, request) -> Match | None:
+        """For a saved request (at delivery): the viewer, then the song."""
+        return (self.viewer_match(request.viewer_id)
+                or self.track_match(request.provider, request.track_id, request.title, request.artist))
+
+    # ------------------------------------------------------------------ changing
+
+    def add(self, kind: str, label: str, *, key: str = '', provider: str = '', track_id: str = '',
+            reason: str = '', added_by: str = 'Spindle', title: str = '', artist: str = '') -> tuple[Rule, bool]:
+        """Add a rule; returns (rule, added). Adding one that exists returns it with added False."""
+        if kind not in KINDS:
+            raise BlocklistError('Choose artist, song or viewer.')
+        label = ' '.join(str(label or '').split())[:MAX_LABEL_CHARS]
+        if kind == 'artist':
+            key = normalize(label)
+            if not key:
+                raise BlocklistError('Type an artist name.')
+        elif kind == 'song':
+            key = song_key(title, artist) if (title or artist) else (key or '')
+            if not key and not track_id:
+                raise BlocklistError('A song needs its title and artist.')
+            label = label or f'{title} — {artist}'
+        else:
+            key = str(key or '').strip()
+            if not key:
+                raise BlocklistError('Spindle needs to have seen this viewer in chat to block them.')
+            if key in LOCAL_IDS:
+                raise BlocklistError('The request box in Spindle cannot be blocked.')
+        rule = Rule(kind, key, label, provider if kind == 'song' else '', track_id if kind == 'song' else '',
+                    ' '.join(str(reason or '').split())[:MAX_REASON_CHARS], str(added_by or '')[:80],
+                    time.strftime('%Y-%m-%dT%H:%M:%S'))
+        with self._lock:
+            existing = next((r for r in self._rules if r.kind == kind and key and r.key == key), None)
+            if kind == 'song' and existing is None and track_id:
+                existing = next((r for r in self._rules if r.kind == 'song' and r.provider == provider
+                                 and r.track_id == track_id), None)
+            if existing is not None:
+                return Rule(**asdict(existing)), False
+            if len(self._rules) >= MAX_RULES:
+                raise BlocklistError(f'The blocklist is full ({MAX_RULES} rules). Remove some first.')
+            self._rules.append(rule)
+            try:
+                self._save()
+            except OSError as exc:
+                self._rules.remove(rule)
+                raise BlocklistError(f'The blocklist could not be saved: {exc}') from None
+        self._changed()
+        return Rule(**asdict(rule)), True
+
+    def remove(self, kind: str, key: str) -> Rule | None:
+        with self._lock:
+            rule = next((r for r in self._rules if r.kind == kind and r.key == key), None)
+            if rule is None:
+                return None
+            self._rules.remove(rule)
+            try:
+                self._save()
+            except OSError as exc:
+                self._rules.append(rule)
+                raise BlocklistError(f'The blocklist could not be saved: {exc}') from None
+        self._changed()
+        return rule

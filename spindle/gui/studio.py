@@ -730,6 +730,22 @@ class StudioPage(QWidget):
         self.signals = SignalLine(tokens, keys=('twitch', 'delivery', 'requests'))
         head.addWidget(self.signals)
         left.addLayout(head)
+        # Request controls: taking requests and sending them are separate, and each says what it does.
+        self.controls_row, controls = flow_row(spacing=10)
+        self.intake_state = text('', 'body_strong')
+        self.intake_state.setAccessibleName('Requests')
+        self.intake_button = button('Pause requests', tip='Stop taking new requests. Waiting ones still go out.')
+        self.intake_button.clicked.connect(lambda: ctx.set_intake_open(not ctx.settings.requests_enabled))
+        self.sending_button = button('Pause sending', tip='Stop sending waiting requests to the music service. '
+                                                          'New requests are still taken.')
+        self.sending_button.clicked.connect(lambda: ctx.set_sending(not ctx.settings.native_queue_enabled))
+        self.clear_button = button('Clear waiting…', tip='Remove requests that have not been sent yet. You see '
+                                                         'them listed and confirm first. Nothing already sent is '
+                                                         'touched.')
+        self.clear_button.clicked.connect(lambda: ctx.clear_waiting())
+        for w in (self.intake_state, self.intake_button, self.sending_button, self.clear_button):
+            controls.addWidget(w)
+        left.addWidget(self.controls_row)
         left.addSpacing(6)
         # The search sits at the right end of the tabs, and moves under them when the window is narrow.
         self.tab_row, tabs = flow_row(spacing=22, push_last_right=True)
@@ -978,6 +994,18 @@ class StudioPage(QWidget):
             line.addStretch(1)
             line.addWidget(text(value, 'small'))
             self.rules.addWidget(row)
+
+    def set_controls(self, intake_open: bool, sending_on: bool, waiting: int, player: str) -> None:
+        """Show whether requests are taken and sent, and how many could be cleared."""
+        self.intake_state.setText('Taking requests' if intake_open else 'Requests paused')
+        self.intake_state.setProperty('tone', 'ok' if intake_open else 'wait')
+        self.intake_button.setText('Pause requests' if intake_open else 'Open requests')
+        self.intake_button.setAccessibleName(self.intake_button.text())
+        self.sending_button.setText('Pause sending' if sending_on else f'Resume sending to {player}')
+        self.sending_button.setAccessibleName(self.sending_button.text())
+        self.clear_button.setEnabled(waiting > 0)
+        self.clear_button.setText(f'Clear {waiting} waiting…' if waiting else 'Clear waiting…')
+        self.clear_button.setAccessibleName(self.clear_button.text())
 
     def set_song(self, track, attribution):
         if track is None:

@@ -9,8 +9,9 @@ import time
 from dataclasses import replace
 from threading import Lock, RLock
 from .catalog import (Catalog, CatalogError, CatalogUnavailable, MAX_LINK_CHARS, MAX_REQUEST_CHARS, norm,
-                      split_clean_request, is_song_url)
+                      split_clean_request, is_song_url, apple_song_id)
 from .models import Track
+from .policy import Blocklist, BlocklistError, credited_names, normalize, song_key
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
 from .native_queue import NativeQueueBridge, played_track_match
@@ -27,6 +28,10 @@ SEARCH_RETRY_SECONDS = 10
 CATALOG_PAUSE_SECONDS = 15
 # !remove N refers to the list that person last saw with !queue, kept this long.
 LISTING_KEEP_SECONDS = 30 * 60
+# Display names seen in chat, kept so a moderator's !block user @name finds the Twitch user ID.
+MAX_NAMES_REMEMBERED = 2000
+BLOCK_USAGE = 'Usage: !block artist NAME | !block song (the song playing now) | !block song 2 (a number from !queue) | !block user @name'
+UNBLOCK_USAGE = 'Usage: !unblock artist NAME | !unblock song TITLE - ARTIST | !unblock user @name'
 
 
 class Reply(str):
@@ -73,6 +78,12 @@ class CommandEngine:
         # Keep direct native delivery for existing headless integration tests.
         self.deferred_native_delivery = False
         self.on_request_accepted = lambda request_id: None
+        # The streamer's blocklist (spindle.policy); None only in tests that do not use one.
+        self.policy: Blocklist | None = None
+        # Whether Twitch says the stream is live: True, False, or None when not known.
+        self.stream_live: bool | None = None
+        self._names = {}                    # casefolded display name -> Twitch user ids seen with it
+        self.broadcaster_ids = set()        # the channel's own Twitch user id, once known
 
     def set_current(self, current: Track | None):
         # Clear successfully queued songs only on a *new* playing-track transition.
@@ -111,7 +122,8 @@ class CommandEngine:
             return self._current
 
     def handle(self, user_id: str, user_name: str, message: str,
-               is_moderator=False, is_broadcaster=False) -> str | None:
+               is_moderator=False, is_broadcaster=False, roles=()) -> str | None:
+        """``roles``: the viewer's Twitch roles from the badges Twitch sent ('subscriber', 'vip')."""
         message = message.strip()
         match = re.match(r'^(!\S+)(?:\s+(.*))?$', message, re.DOTALL)
         if not match:
@@ -121,6 +133,16 @@ class CommandEngine:
 
         player = self.session.profile.display_name       # 'Apple Music' by default
         apple = self.session.is_apple
+        if user_id and user_id != 'local':
+            if is_broadcaster:
+                self.broadcaster_ids.add(user_id)
+            else:
+                self._remember(user_id, user_name)
+
+        if command in ('!block', '!unblock'):
+            if not is_moderator:
+                return None                 # like !remove: nothing is said to someone who cannot use it
+            return self._block_command(command, arg, user_name, is_broadcaster)
 
         if command in ('!song', '!np'):
             current = self.get_current()
@@ -156,6 +178,14 @@ class CommandEngine:
                 return 'Song requests are now ' + ('enabled.' if self.settings.requests_enabled else 'disabled.')
             if not self.settings.requests_enabled:
                 return 'Song requests are currently closed.'
+            if self.policy is not None and not is_broadcaster:
+                blocked = self.policy.viewer_match(user_id, user_name)
+                if blocked:
+                    return blocked.message
+            if self.settings.live_only and not is_broadcaster and self.stream_live is not True:
+                if self.stream_live is False:
+                    return 'Song requests open when the stream is live.'
+                return 'Spindle cannot tell yet whether the stream is live, so requests wait until it can.'
             if not arg:
                 return f'Usage: !sr AMEN Beyoncé (or paste a direct {player} song link).'
             try:
@@ -172,11 +202,17 @@ class CommandEngine:
                 if not is_link and len(query) > MAX_REQUEST_CHARS:
                     return (f'That request is too long. Use the song title and artist (up to {MAX_REQUEST_CHARS} '
                             f'characters) or paste {_a(player)} song link.')
+                if is_link and self.policy is not None:
+                    # A blocked song's link is refused before anything is looked up.
+                    blocked = self.policy.link_match(session.name, self._link_id(query))
+                    if blocked:
+                        return blocked.message
+                per_viewer, cooldown = self.settings.limits_for(roles)
                 if not is_broadcaster:
                     # Limits first: a request that would be refused costs no catalog search.
                     self.store.check_admission(
-                        user_id, max_queue=self.settings.max_queue, max_per_viewer=self.settings.max_per_viewer,
-                        cooldown_seconds=self.settings.cooldown_seconds, provider=self.session.name)
+                        user_id, max_queue=self.settings.max_queue, max_per_viewer=per_viewer,
+                        cooldown_seconds=cooldown, provider=self.session.name)
                     held = self._search_hold(user_id)
                     if held:
                         return held
@@ -197,11 +233,17 @@ class CommandEngine:
                 with self.intake_lock:
                     if self.session is not session:
                         return 'Spindle just switched music service. Please send your request again.'
+                    if self.policy is not None:
+                        # Checked with the song found, under the intake lock, so a rule added a moment
+                        # ago applies. The broadcaster's requests follow the content rules too.
+                        blocked = self.policy.track_match(track.provider, track.track_id, track.title, track.artist)
+                        if blocked:
+                            return blocked.message
                     # A Spotify request is stamped with the sign-in it is taken under, read here under
                     # the intake lock, and is only ever sent through that sign-in.
                     request_id, position = self.store.add(track, user_id, user_name,
-                        max_queue=self.settings.max_queue, max_per_viewer=self.settings.max_per_viewer,
-                        cooldown_seconds=self.settings.cooldown_seconds,
+                        max_queue=self.settings.max_queue, max_per_viewer=per_viewer,
+                        cooldown_seconds=cooldown,
                         is_broadcaster=is_broadcaster, sign_in_id=getattr(session, 'sign_in_id', lambda: '')())
                 self.on_change()
                 if self.settings.native_queue_enabled and self.deferred_native_delivery:
@@ -272,6 +314,167 @@ class CommandEngine:
             return f'Removed request {position}: {target.title} — {target.artist}.'
 
         return None
+
+    def _link_id(self, query: str) -> str:
+        """The song ID in a link of the active service, or '' (no lookup is made)."""
+        if self.session.is_apple:
+            return apple_song_id(query) or ''
+        try:
+            from .providers.spotify.links import track_id
+            return track_id(query) or '' if self.session.name == 'spotify' else ''
+        except Exception:
+            return ''
+
+    def _remember(self, user_id: str, user_name: str) -> None:
+        name = (user_name or '').strip().lstrip('@').casefold()
+        if not name:
+            return
+        with self._lock:
+            if name not in self._names and len(self._names) >= MAX_NAMES_REMEMBERED:
+                self._names.pop(next(iter(self._names)))       # the oldest name seen
+            ids = self._names.setdefault(name, [])
+            if user_id not in ids:
+                ids.append(user_id)
+
+    def viewer_ids_named(self, name: str) -> list[str]:
+        """Twitch user IDs seen with this display name: in chat since Spindle started, or on a saved
+        request. More than one means the name changed hands (a rename), so it is ambiguous."""
+        name = (name or '').strip().lstrip('@').casefold()
+        with self._lock:
+            ids = list(self._names.get(name, ()))
+        for viewer_id in self.store.viewer_ids_named(name):
+            if viewer_id not in ids:
+                ids.append(viewer_id)
+        return [i for i in ids if i and i != 'local' and i not in self.broadcaster_ids]
+
+    def waiting_matching(self, kind: str, key: str, provider: str = '', track_id: str = '') -> list:
+        """Requests not yet sent that a new rule would stop at delivery."""
+        out = []
+        for r in self.store.clearable():
+            if kind == 'viewer' and r.viewer_id == key:
+                out.append(r)
+            elif kind == 'artist' and key in credited_names(r.artist, r.title):
+                out.append(r)
+            elif kind == 'song' and ((track_id and r.provider == provider and r.track_id == track_id)
+                                     or (key and song_key(r.title, r.artist) == key)):
+                out.append(r)
+        return out
+
+    def request_block_reason(self, request) -> str | None:
+        """Why a saved request is blocked now, or None (the delivery worker asks just before sending).
+        The broadcaster's own requests follow the song and artist rules only."""
+        if self.policy is None:
+            return None
+        if request.viewer_id in self.broadcaster_ids:
+            match = self.policy.track_match(request.provider, request.track_id, request.title, request.artist)
+        else:
+            match = self.policy.request_match(request)
+        return match.message if match else None
+
+    def _block_command(self, command: str, arg: str, user_name: str, is_broadcaster: bool) -> str:
+        if self.policy is None:
+            return 'The blocklist is not available right now.'
+        words = arg.split()
+        if not words or words[0].casefold() not in ('artist', 'song', 'user', 'viewer'):
+            return BLOCK_USAGE if command == '!block' else UNBLOCK_USAGE
+        kind = {'user': 'viewer'}.get(words[0].casefold(), words[0].casefold())
+        rest = words[1:]
+        confirm = bool(rest) and rest[-1].casefold() == 'confirm' and command == '!block'
+        if confirm:
+            rest = rest[:-1]
+        value = ' '.join(rest).strip()
+        by = 'broadcaster' if is_broadcaster else f'moderator {user_name}'
+        try:
+            if command == '!unblock':
+                return self._unblock(kind, value)
+            target = self._block_target(kind, value)
+            if isinstance(target, str):
+                return target               # a sentence: could not tell what to block
+            label, key, provider, track_id, title, artist = target
+            existing = (self.policy.find(kind, key) if key else None)
+            if existing is None and kind == 'song' and track_id:
+                existing = next((r for r in self.policy.rules('song')
+                                 if r.provider == provider and r.track_id == track_id), None)
+            if existing is not None:
+                return f'{existing.phrase().capitalize()} is already blocked.'
+            waiting = self.waiting_matching(kind, key, provider, track_id)
+            if waiting and not confirm:
+                n = len(waiting)
+                again = f'{command} {words[0]} {value}'.strip()
+                return (f'That would stop {n} waiting request{"s" if n != 1 else ""} from being sent. '
+                        f'To block anyway: {again} confirm')
+            rule, _added = self.policy.add(kind, label, key=key, provider=provider, track_id=track_id,
+                                           added_by=by, title=title, artist=artist)
+        except BlocklistError as exc:
+            return str(exc)
+        self.on_change()
+        note = ''
+        if waiting:
+            n = len(waiting)
+            note = f' {n} waiting request{"s" if n != 1 else ""} will not be sent.'
+        return f'Blocked {rule.phrase()}.{note} Songs already sent stay where they are.'
+
+    def _block_target(self, kind: str, value: str):
+        """(label, key, provider, track_id, title, artist), or a sentence saying what is missing."""
+        if kind == 'artist':
+            if not value:
+                return 'Usage: !block artist NAME'
+            return value, normalize(value), '', '', '', ''
+        if kind == 'viewer':
+            name = value.lstrip('@').strip()
+            if not name:
+                return 'Usage: !block user @name'
+            ids = self.viewer_ids_named(name)
+            if not ids and self.store.viewer_ids_named(name):
+                return 'The broadcaster cannot be blocked.'
+            if not ids:
+                return (f'Spindle has not seen @{name} in chat, so it cannot tell who that is. Block them once '
+                        'they have chatted, or from Spindle.')
+            if len(ids) > 1:
+                return (f'More than one Twitch account has used the name @{name}, so Spindle will not guess. '
+                        'Block them from Spindle.')
+            if self.policy.find('viewer', ids[0]):
+                return f'@{name} is already blocked.'
+            return name, ids[0], '', '', '', ''
+        # A song: the one playing now, or a number from the person's last !queue.
+        if not value:
+            current = self.get_current()
+            if current is None or not current.title:
+                return 'Nothing is playing. Use !block song 2 with a number from !queue.'
+            return (f'{current.title} — {current.artist}', song_key(current.title, current.artist), current.provider,
+                    current.track_id, current.title, current.artist)
+        try:
+            position = int(value)
+        except ValueError:
+            return 'Usage: !block song (the song playing now) or !block song 2 (a number from !queue)'
+        active = self.store.active(self.session.name)
+        if not 1 <= position <= len(active):
+            return 'That request position does not exist.'
+        r = active[position - 1]
+        return f'{r.title} — {r.artist}', song_key(r.title, r.artist), r.provider, r.track_id, r.title, r.artist
+
+    def _unblock(self, kind: str, value: str) -> str:
+        if kind == 'artist':
+            rule = self.policy.remove('artist', normalize(value)) if value else None
+        elif kind == 'viewer':
+            name = value.lstrip('@').strip()
+            rule = None
+            for viewer_id in (self.viewer_ids_named(name) if name else []):
+                rule = self.policy.remove('viewer', viewer_id) or rule
+            if rule is None and name:
+                # A rule whose shown name is this one (they may have been blocked from Spindle).
+                found = [r for r in self.policy.rules('viewer') if r.label.casefold() == name.casefold()]
+                if len(found) == 1:
+                    rule = self.policy.remove('viewer', found[0].key)
+        else:
+            parts = re.split(r'\s+[-—–]\s+', value, maxsplit=1)
+            if not value or len(parts) != 2:
+                return 'Usage: !unblock song TITLE - ARTIST'
+            rule = self.policy.remove('song', song_key(parts[0], parts[1]))
+        if rule is None:
+            return 'That is not on the blocklist.'
+        self.on_change()
+        return f'Unblocked {rule.phrase()}.'
 
     def _is_own_link(self, query: str) -> bool:
         if self.session.is_apple:

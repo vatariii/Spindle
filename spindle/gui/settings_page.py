@@ -20,6 +20,7 @@ from .widgets import Panel, Segmented, Switch, button, clear_scroll, hbox, text,
 GROUPS = (('twitch', 'Twitch', 'twitch', 'Connect Spindle to your channel.'),
           ('music', 'Music service', 'play', 'Where requests go: Apple Music, or Spotify with your own Spotify app.'),
           ('rules', 'Request rules', 'rules', 'Who can request, how often and how long songs can be.'),
+          ('blocklist', 'Blocklist', 'close', 'Artists, songs and viewers whose requests are not taken.'),
           ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
           ('appearance', 'Appearance and artwork', 'appearance', 'How Spindle looks and how the current cover behaves.'),
           ('diagnostics', 'Diagnostics and about', 'folder', 'Reports for troubleshooting, and credits.'))
@@ -204,6 +205,10 @@ class SettingsPage(QWidget):
         # Music service: Apple Music or Spotify (the streamer's own Spotify app).
         from .music_settings import MusicSection
         self.music_section = MusicSection(ctx, self.groups['music'], Row)
+
+        # Blocklist: the same rules moderators change with !block and !unblock.
+        from .blocklist_settings import BlocklistSection
+        self.blocklist_section = BlocklistSection(ctx, self.groups['blocklist'], Row)
 
         # Appearance and artwork (applies at once).
         appearance = self.groups['appearance']

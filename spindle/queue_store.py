@@ -449,6 +449,55 @@ class QueueStore:
         """Pending requests the delivery worker may take, oldest first (not set aside)."""
         return self._select("status='pending' AND delivery_phase<>'set_aside'", provider=provider)
 
+    # Waiting requests the streamer may clear: never sent (status pending), and not put back in line
+    # after an uncertain add (that one may already be in the player's queue).
+    _CLEARABLE = "status='pending' AND delivery_outcome<>'uncertain'"
+
+    def clearable(self, provider: str | None = None) -> list[Request]:
+        """Requests Clear Pending would remove, oldest first: none sent, none in flight, accepted,
+        confirmed, quarantined or uncertain."""
+        return self._select(self._CLEARABLE, provider=provider)
+
+    def clear_pending(self, request_ids, reason: str = 'Cleared by the streamer before it was sent.') -> list[int]:
+        """Remove these waiting requests in one transaction. A request the delivery worker claimed
+        meanwhile (or that changed in any way that makes it unclearable) is left alone: the update is
+        a compare-and-set on the same condition the worker's claim uses. Returns the ids removed."""
+        ids = [int(i) for i in request_ids]
+        if not ids:
+            return []
+        removed = []
+        with self.lock:
+            if self.conn.in_transaction:
+                self.conn.rollback()
+            try:
+                self.conn.execute('BEGIN IMMEDIATE')
+            except sqlite3.OperationalError:
+                raise QueueError('Spindle is busy saving a request. Try again in a moment.') from None
+            try:
+                now = utcnow().isoformat()
+                for request_id in ids:
+                    cur = self.conn.execute(
+                        f"UPDATE song_requests SET status='removed', attempt_token='', last_reason=?, updated_at=? "
+                        f"WHERE id=? AND {self._CLEARABLE}", (str(reason)[:500], now, request_id))
+                    if cur.rowcount:
+                        removed.append(request_id)
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
+        return removed
+
+    def viewer_ids_named(self, name: str) -> list[str]:
+        """Twitch user IDs that requested under this display name (case-insensitive), newest first."""
+        name = (name or '').strip().lstrip('@')
+        if not name:
+            return []
+        with self.lock:
+            rows = self.conn.execute(
+                'SELECT viewer_id, MAX(id) AS last FROM song_requests WHERE viewer_name=? COLLATE NOCASE '
+                "AND viewer_id<>'' GROUP BY viewer_id ORDER BY last DESC LIMIT 5", (name,)).fetchall()
+        return [str(row[0]) for row in rows]
+
     def set_aside(self, request_id: int, reason: str) -> bool:
         """Stop automatic attempts for a pending request that was never sent."""
         with self.lock:
