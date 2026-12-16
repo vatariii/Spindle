@@ -44,7 +44,8 @@ Concurrency guarantee (several windows, workers or processes on one file):
 """
 import json
 import logging
-from contextlib import closing
+import threading
+from contextlib import closing, contextmanager
 import shutil
 import sqlite3
 import time
@@ -183,6 +184,7 @@ class QueueStore:
         Apple Music one, so the release notes say to go back to 0.8.0, not 0.7.0."""
         self.path = str(path)
         self.lock = RLock()
+        self._admission_hooks = threading.local()     # see admission_hook()
         self.backup: Path | None = None     # the copy made before an upgrade, if one was needed
         # A restore that was interrupted is finished or undone from its record before anything opens
         # the file, so an interrupted restore never leaves Spindle starting on an empty database.
@@ -941,6 +943,20 @@ class QueueStore:
                 'GROUP BY provider', (active_provider,)).fetchall()
         return {row[0]: int(row[1]) for row in rows}
 
+    @contextmanager
+    def admission_hook(self, hook):
+        """While this is open, the next request this thread admits through add() calls
+        ``hook(conn, request_id)`` inside the same write transaction, before it commits. If the hook
+        raises, the request is not saved (the whole transaction is rolled back). Used to record a
+        Channel Points redemption together with its request, so neither is ever saved without the
+        other (spindle.channel_points). Only this thread, only one admission."""
+        hooks = self._admission_hooks
+        hooks.hook = hook
+        try:
+            yield
+        finally:
+            hooks.hook = None
+
     def add(self, track: Track, viewer_id: str, viewer_name: str,
             max_queue=30, max_per_viewer=2, cooldown_seconds=90,
             *, is_broadcaster: bool = False, sign_in_id: str = '') -> tuple[int, int]:
@@ -975,6 +991,11 @@ class QueueStore:
                      viewer_id,viewer_name,'pending',utcnow().isoformat(),
                      track.explicitness, int(bool(track.clean_requested)), provider,
                      sign_in_id if provider != 'apple_music' else ''))
+                hooks = getattr(self, '_admission_hooks', None)
+                hook = getattr(hooks, 'hook', None)
+                if hook is not None:
+                    hooks.hook = None                   # one admission per hook
+                    hook(self.conn, int(cursor.lastrowid))
                 self.conn.commit()
             except BaseException:
                 self.conn.rollback()

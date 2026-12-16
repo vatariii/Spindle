@@ -94,6 +94,18 @@ class Settings:
     # by allow_explicit", which older versions also read; Settings keeps the two in step when changed.
     explicit_policy: str = ''
 
+    # Channel Points song requests (spindle.channel_points). Off unless the streamer turns them on;
+    # only then does Spindle ask Twitch for the extra permission. The reward is the one viewers
+    # redeem; "managed" means Spindle's own Twitch app created it, so Spindle may complete or refund
+    # its redemptions. Any other reward is read only: Spindle takes the request, never the points.
+    channel_points_enabled: bool = False
+    channel_points_reward_id: str = ''
+    channel_points_reward_title: str = ''
+    channel_points_reward_managed: bool = False
+    # Return the points automatically when Spindle provably did not place the song (refused, or
+    # removed before it was sent). Off: those redemptions wait for the streamer's decision.
+    channel_points_auto_refund: bool = True
+
     def limits_for(self, roles=()) -> tuple[int, int]:
         """(requests per viewer, cooldown seconds) for a viewer with these Twitch roles."""
         per_viewer, cooldown = self.max_per_viewer, self.cooldown_seconds
