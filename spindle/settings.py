@@ -48,6 +48,8 @@ class Settings:
     # Client IDs whose saved Spotify sign-in could not be deleted from Credential Manager. Spindle
     # never uses such a sign-in and tries to delete it again at every start (not secrets: IDs only).
     spotify_undeleted_sign_ins: list = field(default_factory=list)
+    # A deletion's database clean-up (VACUUM, WAL truncate) that has not finished yet; retried at start.
+    compaction_pending: bool = False
 
     @property
     def effective_focus_handoff(self) -> bool:

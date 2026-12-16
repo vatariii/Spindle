@@ -283,12 +283,29 @@ def test_artwork_code_never_imports_twitch_or_delivery():
             assert f'import {module}' not in code and f'.{module} import' not in code, (path.name, module)
 
 
-def test_connect_without_a_client_id_opens_settings_first_as_before(window, monkeypatch):
+def test_connect_without_a_client_id_goes_to_the_client_id_field(qapp, window, monkeypatch):
+    # F-13: no modal that can be closed with nothing done; the Settings page, at the field, with a note.
     opened = []
     monkeypatch.setattr(window, 'open_settings', lambda: opened.append(True))
     window.settings.twitch_client_id = ''
     window.connect_twitch()
-    assert opened == [True] and window.twitch is None          # nothing connects without a Client ID
+    pump(qapp)
+    assert opened == [] and window.twitch is None              # nothing connects without a Client ID
+    assert window.stack.currentWidget() is window.settings_page
+    assert window.settings_page.nav_buttons['twitch'].isChecked()
+    assert 'Client ID' in window.settings_page.twitch_state.text()
+    assert 'save' not in window.twitch_summary()[0].lower()   # Settings saves on its own
+
+
+def test_the_settings_pages_connect_button_without_a_client_id_stays_on_the_page(qapp, window):
+    window.settings.twitch_client_id = ''
+    window.show_page('settings')
+    pump(qapp)
+    window.settings_page.form.client.setText('')
+    window.settings_page.connect_button.click()
+    pump(qapp)
+    assert window.twitch is None and window.stack.currentWidget() is window.settings_page
+    assert 'Client ID' in window.settings_page.twitch_state.text()
 
 
 def test_a_settings_change_survives_leaving_and_returning_to_settings(qapp, window, tmp_path):

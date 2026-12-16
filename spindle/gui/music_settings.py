@@ -225,7 +225,11 @@ class MusicSection(QWidget):
                                 detail='This cannot be undone. Songs already in your Spotify queue stay there. Your '
                                        'Client ID is kept so you can sign in again.'):
             return
-        sentence = self.ctx.music.disconnect_and_delete()
+        # The file is cleaned on a worker thread; the full report replaces the first sentence when it is.
+        sentence = self.ctx.music.disconnect_and_delete(on_done=self._deleted)
+        self._deleted(sentence)
+
+    def _deleted(self, sentence):
         self._held = None
         self.refresh()
         self._hold_note(sentence)              # e.g. a sign-in Credential Manager refused to delete

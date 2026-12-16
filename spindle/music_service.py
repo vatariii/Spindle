@@ -22,6 +22,7 @@ Spotify's own Web API.
 """
 from __future__ import annotations
 
+import threading
 import logging
 from dataclasses import dataclass
 
@@ -56,6 +57,8 @@ class SpotifyState:
 
 class MusicService(QObject):
     changed = Signal()          # the Spotify state changed (emitted from any thread; connect queued)
+    compacted = Signal(object)          # the database file was compacted after a deletion (worker thread)
+    compaction_retried = Signal()       # an earlier unfinished compaction finished (worker thread)
 
     def __init__(self, window, account=None, account_factory=None, forget=None):
         super().__init__(window)
@@ -65,6 +68,9 @@ class MusicService(QObject):
         self.account = None
         self.session = None
         self.message = ''
+        self._delete_reports = []
+        self.compacted.connect(self._compaction_done)
+        self.compaction_retried.connect(self._compaction_retried)
         self._retry_undeleted()
         if account is not None:
             self._adopt(account)
@@ -310,15 +316,20 @@ class MusicService(QObject):
             self.window.log(f'Requests stay with Apple Music for now: {sentence}')
 
     # Disconnect and delete ----------------------------------------------------------------
-    def disconnect_and_delete(self) -> str:
+    def disconnect_and_delete(self, on_done=None) -> str:
         """Delete every Spotify request on this PC, sign out and delete the saved sign-in, and send
         requests to Apple Music again, as one step with intake and delivery: no Spotify request can
         be taken or sent between them. Refused, with nothing changed, while a request is being sent
         to Spotify. If the requests cannot be deleted, nothing is changed. If the saved sign-in
         cannot be deleted, the requests are still deleted, the sign-in is never used again, and
-        Spindle keeps trying to delete it."""
+        Spindle keeps trying to delete it.
+
+        The database file is then compacted (the deleted rows rewritten away, the write-ahead log
+        emptied, upgrade backups cleaned). With ``on_done`` that runs on a worker thread: this returns
+        at once with a sentence saying so, and ``on_done(sentence)`` is called on the interface thread
+        with the full report. Without it (scripts, tests) it runs here. Anything that could not be
+        done is said, and tried again the next time Spindle starts."""
         import sqlite3
-        from .providers.spotify.tokens import Cleared
         window = self.window
         account = self.account
         if account is None:
@@ -326,7 +337,7 @@ class MusicService(QObject):
         done = {}
 
         def action():
-            done['purged'] = window.store.purge_provider(SPOTIFY)    # first: if it fails, nothing changed
+            done['deleted'] = window.store.delete_provider(SPOTIFY)   # first: if it fails, nothing changed
             done['unlinked'] = account.disconnect()
         fallback = window.apple_session if self.active == SPOTIFY else None
         try:
@@ -336,29 +347,102 @@ class MusicService(QObject):
                 return str(exc)
             window.log(f'Could not switch back to Apple Music: {exc}')
         except sqlite3.Error as exc:
-            if 'purged' in done:
+            if 'deleted' in done:
                 raise
             return (f'Spindle could not delete the Spotify requests ({type(exc).__name__}). Nothing was changed: '
                     'you are still signed in. Try again.')
-        purged, unlinked = done['purged'], done['unlinked']
+        unlinked = done['unlinked']
+        from .providers.spotify.tokens import Cleared
         self._note_cleared(account.client_id, gone=unlinked.stored is not Cleared.FAILED)
         window.settings.music_service = APPLE
+        window.settings.compaction_pending = True          # cleared once the file is compacted
         window.settings.save()
         window.refresh_queue()
-        n = purged['deleted']
-        signed_out = unlinked.message.split(' To revoke')[0].replace('Signed out', 'Signed out of Spotify', 1)
-        parts = [signed_out,
-                 f'Deleted {n} Spotify request{"s" if n != 1 else ""} from this PC'
-                 + (f', including {purged["backups"]} backup file{"s" if purged["backups"] != 1 else ""}'
-                    if purged['backups'] else '') + '.']
-        if purged['backup_failures']:
-            parts.append(f'{purged["backup_failures"]} backup file(s) could not be changed; they are in Spindle\'s '
-                         'data folder (requests.db.*.bak) and can be deleted by hand.')
-        parts.append('To remove Spindle\'s access at Spotify as well, open your Spotify account\'s Apps page.')
-        self.message = ' '.join(parts)
-        self.account.last_message = self.message
+        # The interface's read-only connection is closed while the file is rewritten; it opens again
+        # on the next read, which sees the requests already deleted.
+        history = getattr(window, 'history', None)
+        if history is not None:
+            history.close()
+        report = (account, unlinked, done['deleted'])
+        if on_done is None:
+            return self._finish_delete(report, self._compact_safely())
+        self._delete_reports.append((report, on_done))
+        threading.Thread(target=lambda: self.compacted.emit(self._compact_safely()), daemon=True,
+                         name='SpindleCompact').start()
+        n = done['deleted']
+        self.message = (self._signed_out(unlinked) + f' Deleted {n} Spotify request{"s" if n != 1 else ""} from this '
+                        'PC. Cleaning them out of the database file now…')
+        account.last_message = self.message
         self.changed.emit()
         return self.message
+
+    @staticmethod
+    def _signed_out(unlinked) -> str:
+        return unlinked.message.split(' To revoke')[0].replace('Signed out', 'Signed out of Spotify', 1)
+
+    def _compact_safely(self) -> dict:
+        try:
+            return self.window.store.compact(SPOTIFY)
+        except Exception as exc:                          # reported, never raised on a worker thread
+            return {'compacted': False, 'wal_cleared': False, 'error': type(exc).__name__, 'backups': 0,
+                    'backup_failures': 0}
+
+    def _compaction_done(self, outcome) -> None:
+        """On the interface thread, when the worker thread has compacted the file."""
+        if not self._delete_reports:
+            return
+        report, on_done = self._delete_reports.pop(0)
+        sentence = self._finish_delete(report, outcome)
+        try:
+            on_done(sentence)
+        except Exception:
+            log.exception('Could not show the Spotify deletion report.')
+
+    def _finish_delete(self, report, outcome) -> str:
+        account, unlinked, n = report
+        clean = outcome.get('compacted') and outcome.get('wal_cleared')
+        if clean:
+            self.window.settings.compaction_pending = False
+            try:
+                self.window.settings.save()
+            except OSError:
+                log.warning('Settings could not be saved after compacting the database.')
+        parts = [self._signed_out(unlinked),
+                 f'Deleted {n} Spotify request{"s" if n != 1 else ""} from this PC'
+                 + (f', including {outcome["backups"]} backup file{"s" if outcome["backups"] != 1 else ""}'
+                    if outcome.get('backups') else '') + '.']
+        if outcome.get('backup_failures'):
+            parts.append(f'{outcome["backup_failures"]} backup file(s) could not be changed; they are in Spindle\'s '
+                         'data folder (requests.db.*.bak) and can be deleted by hand.')
+        if not clean:
+            parts.append('The requests are deleted, but Spindle could not yet clean them out of its database file '
+                         f'({outcome.get("error") or "unknown reason"}), so traces may remain inside it. It tries '
+                         'again the next time it starts.')
+        parts.append('To remove Spindle\'s access at Spotify as well, open your Spotify account\'s Apps page.')
+        self.message = ' '.join(parts)
+        if self.account is not None:
+            self.account.last_message = self.message
+        self.changed.emit()
+        return self.message
+
+    def compact_if_pending(self) -> None:
+        """At start: finish cleaning the database file if an earlier deletion could not (worker thread)."""
+        if not getattr(self.window.settings, 'compaction_pending', False):
+            return
+
+        def run():
+            outcome = self._compact_safely()
+            if outcome.get('compacted') and outcome.get('wal_cleared'):
+                self.compaction_retried.emit()
+        threading.Thread(target=run, daemon=True, name='SpindleCompact').start()
+
+    def _compaction_retried(self) -> None:
+        self.window.settings.compaction_pending = False
+        try:
+            self.window.settings.save()
+        except OSError:
+            pass
+        self.window.log('Spindle finished cleaning deleted Spotify requests out of its database file.')
 
     def prune(self) -> int:
         """Delete finished Spotify requests past their retention (spindle.queue_store)."""

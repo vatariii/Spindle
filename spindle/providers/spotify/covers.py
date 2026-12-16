@@ -14,22 +14,34 @@ from __future__ import annotations
 import itertools
 import queue
 import threading
+import time
 from collections import OrderedDict
 from typing import Callable, Optional
 
 MAX_COVERS = 200
+MAX_COVER_BYTES = 24 * 1024 * 1024    # all covers together; the oldest go first past this
 MAX_URLS = 2000
+# A cover that could not be fetched is not asked for again for a while, then may be tried again: a
+# 429 or a dropped connection never keeps a song coverless for the rest of the run. Bounded in size.
+FAILED_RETRY_SECONDS = 120
+MAX_FAILED = 500
 
 _generations = itertools.count(1)      # shared by every cache, so an old stamp never matches a new one
 
 
 class SpotifyCovers:
-    def __init__(self, fetch: Callable[[str], bytes], on_ready: Optional[Callable[[str], None]] = None):
+    def __init__(self, fetch: Callable[[str], bytes], on_ready: Optional[Callable[[str], None]] = None, *,
+                 wait_hint: Optional[Callable[[], float]] = None, clock: Callable[[], float] = time.monotonic):
         self.fetch = fetch
         self.on_ready = on_ready             # called with the track ID, on the fetch thread
+        self.wait_hint = wait_hint           # seconds Spotify asked Spindle to wait (a 429), if any
+        self.clock = clock
         self._urls: OrderedDict = OrderedDict()      # track ID -> image URL
         self._images: OrderedDict = OrderedDict()    # track ID -> bytes
-        self._failed: set = set()
+        self._bytes = 0
+        self._failed: OrderedDict = OrderedDict()    # track ID -> clock() before which it is not tried again
+        self.fetches = 0                             # counters for diagnostics and stress runs
+        self.failures = 0
         self._pending: set = set()
         self._lock = threading.Lock()
         self._queue: queue.Queue = queue.Queue()
@@ -64,12 +76,54 @@ class SpotifyCovers:
                 self._images.move_to_end(track_id)
                 return data
             url = self._urls.get(track_id)
-            if url is None or track_id in self._failed or track_id in self._pending or self._stopped:
+            if url is None or self._failed_now(track_id) or track_id in self._pending or self._stopped:
                 return None
             self._pending.add(track_id)
             generation = self._generation
         self._want(track_id, url, generation)
         return None
+
+    def _failed_now(self, track_id: str) -> bool:
+        """Under the lock: the cover failed recently and is not to be tried yet."""
+        retry_at = self._failed.get(track_id)
+        if retry_at is None:
+            return False
+        if self.clock() >= retry_at:
+            del self._failed[track_id]
+            return False
+        return True
+
+    def _fail(self, track_id: str) -> None:
+        """Under the lock: note a failed fetch, for FAILED_RETRY_SECONDS or as long as Spotify asked."""
+        wait = FAILED_RETRY_SECONDS
+        if self.wait_hint is not None:
+            try:
+                wait = max(wait, float(self.wait_hint() or 0))
+            except Exception:
+                pass
+        self._failed[track_id] = self.clock() + wait
+        self._failed.move_to_end(track_id)
+        self.failures += 1
+        while len(self._failed) > MAX_FAILED:
+            self._failed.popitem(last=False)
+
+    def _keep(self, track_id: str, data: bytes) -> None:
+        """Under the lock: keep a cover, within MAX_COVERS and MAX_COVER_BYTES (oldest out first)."""
+        old = self._images.pop(track_id, None)
+        if old is not None:
+            self._bytes -= len(old)
+        self._images[track_id] = data
+        self._bytes += len(data)
+        while self._images and (len(self._images) > MAX_COVERS or self._bytes > MAX_COVER_BYTES):
+            _gone, image = self._images.popitem(last=False)
+            self._bytes -= len(image)
+
+    def stats(self) -> dict:
+        """Sizes and counters, for diagnostics; no track IDs or URLs."""
+        with self._lock:
+            return {'urls': len(self._urls), 'covers': len(self._images), 'bytes': self._bytes,
+                    'failed': len(self._failed), 'pending': len(self._pending), 'fetches': self.fetches,
+                    'failures': self.failures}
 
     def _want(self, track_id: str, url: str, generation: int) -> None:
         self._queue.put((track_id, url, generation))
@@ -88,9 +142,10 @@ class SpotifyCovers:
                     return
                 if generation != self._generation:             # asked for before a clear
                     continue
-                if track_id in self._images or track_id in self._failed:
+                if track_id in self._images or self._failed_now(track_id):
                     self._pending.discard(track_id)
                     continue
+                self.fetches += 1
             try:
                 data = self.fetch(url)
             except Exception:
@@ -102,11 +157,9 @@ class SpotifyCovers:
                     continue
                 self._pending.discard(track_id)
                 if not data:
-                    self._failed.add(track_id)
+                    self._fail(track_id)
                     continue
-                self._images[track_id] = data
-                while len(self._images) > MAX_COVERS:
-                    self._images.popitem(last=False)
+                self._keep(track_id, data)
             if self.on_ready is not None:
                 try:
                     self.on_ready(track_id)
@@ -119,6 +172,7 @@ class SpotifyCovers:
             self._generation = next(_generations)
             self._urls.clear()
             self._images.clear()
+            self._bytes = 0
             self._failed.clear()
             self._pending.clear()
 
@@ -128,6 +182,7 @@ class SpotifyCovers:
             self._generation = next(_generations)
             self._urls.clear()
             self._images.clear()
+            self._bytes = 0
             self._failed.clear()
             self._pending.clear()
         self._queue.put((None, None, None))

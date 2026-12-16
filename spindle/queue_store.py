@@ -46,6 +46,7 @@ import json
 from contextlib import closing
 import shutil
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -363,17 +364,50 @@ class QueueStore:
         """Delete every request of one provider, live or finished, here and in the upgrade backups
         beside this database, then compact the file so the deleted rows do not linger in it.
         Returns {'deleted': n, 'backups': files changed, 'backup_failures': files that could not be
-        changed}. Used by "Disconnect and delete" for Spotify."""
+        changed}. The window does the two halves separately (delete_provider in one step with
+        intake and delivery, compact off the interface thread); this does both, in order."""
+        deleted = self.delete_provider(provider)
+        outcome = self.compact(provider)
+        return {'deleted': deleted, 'backups': outcome['backups'], 'backup_failures': outcome['backup_failures']}
+
+    def delete_provider(self, provider: str) -> int:
+        """Delete every request of one provider, live or finished (a quick indexed delete).
+        Raises sqlite3.Error with nothing deleted if it cannot."""
         with self.lock:
             cur = self.conn.execute('DELETE FROM song_requests WHERE provider=?', (provider,))
             deleted = cur.rowcount or 0
             self.conn.commit()
+            return deleted
+
+    def compact(self, provider: str | None = None, *, checkpoint_attempts: int = 5,
+                checkpoint_pause: float = 0.1) -> dict:
+        """Rewrite the database file without deleted rows (VACUUM), empty the write-ahead log
+        (wal_checkpoint TRUNCATE, result checked), and, with ``provider``, delete that provider's
+        requests from the upgrade backups beside it. Slow on a large file: never on the interface
+        thread. Every part reports how it went; nothing is claimed that did not happen:
+        {'compacted', 'wal_cleared', 'error', 'backups', 'backup_failures'}."""
+        outcome = {'compacted': False, 'wal_cleared': False, 'error': '', 'backups': 0, 'backup_failures': 0}
+        with self.lock:
             try:
                 self.conn.execute('VACUUM')
-                self.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-            except sqlite3.Error:
-                pass
-        changed, failures = 0, 0
+                outcome['compacted'] = True
+            except sqlite3.Error as exc:
+                outcome['error'] = f'compacting: {type(exc).__name__}'
+            for attempt in range(max(1, checkpoint_attempts)):
+                try:
+                    busy, _log, _done = self.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                except sqlite3.Error as exc:
+                    outcome['error'] = outcome['error'] or f'checkpoint: {type(exc).__name__}'
+                    break
+                if not busy:
+                    outcome['wal_cleared'] = True
+                    break
+                if attempt + 1 < checkpoint_attempts:
+                    time.sleep(checkpoint_pause)         # a reader is in the middle of a read
+            else:
+                outcome['error'] = outcome['error'] or 'checkpoint: busy (another reader had the file open)'
+        if provider is None:
+            return outcome
         db = Path(self.path)
         copies = set(db.parent.glob(f'{db.name}.pre-v*.bak')) | set(db.parent.glob(f'{db.name}.before-restore-*.bak'))
         for backup in sorted(copies):
@@ -385,10 +419,10 @@ class QueueStore:
                     if other.execute('DELETE FROM song_requests WHERE provider=?', (provider,)).rowcount:
                         other.commit()
                         other.execute('VACUUM')
-                        changed += 1
+                        outcome['backups'] += 1
             except sqlite3.Error:
-                failures += 1
-        return {'deleted': deleted, 'backups': changed, 'backup_failures': failures}
+                outcome['backup_failures'] += 1
+        return outcome
 
     @staticmethod
     def _request(row) -> Request:

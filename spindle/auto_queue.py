@@ -51,6 +51,8 @@ NO_DEVICE_RETRY_SECONDS = 60.0
 PLAYBACK_WATCH_SECONDS = 15.0
 # However often the worker is woken, one uncertain add is read at most this often.
 MIN_CHECK_GAP_SECONDS = 5.0
+# How often the worker forgets its notes about requests that are no longer live.
+PRUNE_SECONDS = 60
 # An accepted request leaves the live list after this long without Spindle seeing playback move on
 # from it. It stays in history as "no longer tracked" (or "seen playing, then no longer tracked"),
 # never as played. Six hours covers a long stream's backlog of append-only adds; shorter would
@@ -87,6 +89,8 @@ class AutoQueueService:
         self._manual_checks = []        # request ids the streamer asked to check once, in order
         self._last_check_at = {}        # request id -> clock() of its last read-only check
         self._next_sweep = 0.0
+        self._next_prune = 0.0
+        self._signed_out_said = False   # the "not signed in" sentence was given (said once per sign-out)
         self._health = _fresh_health()
         self.worker_id = uuid.uuid4().hex[:12]
         self._apple_adapter = None
@@ -321,7 +325,37 @@ class AutoQueueService:
         finally:
             self._stepping = False
 
+    def _per_request_tables(self):
+        return (self.next_retry, self.failure_count, self.permanent_failures, self._last_error,
+                self._placed_while, self._next_check, self._no_song_since, self._observed, self._last_check_at)
+
+    def memory_sizes(self) -> dict:
+        """How many requests each per-request memory holds (diagnostics and stress runs)."""
+        names = ('next_retry', 'failure_count', 'permanent_failures', 'last_error', 'placed_while', 'next_check',
+                 'no_song_since', 'observed', 'last_check_at')
+        return {name: len(table) for name, table in zip(names, self._per_request_tables())}
+
+    def _prune_memory(self):
+        """Forget what this worker remembers about requests that are no longer live (played,
+        removed or resolved). Live requests keep everything, evidence included. At most every
+        PRUNE_SECONDS, and never while an attempt is being made."""
+        now = self.clock()
+        if now < self._next_prune:
+            return
+        self._next_prune = now + PRUNE_SECONDS
+        if not self._attempt_lock.acquire(blocking=False):
+            return
+        try:
+            live = {r.id for r in self.store.active()}
+            for table in self._per_request_tables():
+                for rid in [rid for rid in table if rid not in live]:
+                    table.pop(rid, None)
+            self._manual_checks[:] = [rid for rid in self._manual_checks if rid in live]
+        finally:
+            self._attempt_lock.release()
+
     def _deliver_one(self):
+        self._prune_memory()
         if not self.is_enabled():
             self._wait(2)
             return
@@ -655,15 +689,14 @@ class AutoQueueService:
         touch the new provider's requests."""
         self.session = session if session is not None and not session.is_apple else None
         self._generation += 1
-        for table in (self.next_retry, self.failure_count, self.permanent_failures, self._last_error,
-                      self._placed_while, self._next_check, self._no_song_since,
-                      self._observed, self._last_check_at):
+        for table in self._per_request_tables():
             table.clear()
         self._manual_checks.clear()
         self._sample = None
         self._next_watch = 0.0
         self._next_sweep = 0.0
         self._health = _fresh_health()
+        self._signed_out_said = False
         self._troubled = False
 
     def request_check(self, request_id: int) -> None:
@@ -678,8 +711,50 @@ class AutoQueueService:
     def _paused(self, session) -> bool:
         return self.clock() < session.paused_until
 
+    @staticmethod
+    def _not_signed_in(session) -> bool:
+        """Spotify with no sign-in to use (signed out, or a sign-in still being made). Read locally."""
+        account = getattr(session, 'account', None)
+        if not session.is_spotify or account is None:
+            return False
+        try:
+            return account.connection() != 'connected'
+        except Exception:
+            return True
+
+    def _wait_for_sign_in(self, session) -> None:
+        """Signed out: nothing is claimed, sent, read or counted as a failure. Said once; the worker
+        sleeps until woken (a sign-in wakes it) or a while passes."""
+        name = session.profile.display_name
+        while self._manual_checks:
+            rid = self._manual_checks.pop(0)
+            self.on_status(f'Request #{rid} was not checked: Spindle is not signed in to {name}. Nothing was read.')
+        if not self._signed_out_said:
+            self._signed_out_said = True
+            waiting = len(self.store.deliverable(session.name)) + len(self.store.verifying(session.name))
+            self.on_status(f'Spindle is not signed in to {name}, so nothing is being sent or checked. '
+                           + (f'{waiting} request{"s" if waiting != 1 else ""} '
+                              f'{"wait" if waiting != 1 else "waits"}; ' if waiting else '')
+                           + f'sign in to {name} in Settings to go on.')
+            self.on_change()
+        self._wait(10)
+
+    def _signed_in_again(self, session) -> None:
+        """The first step with a sign-in after none: waits that piled up because no sign-in was there
+        are dropped, so waiting requests go at once rather than after a backoff."""
+        self._signed_out_said = False
+        live = {r.id for r in self.store.deliverable(session.name)}
+        for table in (self.next_retry, self.failure_count, self._last_error):
+            for rid in [rid for rid in table if rid in live]:
+                table.pop(rid, None)
+
     def _append_step(self, session):
         provider = session.name
+        if self._not_signed_in(session):
+            self._wait_for_sign_in(session)
+            return
+        if self._signed_out_said:
+            self._signed_in_again(session)
         if self._manual_checks:
             # A check the streamer asked for goes first (it reports a pause instead of reading).
             self._append_check(session, self._manual_checks.pop(0), automatic=False)

@@ -69,7 +69,7 @@ class SpotifyAccount:
                          pause=pause)
         self.client = SpotifyClient(self.auth, self.transport, pause=pause)
         self.provider = SpotifyProvider(self.client, self.connection)
-        self.covers = SpotifyCovers(self.provider.image)
+        self.covers = SpotifyCovers(self.provider.image, wait_hint=self._cover_wait)
         self.on_change = on_change or (lambda: None)
         self._wait = wait
         self._lock = threading.Lock()
@@ -159,6 +159,18 @@ class SpotifyAccount:
         self._changed()
         return result
 
+    def _cover_wait(self) -> float:
+        pause = getattr(self.client, 'pause', None)
+        return pause.remaining() if pause is not None else 0.0
+
     def close(self) -> None:
+        """Stop the cover thread and close the HTTP connections. A request already on its way
+        finishes; nothing new is sent through this account afterwards."""
         self.cancel_sign_in()
         self.covers.stop()
+        close = getattr(self.transport, 'close', None)
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                pass

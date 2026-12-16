@@ -264,7 +264,7 @@ def test_disconnect_and_delete_is_one_step_with_intake_and_delivery(window):
     _spotify_on(w, made)
     request_id(w.engine.handle('ada', 'ada', '!sr slow orbit'))
     seen = {}
-    purge = w.store.purge_provider
+    purge = w.store.delete_provider
 
     def watched(provider):
         def probe():
@@ -278,7 +278,7 @@ def test_disconnect_and_delete_is_one_step_with_intake_and_delivery(window):
         t.start()
         t.join()
         return purge(provider)
-    w.store.purge_provider = watched
+    w.store.delete_provider = watched
     result = w.music.disconnect_and_delete()
     assert seen == {'intake_free': False, 'delivery_free': False}       # nothing taken or sent meanwhile
     assert 'Deleted 1 Spotify request' in result
@@ -295,7 +295,7 @@ def test_disconnect_and_delete_changes_nothing_when_the_requests_cannot_be_delet
 
     def broken(provider):
         raise sqlite3.OperationalError('disk I/O error')
-    w.store.purge_provider = broken
+    w.store.delete_provider = broken
     result = w.music.disconnect_and_delete()
     assert 'Nothing was changed' in result
     assert made['accounts'][-1].connection() == 'connected'

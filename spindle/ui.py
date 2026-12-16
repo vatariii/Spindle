@@ -84,6 +84,9 @@ _STATUS_WORDS = {'pending': 'waiting in line', 'verifying': 'being checked', 'qu
                  'played': 'played', 'removed': 'removed'}
 
 
+TWITCH_CLIENT_ID_NEEDED = 'Twitch needs your Client ID first: paste it above, then click Connect Twitch.'
+
+
 class SpindleWindow(QMainWindow):
     """The Spindle window.
 
@@ -247,6 +250,8 @@ class SpindleWindow(QMainWindow):
             self._retention.start()
         self.refresh_queue()
         self.update_track(None)
+        if start_services and self.music is not None:
+            self.music.compact_if_pending()      # an earlier Spotify deletion's file clean-up, if unfinished
         if start_services:
             self.start_monitor()
             self.auto_queue.start()
@@ -625,7 +630,7 @@ class SpindleWindow(QMainWindow):
         if self.twitch_state in ('connecting', 'reconnecting'):
             return 'Connecting to Twitch…', True
         if not self.settings.twitch_client_id:
-            return 'Add your Client ID above, save, then connect.', False
+            return 'Paste your Twitch Client ID above, then click Connect Twitch.', False
         return 'Not connected.', False
 
     def current_track(self):
@@ -1502,7 +1507,18 @@ class SpindleWindow(QMainWindow):
         if saved and self.query.text().strip() == submitted:
             self.query.clear()
 
+    def ask_for_twitch_client_id(self):
+        """Connecting needs a Client ID: take the owner to the field for it on the Settings page,
+        instead of a modal that could be closed with nothing done."""
+        self.show_page('settings')
+        self.settings_page.scroll_to('twitch')
+        self.settings_page.twitch_state.setText(TWITCH_CLIENT_ID_NEEDED)   # beside Connect Twitch
+        self.settings_page.form.client.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.log(TWITCH_CLIENT_ID_NEEDED)
+
     def open_settings(self):
+        """The older modal Settings, kept for callers outside the window. The window itself uses
+        the Settings page."""
         dialog = self.style_dialog(SettingsDialog(self.settings, self))
         accepted = dialog.exec()
         dialog.deleteLater()
@@ -1533,9 +1549,8 @@ class SpindleWindow(QMainWindow):
         if self.twitch is not None and self.twitch_state in ('connecting', 'connected', 'reconnecting'):
             return   # a client is already starting or running: never two chat sessions
         if not self.settings.twitch_client_id:
-            self.open_settings()
-            if not self.settings.twitch_client_id:
-                return
+            self.ask_for_twitch_client_id()
+            return
         self.connect_button.setText('Connecting…'); self.connect_button.setEnabled(False)
         self.twitch_state = 'connecting'
         self._update_signals()

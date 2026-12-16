@@ -71,6 +71,16 @@ class ActivityLine(QWidget):
         self._fm = QFontMetrics(fonts.font('body'))
         self.setMinimumHeight(self._fm.lineSpacing() + 8)
 
+    def set_entry(self, when: str, message: str, kind: str) -> None:
+        """Show another entry in this same line (the feed reuses its lines)."""
+        message = friendly(message)
+        if (when, message, kind) == (self.when, self.message, self.kind):
+            return
+        self.when, self.message, self.kind = when, message, kind
+        self.setAccessibleName(f'{when} {message}')
+        self.updateGeometry()
+        self.update()
+
     MAX_LINES = 3
 
     def hasHeightForWidth(self):
@@ -602,18 +612,31 @@ class NowPage(QWidget):
         self.earlier.setFixedHeight(self.earlier.delegate.past_row_height() * len(shown))
         self.earlier_title.setVisible(bool(shown))
 
+    ACTIVITY_LINES = 4
+
     def set_activity(self, entries):
-        while self.activity_box.count():
-            item = self.activity_box.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-        if not entries:
-            self.activity_box.addWidget(text('What Spindle does tonight appears here.', 'small', 'muted'))
-            return
-        for when, message, kind in entries[:4]:
-            self.activity_box.addWidget(ActivityLine(self.ctx.tokens, when, message, kind))
+        """The latest entries, in four lines made once and reused: nothing is rebuilt per event."""
+        if not hasattr(self, '_activity_lines'):
+            while self.activity_box.count():
+                item = self.activity_box.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.setParent(None)
+                    widget.deleteLater()
+            self._activity_empty = text('What Spindle does tonight appears here.', 'small', 'muted')
+            self.activity_box.addWidget(self._activity_empty)
+            self._activity_lines = []
+            for _ in range(self.ACTIVITY_LINES):
+                line = ActivityLine(self.ctx.tokens, '', '', '')
+                line.hide()
+                self.activity_box.addWidget(line)
+                self._activity_lines.append(line)
+        shown = list(entries[:self.ACTIVITY_LINES])
+        self._activity_empty.setVisible(not shown)
+        for n, line in enumerate(self._activity_lines):
+            if n < len(shown):
+                line.set_entry(*shown[n])
+            line.setVisible(n < len(shown))
 
     def set_numbers(self, confirmed, requesters, minutes, delivered_caption='songs delivered and confirmed'):
         values = (confirmed, requesters, minutes)

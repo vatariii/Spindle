@@ -368,7 +368,7 @@ def test_a_failed_request_delete_changes_nothing_and_says_so(spotify_window):
 
     def broken(_provider):
         raise sqlite3.OperationalError('database is locked')
-    w.store.purge_provider = broken
+    w.store.delete_provider = broken
     result = w.music.disconnect_and_delete()
     pump(0.2)
     assert 'Nothing was changed' in result

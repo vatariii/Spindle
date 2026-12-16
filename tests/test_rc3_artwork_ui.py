@@ -368,6 +368,11 @@ def test_restyling_is_spread_over_passes_one_page_or_window_at_a_time(qapp, wind
     pump(qapp, 0.4)
     styled_per_pass.clear()
     album_change(qapp, window, 11)                       # restyles the rail and the Settings page
+    # The parts are restyled one per pass after the transition settles; under load that can run past
+    # album_change's fixed pump, so wait for the queue itself (bounded), not for a fixed time.
+    deadline = time.monotonic() + 5
+    while (window._style_queue or window.atmosphere.progress < 1.0) and time.monotonic() < deadline:
+        pump(qapp, 0.05)
     accent = theme.css(window.atmosphere.tokens.accent)
     parts = window._style_parts(window.settings_page)
     assert len(parts) >= 4 and all(accent in part.styleSheet() for part in parts) and accent in window.rail.styleSheet()

@@ -73,9 +73,18 @@ class RequestsTransport:
         self.session = session or requests.Session()
         self.session.trust_env = False          # no proxies from the environment
         self.timeout = (connect_timeout, read_timeout)
+        self.closed = False
+
+    def close(self):
+        """Close the pooled connections. Nothing is sent after this: a later request is refused
+        before it leaves (sent=False), so a caller never takes it for a lost write."""
+        self.closed = True
+        self.session.close()
 
     def request(self, method, url, headers, data=None, params=None):
         check_allowed(method, url)
+        if self.closed:
+            raise TransportError('Spotify connection was closed. Nothing was sent.', sent=False)
         exc_mod = self._requests.exceptions
         try:
             with self.session.request(method, url, headers=headers, data=data, params=params,
