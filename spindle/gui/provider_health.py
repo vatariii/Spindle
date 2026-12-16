@@ -47,6 +47,7 @@ PROBLEM_WORDS = {
     'exception': 'Something went wrong while sending',
     'not_submitted': 'Refused before anything was sent',
     'provider_mismatch': 'A song from another provider was offered',
+    'uncertain': 'No answer after sending: the song may have been added',
     'other': 'Another problem',
 }
 OPERATIONS = (('submit', 'Add'), ('queue_read', 'Queue read'), ('playback_read', 'Playback read'))

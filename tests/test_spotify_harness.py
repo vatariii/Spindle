@@ -666,10 +666,10 @@ def _production_files():
     return files
 
 
-def test_the_released_app_never_imports_the_harness_or_names_spotify():
+def test_the_released_app_never_imports_the_harness():
+    # 0.9.0 ships Spotify (spindle/providers/spotify), but never this experimental harness.
     for path in _production_files():
         source = path.read_text(encoding='utf-8')
-        assert 'spotify' not in source.lower(), path
         for node in ast.walk(ast.parse(source)):
             names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module or ''] if isinstance(node, ast.ImportFrom) else [])

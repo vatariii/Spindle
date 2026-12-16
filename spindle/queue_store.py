@@ -38,6 +38,7 @@ Concurrency guarantee (several windows, workers or processes on one file):
   for the same provider share claims and tokens, not pauses.
 """
 import json
+from contextlib import closing
 import shutil
 import sqlite3
 import uuid
@@ -101,6 +102,12 @@ CLAIM_LEASE_SECONDS = 120.0
 # requests of an inactive provider cannot grow without bound.
 RETAINED_ACTIVE_FACTOR = 3
 APPLE_ONLY = frozenset({'apple_music'})
+# The providers a normal profile may hold: Apple Music, and Spotify through the streamer's own app.
+RELEASED_PROVIDERS = frozenset({'apple_music', 'spotify'})
+# Spotify songs (titles, artists, IDs) are not kept indefinitely: a finished Spotify request is
+# deleted this many days after it finished, and every Spotify request is deleted on "Disconnect
+# and delete" (purge_provider), from the database and from its upgrade backups.
+SPOTIFY_RETENTION_DAYS = 5
 _CREATE_TABLE = '''CREATE TABLE IF NOT EXISTS song_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
@@ -148,10 +155,12 @@ def backup_path(db: Path, version: int, stamp: str) -> Path:
 
 class QueueStore:
     def __init__(self, path: Path | str, *, disk_usage=shutil.disk_usage, timeout: float = 5.0,
-                 providers=APPLE_ONLY):
-        """``providers``: the providers whose requests this store may take. Apple Music only unless
-        a test or the developer preview (never a packaged build) asks for more, so a normal profile
-        can never hold another provider's requests (which Spindle 0.7.0 would misread)."""
+                 providers=RELEASED_PROVIDERS):
+        """``providers``: the providers whose requests this store may take: Apple Music and Spotify,
+        unless a test or the developer preview (never a packaged build) asks for others. The layout
+        is 0.8.0's (schema 2): 0.8.0 holds requests of a provider it does not have instead of
+        sending them. 0.7.0 knows no providers and would treat a waiting Spotify request as an
+        Apple Music one, so the release notes say to go back to 0.8.0, not 0.7.0."""
         self.path = str(path)
         self.lock = RLock()
         self.backup: Path | None = None     # the copy made before an upgrade, if one was needed
@@ -162,10 +171,10 @@ class QueueStore:
         self._disk_usage = disk_usage
         self._timeout = timeout
         providers = frozenset(providers)
-        if providers != APPLE_ONLY:
+        if not providers <= RELEASED_PROVIDERS:
             import sys
             if getattr(sys, 'frozen', False):
-                raise StoreMigrationError('This build only keeps Apple Music requests.')
+                raise StoreMigrationError('This build only keeps Apple Music and Spotify requests.')
         self.providers = providers
         try:
             self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=timeout)
@@ -320,6 +329,48 @@ class QueueStore:
                 "UPDATE song_requests SET before_snapshot='' "
                 "WHERE status NOT IN ('pending','verifying') AND before_snapshot<>''")
             self.conn.commit()
+        self.prune_spotify()
+
+    def prune_spotify(self, now=None) -> int:
+        """Delete finished Spotify requests older than SPOTIFY_RETENTION_DAYS. Live ones stay."""
+        cutoff = ((now or utcnow()) - timedelta(days=SPOTIFY_RETENTION_DAYS)).isoformat()
+        with self.lock:
+            cur = self.conn.execute(
+                f"DELETE FROM song_requests WHERE provider='spotify' AND status NOT IN {_ACTIVE} "
+                "AND COALESCE(NULLIF(updated_at,''), created_at) < ?", (cutoff,))
+            self.conn.commit()
+            return cur.rowcount or 0
+
+    def purge_provider(self, provider: str) -> dict:
+        """Delete every request of one provider, live or finished, here and in the upgrade backups
+        beside this database, then compact the file so the deleted rows do not linger in it.
+        Returns {'deleted': n, 'backups': files changed, 'backup_failures': files that could not be
+        changed}. Used by "Disconnect and delete" for Spotify."""
+        with self.lock:
+            cur = self.conn.execute('DELETE FROM song_requests WHERE provider=?', (provider,))
+            deleted = cur.rowcount or 0
+            self.conn.commit()
+            try:
+                self.conn.execute('VACUUM')
+                self.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            except sqlite3.Error:
+                pass
+        changed, failures = 0, 0
+        db = Path(self.path)
+        copies = set(db.parent.glob(f'{db.name}.pre-v*.bak')) | set(db.parent.glob(f'{db.name}.before-restore-*.bak'))
+        for backup in sorted(copies):
+            try:
+                with closing(sqlite3.connect(str(backup), timeout=self._timeout)) as other:
+                    columns = {row[1] for row in other.execute('PRAGMA table_info(song_requests)')}
+                    if 'provider' not in columns:
+                        continue
+                    if other.execute('DELETE FROM song_requests WHERE provider=?', (provider,)).rowcount:
+                        other.commit()
+                        other.execute('VACUUM')
+                        changed += 1
+            except sqlite3.Error:
+                failures += 1
+        return {'deleted': deleted, 'backups': changed, 'backup_failures': failures}
 
     @staticmethod
     def _request(row) -> Request:
@@ -819,10 +870,15 @@ class QueueStore:
             self.conn.commit()
             return cursor.rowcount > 0
 
-    def remove_own(self, viewer_id: str) -> bool:
+    def remove_own(self, viewer_id: str, provider: str | None = None) -> bool:
+        """Remove this viewer's latest waiting request (of ``provider`` only, when given)."""
+        where, params = "status='pending' AND viewer_id=?", [viewer_id]
+        if provider is not None:
+            where += ' AND provider=?'
+            params.append(provider)
         with self.lock:
-            row = self.conn.execute("SELECT id FROM song_requests WHERE status='pending' AND viewer_id=? ORDER BY id DESC LIMIT 1",
-                                    (viewer_id,)).fetchone()
+            row = self.conn.execute(f'SELECT id FROM song_requests WHERE {where} ORDER BY id DESC LIMIT 1',
+                                    params).fetchone()
             return self.change(row['id'], 'removed') if row else False
 
     def close(self):

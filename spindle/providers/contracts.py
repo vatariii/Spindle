@@ -1,7 +1,7 @@
 """Typed contracts for music providers.
 
-Nothing in the released app uses this package yet. It describes what a provider can do so a
-second provider can be added later without bending Apple Music's behaviour to fit it.
+They describe what a provider can do, so Apple Music and Spotify each keep their own behaviour
+instead of one being bent to fit the other.
 
 Two kinds of state are kept apart on purpose:
 
@@ -72,6 +72,7 @@ class ProviderId:
 
 APPLE_MUSIC = ProviderId('apple_music')
 SYNTHETIC = ProviderId('synthetic')
+SPOTIFY = ProviderId('spotify')
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,8 @@ class ProviderTrack:
     availability: Availability = Availability.UNKNOWN
     url: str = ''                   # the provider's own page for attribution, if any
     provenance: Provenance = Provenance.SEARCH
+    # The provider's own cover image URL, shown as delivered (never stored on disk), or ''.
+    artwork: str = ''
 
     def __post_init__(self):
         if not self.title.strip():

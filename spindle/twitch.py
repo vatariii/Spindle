@@ -13,6 +13,7 @@ import webbrowser
 from threading import RLock
 
 import keyring
+import keyring.errors
 import requests
 import websockets
 
@@ -23,6 +24,35 @@ KEYRING_SERVICE = 'Spindle Twitch'
 RECONNECT_FIRST_SECONDS = 5
 RECONNECT_MAX_SECONDS = 120
 _TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
+
+
+def saved_login_exists(client_id: str) -> bool:
+    """Whether a Twitch login is saved in Windows Credential Manager for this Client ID."""
+    client_id = (client_id or '').strip()
+    if not client_id:
+        return False
+    try:
+        return keyring.get_password(KEYRING_SERVICE, client_id) is not None
+    except Exception:
+        return False
+
+
+def forget_saved_login(client_id: str) -> bool:
+    """Delete the Twitch login saved for this Client ID, then check it is gone. True when no
+    login is left for it."""
+    client_id = (client_id or '').strip()
+    if not client_id:
+        return True
+    try:
+        keyring.delete_password(KEYRING_SERVICE, client_id)
+    except keyring.errors.PasswordDeleteError:
+        pass                                # nothing was saved
+    except Exception:
+        return False
+    try:
+        return keyring.get_password(KEYRING_SERVICE, client_id) is None
+    except Exception:
+        return False
 
 
 class TwitchError(RuntimeError):

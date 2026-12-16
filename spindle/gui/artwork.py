@@ -299,12 +299,17 @@ class ArtworkSession(QObject):
 
     # ------------------------------------------------------------------ still + palette
 
+    def _from_spotify(self) -> bool:
+        """Spotify's covers are shown as delivered: no colours are taken from them for the
+        atmosphere, and no animated cover is looked up for them anywhere else."""
+        return getattr(self.track, 'provider', 'apple_music') == 'spotify'
+
     def _set_still(self, key, image):
         self._still_key = key
         self._still = image
         self._still_pending = False
         self.stillChanged.emit()
-        if image is None:
+        if image is None or self._from_spotify():
             self._extract_timer.stop()
             self._on_extracted(key, theme.NEUTRAL)
             return
@@ -361,6 +366,9 @@ class ArtworkSession(QObject):
     def _request_motion(self):
         track = self.track
         if track is None or not track.album or not track.artist:
+            return
+        if self._from_spotify():
+            self._set_status('Cover from Spotify')
             return
         if self.prefs.animated_artwork and not self.prefs.artwork_notice_seen:
             if not self._notice_sent:

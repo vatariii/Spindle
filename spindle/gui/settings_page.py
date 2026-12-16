@@ -18,8 +18,9 @@ from .theme import TEXT
 from .widgets import Panel, Segmented, Switch, button, clear_scroll, hbox, text, vbox
 
 GROUPS = (('twitch', 'Twitch', 'twitch', 'Connect Spindle to your channel.'),
+          ('music', 'Music service', 'play', 'Where requests go: Apple Music, or Spotify with your own Spotify app.'),
           ('rules', 'Request rules', 'rules', 'Who can request, how often and how long songs can be.'),
-          ('delivery', 'Delivery', 'shield', 'How requests reach Apple Music.'),
+          ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
           ('appearance', 'Appearance and artwork', 'appearance', 'How Spindle looks and how the current cover behaves.'),
           ('diagnostics', 'Diagnostics and about', 'folder', 'Reports for troubleshooting, and credits.'))
 
@@ -168,10 +169,18 @@ class SettingsPage(QWidget):
         self.twitch_state = text('', 'small', 'muted')
         self.connect_button = button('Connect Twitch', 'primary', icon='twitch')
         self.connect_button.clicked.connect(self._connect)
+        self.disconnect_button = button('Disconnect Twitch', 'ghost')
+        self.disconnect_button.setToolTip('Leave chat and delete the Twitch login saved on this PC')
+        self.disconnect_button.clicked.connect(lambda: self.ctx.disconnect_twitch())
         row = hbox(spacing=12)
         row.addWidget(self.connect_button)
         row.addWidget(self.twitch_state, 1)
+        row.addWidget(self.disconnect_button)
         twitch.extra.addLayout(row)
+
+        # Music service: Apple Music or Spotify (the streamer's own Spotify app).
+        from .music_settings import MusicSection
+        self.music_section = MusicSection(ctx, self.groups['music'], Row)
 
         # Appearance and artwork (applies at once).
         appearance = self.groups['appearance']
@@ -362,12 +371,17 @@ class SettingsPage(QWidget):
         self.provider_box.addWidget(panel)
         self.provider_row.setVisible(True)
 
+    def refresh_music(self):
+        self.music_section.refresh()
+
     def refresh(self):
         self.flush()
+        self.music_section.refresh()
         self.form.load(self.ctx.settings)
         state, connected = self.ctx.twitch_summary()
         self.twitch_state.setText(state)
         self.connect_button.setVisible(not connected)
+        self.disconnect_button.setVisible(connected or self.ctx.twitch_has_login())
         self.motion_status.setText('Current cover: ' + self.ctx.session.status())
         QTimer.singleShot(0, self._update_cache_label)
 

@@ -218,7 +218,7 @@ class CommandEngine:
                 return str(exc)
 
         if command == '!unrequest':
-            if self.store.remove_own(user_id):
+            if self.store.remove_own(user_id, self.session.name):
                 self.on_change()
                 return f'@{user_name}, your latest pending request was removed.'
             return f'@{user_name}, you have no pending requests to remove.'

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout
                                QStackedWidget, QSystemTrayIcon, QWidget)
 
 from .apple_media import AppleMusicMonitor
+from .media_monitor import PlaybackMonitor
 from .auto_queue import AutoQueueService
 from .catalog import Catalog
 from .commands import CommandEngine
@@ -128,6 +129,10 @@ class SpindleWindow(QMainWindow):
         alternate = given('alternate_session')
         self.alternate_session = ensure_usable(alternate) if alternate is not None else None
         self.provider_session = self.apple_session
+        # Spotify, through the streamer's own Spotify app, once a Client ID is saved in Settings.
+        # Tests and developer tools that bring their own second provider get no Spotify account.
+        self.music = None
+        self.runtime = None
         self.engine = CommandEngine(self.store, self.provider_session.catalog, self.settings,
                                     self.bus.queue_changed.emit, native_queue=self.native_queue,
                                     on_status=self.bus.status.emit, provider_session=self.provider_session)
@@ -147,16 +152,19 @@ class SpindleWindow(QMainWindow):
         self.provider_session.provider.now_playing = self.engine.get_current
         self.engine.deferred_native_delivery = True
         self.engine.on_request_accepted = self.auto_queue.wake
-        make_monitor = given('make_monitor') or AppleMusicMonitor
+        make_monitor = given('make_monitor') or (lambda on_track, on_status, on_details=None: PlaybackMonitor(
+            on_track, on_status, on_details, apple_factory=AppleMusicMonitor))
         self.monitor = make_monitor(self.on_media, self.bus.status.emit, on_details=self.on_media_details)
-        # One switch for intake, delivery and this window together; only when a second provider
-        # was supplied (never in a normal run).
-        self.runtime = None
+        # One switch for intake, delivery and this window together, once there is a second provider
+        # (Spotify set up in Settings, or one a test supplies).
+        self._make_runtime = given('make_runtime')
+        if self.alternate_session is None:
+            from .music_service import MusicService
+            self.music = MusicService(self, given('spotify_account'), given('spotify_account_factory'))
+            self.music.changed.connect(self._music_changed, Qt.ConnectionType.QueuedConnection)
+            self.alternate_session = self.music.session
         if self.alternate_session is not None:
-            from .providers.runtime import ProviderRuntime
-            make_runtime = given('make_runtime') or ProviderRuntime
-            self.runtime = make_runtime(self.store, self.engine, self.auto_queue, self.provider_session)
-            self.runtime.listeners.append(self._provider_listener)
+            self._ensure_runtime()
         self.bus.provider.connect(self._provider_switched)
         self.twitch: TwitchClient | None = None
         self.activity = []
@@ -181,7 +189,8 @@ class SpindleWindow(QMainWindow):
         self.atmosphere = Atmosphere(self.prefs.atmosphere, self.prefs.listen_atmosphere, self)
         network = given('network') is not False
         self.session = ArtworkSession(self.prefs, parent=self, network=network)
-        self.thumbs = Thumbs(data_dir() / 'MotionCache', self, network=network, local=given('artwork'))
+        self._given_artwork = given('artwork')
+        self.thumbs = Thumbs(data_dir() / 'MotionCache', self, network=network, local=self._local_cover)
         self.thumbs.enabled = self.prefs.artwork_notice_seen
         self.listen_window = None
         self.mini_window = None
@@ -228,6 +237,12 @@ class SpindleWindow(QMainWindow):
         self._clock = QTimer(self, interval=30_000)
         self._clock.timeout.connect(self._update_numbers)
         self._clock.start()
+        if self.music is not None:
+            self.music.restore_choice()
+            # Finished Spotify requests are deleted after their retention, checked a few times a day.
+            self._retention = QTimer(self, interval=6 * 3600 * 1000)
+            self._retention.timeout.connect(self._prune_spotify)
+            self._retention.start()
         self.refresh_queue()
         self.update_track(None)
         if start_services:
@@ -844,6 +859,8 @@ class SpindleWindow(QMainWindow):
                     if hasattr(window, '_tick_times'):
                         window._tick_times()
         caption = 'Animated cover' if self.session.frame() is not None else ''
+        if getattr(self.track, 'provider', '') == 'spotify':
+            caption = 'Song and cover from Spotify'     # attribution for Spotify's metadata and artwork
         self.now_page.hero.progress.set_caption(caption)
 
     def on_status(self, message: str):
@@ -961,6 +978,13 @@ class SpindleWindow(QMainWindow):
                 state['status'], state['status'])
         self.log(f'Request #{request_id} changed before your action (now {now}). Nothing was done.')
         self.refresh_queue()
+
+    def confirm(self, title: str, body: str, confirm: str, detail: str = '') -> bool:
+        """Ask one careful question. Cancel is the default; closing cancels."""
+        dialog = self.style_dialog(ConfirmDialog(title, body, confirm, detail=detail, parent=self))
+        accepted = bool(dialog.exec())
+        dialog.deleteLater()
+        return accepted
 
     def confirm_retry(self, v) -> bool:
         """Ask before sending an uncertain request again. Cancel is the default; closing cancels."""
@@ -1166,6 +1190,48 @@ class SpindleWindow(QMainWindow):
         """The provider intake and delivery use now: the runtime's, when there is one."""
         return self.runtime.session if self.runtime is not None else self.provider_session
 
+    def _ensure_runtime(self):
+        """The switch for intake, delivery and this window, made when a second provider exists."""
+        if self.runtime is None:
+            from .providers.runtime import ProviderRuntime
+            make_runtime = self._make_runtime or ProviderRuntime
+            self.runtime = make_runtime(self.store, self.engine, self.auto_queue, self.provider_session)
+            self.runtime.listeners.append(self._provider_listener)
+        return self.runtime
+
+    def _local_cover(self, key):
+        """A cover for a provider-scoped key: Spotify's own image (in memory), or a test's."""
+        if self._given_artwork is not None:
+            image = self._given_artwork(key)
+            if image is not None:
+                return image
+        music = self.music
+        if music is None or music.account is None or not str(key).startswith('spotify:'):
+            return None
+        covers = music.account.covers
+        if covers.on_ready is None:
+            covers.on_ready = lambda _id: self.thumbs._landed.emit()     # repaint once a cover lands
+        data = covers.get(str(key).split(':', 1)[1])
+        if not data:
+            return None
+        from .gui.artwork import image_from_bytes
+        return image_from_bytes(data)
+
+    def _music_changed(self):
+        """The Spotify connection changed (a sign-in finished, a Client ID was saved)."""
+        music = self.music
+        if music is not None and music.account is not None and music.account.covers.on_ready is None:
+            music.account.covers.on_ready = lambda _id: self.thumbs._landed.emit()
+        if music is not None:
+            self.alternate_session = music.session
+        self.settings_page.refresh_music()
+        self._update_provider_panels()
+        self._update_signals()
+
+    def _prune_spotify(self):
+        if self.music is not None and self.music.prune():
+            self.refresh_queue()
+
     def switch_provider(self, target):
         """Switch intake, delivery and this window together (developer preview and tests). Raises
         ProviderSwitchBlocked and changes nothing when the switch is refused. A listener that fails
@@ -1251,9 +1317,11 @@ class SpindleWindow(QMainWindow):
         elif previous.name == current.name:
             self.log(f'Reconnected to {name}. Every request stays where it is.')
         else:
-            self.log(f'Requests now go to {name}. Requests for other providers are held.')
+            self.log(f'Requests now go to {name}. Requests for {previous.profile.display_name} wait here until '
+                     f'you switch back.')
         self._apply_provider_diagnostics()
         self.refresh_queue()
+        self._update_numbers()
         # The page on screen rewords itself for the new provider (Studio, Activity, Stats, Settings).
         shown = next((key for key, page in self.pages.items() if page is self.stack.currentWidget()), None)
         if shown is not None:
@@ -1388,6 +1456,35 @@ class SpindleWindow(QMainWindow):
         self.twitch = client
         threading.Thread(target=lambda: asyncio.run(client.run()), daemon=True, name='Twitch').start()
 
+    def twitch_has_login(self) -> bool:
+        from .twitch import saved_login_exists
+        return saved_login_exists(self.settings.twitch_client_id)
+
+    def disconnect_twitch(self) -> bool:
+        """Leave chat and delete the Twitch login saved on this PC, after asking."""
+        if not self.confirm('Disconnect Twitch?',
+                            'Spindle leaves your chat and deletes the Twitch login saved on this PC.',
+                            'Disconnect',
+                            detail='Your requests and settings stay. To remove Spindle\'s access at Twitch as well, '
+                                   'open Connections in your Twitch account settings.'):
+            return False
+        return self._disconnect_twitch()
+
+    def _disconnect_twitch(self) -> bool:
+        from .twitch import forget_saved_login
+        client, self.twitch = self.twitch, None
+        if client is not None:
+            client.stop()
+        self.twitch_state = 'offline'
+        self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
+        gone = forget_saved_login(self.settings.twitch_client_id)
+        self.log('Disconnected from Twitch. The saved Twitch login was deleted from this PC.' if gone else
+                 'Disconnected from Twitch, but the saved login could not be deleted. Remove "Spindle Twitch" in '
+                 'Windows Credential Manager.')
+        self._update_signals()
+        self.settings_page.refresh()
+        return gone
+
     def show_code(self, code, url):
         dialog = self.style_dialog(DeviceCodeDialog(code, url, self))
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -1396,6 +1493,8 @@ class SpindleWindow(QMainWindow):
     def closeEvent(self, event):
         self.settings_page.flush()      # a settings edit still waiting to save is kept
         self.monitor.stop()
+        if self.music is not None:
+            self.music.close()
         self.auto_queue.stop()
         self.native_queue.shutdown()    # calls that never started are cancelled, never sent
         if self.twitch: self.twitch.stop()
@@ -1456,7 +1555,13 @@ class SpindleWindow(QMainWindow):
         minutes = None
         if self.twitch_connected_at is not None:
             minutes = int((time.monotonic() - self.twitch_connected_at) // 60)
-        self.now_page.set_numbers(stats.confirmed, stats.requesters, minutes)
+        session = self._active_session()
+        if session is not None and not session.is_apple:
+            # An append-only service only acknowledges adds: count those, and say so.
+            self.now_page.set_numbers(stats.accepted, stats.requesters, minutes,
+                                      f'songs added to {session.profile.display_name}')
+        else:
+            self.now_page.set_numbers(stats.confirmed, stats.requesters, minutes)
 
     # ================================================================== windows
 

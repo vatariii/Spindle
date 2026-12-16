@@ -557,7 +557,8 @@ def test_a_normal_window_has_no_other_provider(apple_window):
     assert w.runtime is None and w.alternate_session is None
     assert w.provider_session.is_apple and w.apple_session is w.provider_session
     assert w.auto_queue.session is None or w.auto_queue.session.is_apple
-    assert w.store.providers == frozenset({'apple_music'})
+    assert w.store.providers == frozenset({'apple_music', 'spotify'})    # 0.9.0 keeps both services' requests
+    assert w.music is not None and w.music.session is None              # no Client ID saved: Spotify is off
     assert w.preview_badge is None and w.preview_label is None
     assert w.windowTitle() == 'Spindle'
     ui = (ROOT / 'spindle' / 'ui.py').read_text(encoding='utf-8')

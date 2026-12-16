@@ -40,6 +40,11 @@ class Settings:
     background_delivery_alpha: bool = True
     strict_focus_guard_v054_initialized: bool = True
     auto_queue_v2_initialized: bool = True
+    # Where requests go: 'apple_music' (the default) or 'spotify' (the streamer's own Spotify app,
+    # set up in Settings). The Client ID is not a secret; the Spotify sign-in itself is kept in
+    # Windows Credential Manager, never here.
+    music_service: str = 'apple_music'
+    spotify_client_id: str = ''
 
     @property
     def effective_focus_handoff(self) -> bool:

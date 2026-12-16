@@ -442,6 +442,7 @@ class Stats:
     window: str
     received: int = 0
     confirmed: int = 0
+    accepted: int = 0           # adds an append-only service (Spotify) acknowledged; never proof it played
     played: int = 0
     removed: int = 0
     requesters: int = 0
@@ -550,12 +551,14 @@ class History:
                 'SELECT COUNT(*) AS received, '
                 "SUM(delivery_phase='verified' OR (provider='apple_music' AND delivery_outcome='confirmed' "
                 "AND delivery_phase NOT IN ('observed_retired','expired_unobserved'))) AS confirmed, "
+                "SUM(provider!='apple_music' AND delivery_outcome='accepted') AS accepted, "
                 "SUM(status='played' AND delivery_phase NOT IN ('observed_retired','expired_unobserved')) AS played, "
                 "SUM(status='removed') AS removed, "
                 f"COUNT(DISTINCT CASE WHEN viewer_id != '{LOCAL_VIEWER}' THEN viewer_id END) AS requesters "
                 f'FROM song_requests {where}', params).fetchone()
             result.received = row['received'] or 0
             result.confirmed = row['confirmed'] or 0
+            result.accepted = row['accepted'] or 0
             result.played = row['played'] or 0
             result.removed = row['removed'] or 0
             result.requesters = row['requesters'] or 0

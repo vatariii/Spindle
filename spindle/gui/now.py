@@ -606,10 +606,11 @@ class NowPage(QWidget):
         for when, message, kind in entries[:4]:
             self.activity_box.addWidget(ActivityLine(self.ctx.tokens, when, message, kind))
 
-    def set_numbers(self, confirmed, requesters, minutes):
+    def set_numbers(self, confirmed, requesters, minutes, delivered_caption='songs delivered and confirmed'):
         values = (confirmed, requesters, minutes)
         for (n, c), value in zip(self.numbers, values):
             n.setText('—' if value is None else str(value))
+        self.numbers[0][1].setText(delivered_caption)
         self.numbers[2][1].setText('minutes since chat connected' if minutes is not None else 'Twitch chat not connected')
 
     def fly_from_thread(self, view, image: QImage):

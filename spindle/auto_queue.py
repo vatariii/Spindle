@@ -61,7 +61,7 @@ EXPIRY_SWEEP_SECONDS = 60.0
 # shown as "other", so a provider's own text never reaches the diagnostics.
 _PROBLEMS = frozenset({'no_active_device', 'restricted_device', 'access_expired', 'signed_out', 'rate_limited', 'quota_exceeded',
                        'read_failed', 'connect_failed', 'timeout', 'server_error', 'refused', 'unavailable',
-                       'no_answer', 'exception', 'not_submitted', 'provider_mismatch'})
+                       'no_answer', 'exception', 'not_submitted', 'provider_mismatch', 'uncertain'})
 
 
 class AutoQueueService:
@@ -347,17 +347,34 @@ class AutoQueueService:
             self._wait(min(deadline - now, 3))
             return
 
-        if self._alpha_active():
-            if self._waiting_for_previous_request():
-                return
-            self._deliver_background(request)
+        if self._alpha_active() and self._waiting_for_previous_request():
             return
 
-        # Persist BEFORE touching Apple Music. If the app exits mid-request,
-        # the next process starts in verification-only mode.
-        if not self.store.begin_delivery(request_id):
+        # The attempt lock is held from the claim until Apple Music has answered, as on the
+        # append path: a switch to another music service waits for it (or is refused), so it can
+        # never land between choosing this request and sending it.
+        if not self._attempt_lock.acquire(timeout=0.5):
             self._wait(0.1)
             return
+        try:
+            if self.session is not None and not self.session.is_apple:
+                return                      # the switch won: this request waits for Apple Music
+            if self._alpha_active():
+                outcome = self._deliver_background(request)
+            else:
+                outcome = self._deliver_foreground(request)
+        finally:
+            self._attempt_lock.release()
+        if outcome is not None:
+            self._finish(*outcome)
+
+    def _deliver_foreground(self, request):
+        """Foreground path: persist BEFORE touching Apple Music. If the app exits mid-request, the
+        next process starts in verification-only mode. Returns what _finish needs, or None."""
+        request_id = request.id
+        if not self.store.begin_delivery(request_id):
+            self._wait(0.1)
+            return None
         self.on_change()
         track = self._track(request)
         try:
@@ -366,7 +383,7 @@ class AutoQueueService:
             from .native_queue import Delivery
             # Unknown external failure: might have occurred after Add.
             delivery = Delivery(False, type(exc).__name__, uncertain=True)
-        self._finish(request_id, track, delivery, released=None)
+        return request_id, track, delivery, None
 
     @staticmethod
     def _playing_key(track):
@@ -481,7 +498,8 @@ class AutoQueueService:
         self._no_song_since.pop(request_id, None)
 
     def _deliver_background(self, request):
-        """Alpha path: one Play Next for the oldest pending request.
+        """Alpha path: one Play Next for the oldest pending request. Returns what _finish needs, or
+        None. Called with the attempt lock held.
 
         The claim token ties the durable add_in_flight commit to this attempt.
         Whether a write may have happened is decided by the database, not by
@@ -494,7 +512,7 @@ class AutoQueueService:
         token = self.store.claim(request_id, 'uia2')
         if not token:
             self._wait(0.1)
-            return
+            return None
         self.on_change()
         track = self._track(request)
 
@@ -528,7 +546,7 @@ class AutoQueueService:
         if delivery.warnings and delivery.verified:
             self.on_status('Apple Music focus notifications were recorded for review: '
                            + ' '.join(delivery.warnings))
-        self._finish(request_id, track, delivery, released=released)
+        return request_id, track, delivery, released
 
     def _finish(self, request_id, track, delivery, released):
         if delivery.verified:

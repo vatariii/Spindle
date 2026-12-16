@@ -581,7 +581,12 @@ def test_a_normal_window_shows_no_preview_or_other_provider(apple_window, qapp):
         pump(qapp)
         texts = visible_texts(w)
         for word in NOT_FOR_APPLE_USERS:
+            if key == 'settings' and word == 'spotify':
+                continue            # 0.9.0: Settings offers Spotify as an opt-in music service
             assert word not in texts, (key, word)
+    w.show_page('settings')
+    pump(qapp)
+    assert 'music service' in visible_texts(w) and w.settings_page.music_section.state.text().startswith('Not set up')
     w.open_mini()
     pump(qapp)
     assert not w.mini_window.attention.isVisible()
