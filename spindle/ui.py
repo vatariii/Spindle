@@ -187,6 +187,7 @@ class SpindleWindow(QMainWindow):
         self._views: list = []
         self._past: list = []
         self.details = None
+        self._seen_cover_generation = self._spotify_cover_generation()   # see _forget_spotify_artwork
         self.atmosphere = Atmosphere(self.prefs.atmosphere, self.prefs.listen_atmosphere, self)
         network = given('network') is not False
         self.session = ArtworkSession(self.prefs, parent=self, network=network)
@@ -814,6 +815,26 @@ class SpindleWindow(QMainWindow):
         if not self._stale(session):
             self.update_details(details)
 
+    def _spotify_cover_generation(self):
+        """The Spotify cover cache's current generation, or None without a Spotify account."""
+        account = self.music.account if self.music is not None else None
+        return account.covers.generation if account is not None else None
+
+    def _spotify_details_allowed(self, details):
+        """Spotify playback details, cover included, are shown only while Spotify is the active provider
+        and still connected; a cover read before the covers were last cleared (disconnect, a new sign-in,
+        a switch away) is dropped even if the answer arrives later. Returns the details to apply, or None."""
+        if not details or details.get('provider') != 'spotify':
+            return details
+        account = self.music.account if self.music is not None else None
+        if account is None or account.connection() != 'connected':
+            return None
+        if self.runtime is not None and self.runtime.session.name != 'spotify':
+            return None
+        if details.get('thumbnail') and details.get('cover_generation') != account.covers.generation:
+            return dict(details, thumbnail=None)
+        return details
+
     def update_track(self, track):
         if not self._from_active_provider(track):
             return          # queued before a switch, delivered after it
@@ -846,6 +867,10 @@ class SpindleWindow(QMainWindow):
         self._refresh_compact()
 
     def update_details(self, details):
+        allowed = self._spotify_details_allowed(details)
+        if details and allowed is None:
+            return          # a Spotify answer after a disconnect or a switch away
+        details = allowed
         self.details = details
         self.session.set_details(details)
         if details and self.track is not None and details.get('key') == (self.track.title, self.track.artist,
@@ -1209,6 +1234,9 @@ class SpindleWindow(QMainWindow):
         music = self.music
         if music is None or music.account is None or not str(key).startswith('spotify:'):
             return None
+        if music.account.connection() != 'connected' or (
+                self.runtime is not None and self.runtime.session.name != 'spotify'):
+            return None         # Spotify's covers are shown only while it is the active, connected provider
         covers = music.account.covers
         if covers.on_ready is None:
             covers.on_ready = lambda _id: self.thumbs._landed.emit()     # repaint once a cover lands
@@ -1223,11 +1251,41 @@ class SpindleWindow(QMainWindow):
         music = self.music
         if music is not None and music.account is not None and music.account.covers.on_ready is None:
             music.account.covers.on_ready = lambda _id: self.thumbs._landed.emit()
+        if self._spotify_cover_generation() != self._seen_cover_generation:
+            self._forget_spotify_artwork()      # disconnected, signed in again or a new Client ID
         if music is not None:
             self.alternate_session = music.session
         self.settings_page.refresh_music()
         self._update_provider_panels()
         self._update_signals()
+
+    def _forget_spotify_artwork(self):
+        """Remove every Spotify cover this window holds: the row covers in memory, the still behind the
+        hero and the compact players, each cover view's scaled copies, the last playback details and
+        any thumbnail already drawn into a label. When Spotify is not the active provider its cover
+        cache is emptied too. Apple Music's covers stay. (Python and Qt may keep freed memory until it
+        is reused; nothing here claims the bytes are overwritten.)"""
+        from .gui.covers import CoverView
+        account = self.music.account if self.music is not None else None
+        spotify_active = self.runtime is not None and self.runtime.session.name == 'spotify'
+        if account is not None and not spotify_active:
+            account.covers.clear()
+        self._seen_cover_generation = self._spotify_cover_generation()
+        self.thumbs.forget_prefix('spotify:')
+        self.session.forget_still('spotify')
+        views = list(self.findChildren(CoverView))
+        for window in (self.listen_window, self.mini_window, self.micro_window):
+            if window is not None:
+                views += window.findChildren(CoverView)
+        for view in views:
+            view.forget_artwork()
+        if self.details and self.details.get('provider') == 'spotify':
+            self.details = None
+        self.refresh_queue()
+        self.studio_page.refresh()                   # the inspector's thumbnail is redrawn without it
+        for window in (self.listen_window, self.mini_window, self.micro_window):
+            if window is not None:
+                window.refresh()                     # hidden ones too: Listen's next-up thumbnail
 
     def _prune_spotify(self):
         if self.music is not None and self.music.prune():
@@ -1310,6 +1368,8 @@ class SpindleWindow(QMainWindow):
         follow = getattr(self.monitor, 'follow', None)
         self.update_track(None)
         self.details = None
+        if previous is not current:
+            self._forget_spotify_artwork()           # a switch away from Spotify, or a reconnect
         if callable(follow):
             follow(current)
         name = current.profile.display_name

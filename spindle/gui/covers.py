@@ -115,6 +115,16 @@ class CoverView(QWidget):
         self._primed = (key, image) if image is not None and not image.isNull() else None
         self._crossfade()
 
+    def forget_artwork(self):
+        """Drop every scaled cover this view holds (cache, the one fading out, a primed one), so
+        nothing of a disconnected provider's art can be painted again."""
+        self._cache.clear()
+        self._previous = None
+        self._primed = None
+        self._shown = None
+        self._fade = 1.0
+        self.update()
+
     def _current_pixmap(self):
         rect = self._cover_rect()
         side_px = max(1, int(rect.width() * self.devicePixelRatioF()))
@@ -319,6 +329,14 @@ class Thumbs(QObject):
         while len(self._memory) > 160:
             self._memory.popitem(last=False)
         return img
+
+    def forget_prefix(self, prefix: str) -> int:
+        """Drop every cover kept in memory under a provider-scoped key ('spotify:' on disconnect).
+        Apple Music's covers, keyed by catalog ID, stay."""
+        gone = [k for k in self._memory if str(k).startswith(prefix)]
+        for key in gone:
+            del self._memory[key]
+        return len(gone)
 
     def request(self, track_ids):
         """Look up covers for these requests (called when the queue changes, not when painting)."""

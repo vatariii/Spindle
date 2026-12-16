@@ -127,6 +127,7 @@ class SpotifyAccount:
             if self._wait is not None:
                 kwargs['wait'] = self._wait
             self.auth.login(self.port, CALLBACK_PATH, **kwargs)
+            self.covers.clear()             # a new sign-in (perhaps someone else) starts with no covers
             message = 'Connected to Spotify.'
             if self.auth.storage_warning:
                 message += ' ' + self.auth.storage_warning

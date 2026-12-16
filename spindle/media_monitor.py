@@ -141,7 +141,10 @@ class PlaybackMonitor:
             return
         session, track_id, details = pending
         covers = getattr(getattr(session, 'account', None), 'covers', None)
-        data = covers.get(track_id) if covers is not None else None
+        if covers is None or covers.generation != details.get('cover_generation'):
+            self._cover_wait = None             # the covers were cleared since: this wait is over
+            return
+        data = covers.get(track_id)
         if data is None:
             return
         self._cover_wait = None
@@ -160,6 +163,8 @@ class PlaybackMonitor:
         if connection != 'connected':
             self._publish(session, None, None)
             return SPOTIFY_IDLE_SECONDS
+        covers = getattr(getattr(session, 'account', None), 'covers', None)
+        generation = getattr(covers, 'generation', None)     # read first: a clear while reading makes it stale
         try:
             snapshot = provider.playback()
         except RateLimited as exc:
@@ -179,17 +184,15 @@ class PlaybackMonitor:
             self.on_status('Spotify playback reading recovered.')
         track = spotify_track(snapshot)
         thumbnail = None
-        if track is not None and snapshot.item.artwork:
-            covers = getattr(getattr(session, 'account', None), 'covers', None)
-            if covers is not None:
-                covers.remember(track.track_id, snapshot.item.artwork)
-                thumbnail = covers.get(track.track_id)
+        if track is not None and snapshot.item.artwork and covers is not None:
+            covers.remember(track.track_id, snapshot.item.artwork, generation=generation)
+            thumbnail = covers.get(track.track_id)
         details = None
         if track is not None:
             details = {'key': (track.title, track.artist, track.album), 'album_artist': '',
                        'position_ms': snapshot.progress_ms or 0, 'duration_ms': track.duration_ms,
                        'updated': time.time(), 'playing': track.playing, 'thumbnail': thumbnail,
-                       'provider': 'spotify'}
+                       'provider': 'spotify', 'cover_generation': generation}
         self._cover_wait = ((session, track.track_id, details) if track is not None and thumbnail is None
                             and snapshot.item.artwork else None)
         self._publish(session, track, details)

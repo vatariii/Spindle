@@ -22,7 +22,7 @@ Spindle uses the second permission only to add songs to your queue. It never sta
 | Your Spotify sign-in (a refresh token, with a random sign-in id that is not an account identifier) | Windows Credential Manager, entry "Spindle Spotify" | Until you choose **Disconnect and delete**, or change the Client ID |
 | Your Spotify app's Client ID | Spindle's settings file | Until you remove or change it |
 | Songs requested while Spotify is in use: title, artist, album, length, Spotify track ID and link, the viewer's Twitch name and ID, the sign-in id it was taken under, and what happened to the request | Spindle's request database | Deleted 5 days after the request finishes, or at once with **Disconnect and delete** |
-| Covers of songs | Memory only | Until Spindle closes or you disconnect |
+| Covers of songs | Memory only | Until Spindle closes, you switch to Apple Music, you sign in to Spotify again, or you disconnect |
 | What is playing now | Memory only | Replaced every few seconds |
 
 Spindle doesn't keep Spotify's own error messages, the contents of your Spotify queue, or anything about the songs you play yourself beyond the song currently on screen.
@@ -44,7 +44,7 @@ Spindle doesn't keep Spotify's own error messages, the contents of your Spotify 
 1. signs you out of Spotify;
 2. deletes the saved sign-in from Windows Credential Manager and checks it is gone;
 3. deletes every Spotify request from Spindle's database and from Spindle's backup copies, then compacts the database so the deleted rows don't linger in the file;
-4. drops every cover from memory.
+4. drops every Spotify cover Spindle holds: its cover cache, the request rows, the Now page, Studio, Listen and the mini and micro players. A cover still downloading when you disconnect is thrown away when it arrives.
 
 All of this happens in one step: no Spotify request can be taken from chat or sent to Spotify while it runs. If Windows Credential Manager refuses to delete the saved sign-in, the requests are still deleted, Spindle never uses that sign-in again, and it tries to delete it each time it starts.
 

@@ -108,6 +108,7 @@ class ArtworkSession(QObject):
         self._still_key = None        # the song the still belongs to
         self._still = None
         self._still_pending = False
+        self._still_provider = None   # whose cover the still is ('spotify' covers are forgotten on disconnect)
         self._album_artist = ''
         self._requested_key = None
         self._palette = theme.NEUTRAL
@@ -185,6 +186,20 @@ class ArtworkSession(QObject):
         if self._requested_key != key:
             self._requested_key = key
             self._request_motion()
+
+    def forget_still(self, provider: str) -> bool:
+        """Drop the still if it is ``provider``'s cover (Spotify's, on disconnect or a switch away).
+        The song keeps waiting for a cover of its own; the atmosphere goes back to neutral."""
+        if self._still is None or self._still_provider != provider:
+            return False
+        self._still = None
+        self._still_key = None
+        self._still_provider = None
+        self._still_pending = self._key is not None
+        self._extract_timer.stop()
+        self.stillChanged.emit()
+        self._on_extracted(None, theme.NEUTRAL)
+        return True
 
     def give_up_still(self):
         """No cover came for this song: stop showing the previous one."""
@@ -307,6 +322,7 @@ class ArtworkSession(QObject):
     def _set_still(self, key, image):
         self._still_key = key
         self._still = image
+        self._still_provider = getattr(self.track, 'provider', 'apple_music') if image is not None else None
         self._still_pending = False
         self.stillChanged.emit()
         if image is None or self._from_spotify():
