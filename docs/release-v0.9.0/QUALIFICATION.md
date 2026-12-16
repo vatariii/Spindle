@@ -193,7 +193,24 @@ delivery and confirmation code is otherwise unchanged from 0.8.0.
 
 ## Candidate package
 
-Built after this document was committed; the folder and checksum are recorded in the next commit.
+`Spindle-v0.9.0-rc1-Windows-x64.zip`, built with `tools/build_candidate.py --version 0.9.0rc1` from
+`f3776c1`. That commit has the same code as `255610c`; only documents differ, including the
+`NOTICE.md` the build copies. It is kept outside the repository with the other release builds.
+
+```
+949db24fbcca9049b8cc93acdc7aab512fb622629ad50eb5c1df155d7c089a56  Spindle-v0.9.0-rc1-Windows-x64.zip
+```
+
+- 79.3 MB zipped, 294 files. Windows reports file version `0.9.0rc1` ("release candidate, not
+  published").
+- It contains no test-only code: no simulated provider, Spotify simulator, soak tool, tests,
+  database or settings file.
+- **Start check:** started for 25 seconds with its profile redirected to a new empty folder, then
+  closed from its window. It stayed up and exited with code 0. It created a fresh database
+  (schema 2, integrity check ok) in that folder only. It connected nothing: the empty profile has no
+  Twitch app and no Spotify app. This is the only time the package ran; it was not used for requests.
+
+If any code changes after `255610c`, this package is stale and must be rebuilt.
 
 ## Known limitations and open items
 
