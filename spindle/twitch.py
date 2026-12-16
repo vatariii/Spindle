@@ -23,7 +23,27 @@ KEYRING_SERVICE = 'Spindle Twitch'
 # back to 5 s once a connection is welcomed again.
 RECONNECT_FIRST_SECONDS = 5
 RECONNECT_MAX_SECONDS = 120
+# Chat commands wait here, in the order they arrived, while one worker handles them, so a
+# slow catalog search never stops Spindle reading from Twitch. When it is full, a command
+# is dropped and said so, never answered as if it were taken.
+COMMAND_QUEUE_SIZE = 256
+# Twitch closes a session it hears nothing from; Spindle does the same the other way. After
+# the welcome, any message (a keepalive included) is due within keepalive_timeout_seconds:
+# with no word for that long plus this margin, the connection is taken as dead.
+KEEPALIVE_DEFAULT_SECONDS = 10
+KEEPALIVE_MARGIN_SECONDS = 5
+# How long a new connection may take to say welcome.
+WELCOME_TIMEOUT_SECONDS = 30
 _TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
+_HELIX_URL = 'https://api.twitch.tv/helix/'
+_EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws'
+_COMMANDS = frozenset({'!song', '!np', '!sr', '!request', '!queue', '!unrequest', '!remove'})
+# Helix calls repeated once after a 401 and a token refresh. A 401 means Twitch refused the
+# call before acting on it, so the repeat cannot double anything: GETs are safe, Twitch
+# keeps one subscription per type and session, and a refused chat message was never posted.
+# A chat message is never repeated after a timeout or connection error, when it may have
+# gone out.
+_RETRY_AFTER_401 = {('GET', None), ('POST', 'eventsub/subscriptions'), ('POST', 'chat/messages')}
 
 
 def saved_login_exists(client_id: str) -> bool:
@@ -63,6 +83,15 @@ class TwitchAuthError(TwitchError):
     """The Twitch login was revoked, expired or lacks permission: reconnecting cannot fix it."""
 
 
+class TwitchUnauthorized(TwitchAuthError):
+    """HTTP 401. On a Helix call it can be only an expired access token: refreshing it once
+    tells that apart from a revoked login."""
+
+
+class TwitchLoginRevoked(TwitchAuthError):
+    """The refresh token was refused: only signing in again helps."""
+
+
 class TwitchClient:
     def __init__(self, client_id, engine, on_status, on_message, on_device_code=None):
         self.client_id = client_id.strip()
@@ -80,6 +109,13 @@ class TwitchClient:
         # Do not reject broadcaster commands; filter Spindle's own replies by ID.
         self._sent_ids = deque(maxlen=600)
         self._sent_id_set = set()
+        self._session = None            # one requests.Session for every call, closed on exit
+        self._session_lock = RLock()
+        self._loop = None               # the event loop run() is on, so stop() can wake it
+        self._receiver = None           # the task reading from Twitch
+        self._worker = None             # the task handling chat commands in order
+        self._commands = None
+        self._fatal = None              # a revoked login found while handling a command
 
     def _save_token(self):
         keyring.set_password(KEYRING_SERVICE, self.client_id, json.dumps(self.token))
@@ -88,9 +124,24 @@ class TwitchClient:
         raw = keyring.get_password(KEYRING_SERVICE, self.client_id)
         return json.loads(raw) if raw else None
 
+    def _http(self):
+        with self._session_lock:
+            if self._session is None:
+                self._session = requests.Session()
+            return self._session
+
+    def _close_http(self):
+        with self._session_lock:
+            session, self._session = self._session, None
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+
     @staticmethod
-    def _request(method, url, **kwargs):
-        response = requests.request(method, url, timeout=15, **kwargs)
+    def _request(method, url, session=None, **kwargs):
+        response = (session or requests).request(method, url, timeout=15, **kwargs)
         if response.status_code >= 400:
             try:
                 message = response.json().get('message', '')
@@ -98,7 +149,9 @@ class TwitchClient:
                 message = ''
             text = f'Twitch returned HTTP {response.status_code}: {message or response.text[:100]}'
             pending = any(word in text.lower() for word in ('authorization_pending', 'slow_down'))
-            if response.status_code in (401, 403) or (
+            if response.status_code == 401:
+                raise TwitchUnauthorized(text)
+            if response.status_code == 403 or (
                     response.status_code == 400 and url.startswith(_TOKEN_URL) and not pending):
                 # Revoked, expired or missing permission: only a new login helps.
                 raise TwitchAuthError(text)
@@ -112,7 +165,7 @@ class TwitchClient:
     def _refresh(self):
         if not self.token or not self.token.get('refresh_token'):
             raise TwitchError('Twitch login needs to be renewed.')
-        data = self._request('POST', 'https://id.twitch.tv/oauth2/token', data={
+        data = self._request('POST', _TOKEN_URL, session=self._http(), data={
             'grant_type': 'refresh_token',
             'refresh_token': self.token['refresh_token'],
             'client_id': self.client_id,
@@ -129,7 +182,7 @@ class TwitchClient:
             raise TwitchError('Could not access your OS credential vault. No token was stored.') from exc
         if self.token:
             try:
-                data = self._request('GET', 'https://id.twitch.tv/oauth2/validate',
+                data = self._request('GET', 'https://id.twitch.tv/oauth2/validate', session=self._http(),
                                      headers={'Authorization': f'Bearer {self.token["access_token"]}'})
                 if data.get('client_id') == self.client_id and set(SCOPES.split()).issubset(set(data.get('scopes', []))):
                     return
@@ -142,7 +195,7 @@ class TwitchClient:
                 self.on_status('Stored Twitch login expired. Please authorize again.')
 
         # Device Code Flow, supported for registered Twitch PUBLIC client apps.
-        details = self._request('POST', 'https://id.twitch.tv/oauth2/device', data={
+        details = self._request('POST', 'https://id.twitch.tv/oauth2/device', session=self._http(), data={
             'client_id': self.client_id, 'scopes': SCOPES,
         })
         code, url = details['user_code'], details['verification_uri']
@@ -154,7 +207,7 @@ class TwitchClient:
         while self.running and time.monotonic() < deadline:
             time.sleep(interval)
             try:
-                data = self._request('POST', 'https://id.twitch.tv/oauth2/token', data={
+                data = self._request('POST', _TOKEN_URL, session=self._http(), data={
                     'client_id': self.client_id,
                     'scopes': SCOPES,
                     'device_code': details['device_code'],
@@ -184,9 +237,33 @@ class TwitchClient:
             return {'Client-Id': self.client_id,
                     'Authorization': f'Bearer {self.token["access_token"]}'}
 
+    def _refresh_after_401(self, refused_headers):
+        """Refresh the access token Twitch refused, once however many calls were refused
+        with it: a call that waited for the lock finds the token already renewed."""
+        with self._token_lock:
+            current = self.token and f'Bearer {self.token.get("access_token")}'
+            if current and current != refused_headers.get('Authorization'):
+                return                              # another call refreshed it meanwhile
+            if not self.token or not self.token.get('refresh_token'):
+                raise TwitchLoginRevoked('Twitch refused the login and there is nothing to renew it with.')
+            try:
+                self._refresh()
+            except TwitchAuthError as exc:
+                raise TwitchLoginRevoked(f'Twitch refused to renew the login: {exc}') from exc
+
     def _helix(self, method, endpoint, body=None):
-        return self._request(method, f'https://api.twitch.tv/helix/{endpoint}',
-                             headers=self._headers(), json=body)
+        url = _HELIX_URL + endpoint
+        headers = self._headers()
+        try:
+            return self._request(method, url, session=self._http(), headers=headers, json=body)
+        except TwitchUnauthorized:
+            # Usually an access token that expired early. A revoked login shows when the
+            # refresh is refused (TwitchLoginRevoked); there is no second refresh or loop.
+            self._refresh_after_401(headers)
+            if (method, None) not in _RETRY_AFTER_401 and (method, endpoint) not in _RETRY_AFTER_401:
+                raise TwitchError('Twitch refused the call with an expired login. '
+                                  'The login was renewed; the call was not repeated.') from None
+        return self._request(method, url, session=self._http(), headers=self._headers(), json=body)
 
     async def _send(self, message):
         # Twitch Send Chat Message accepts up to 500 chars. Leave room for future prefixes.
@@ -221,11 +298,18 @@ class TwitchClient:
         self._sent_ids.append(message_id)
         self._sent_id_set.add(message_id)
 
+    @staticmethod
+    def _command_of(event):
+        """The chat command an event carries ('!sr', ...), or '' for ordinary chat."""
+        message = ((event.get('message') or {}).get('text') or '').strip()
+        command = message.split(maxsplit=1)[0].casefold() if message else ''
+        return command if command in _COMMANDS else ''
+
     async def _process_chat_event(self, event):
         """Handle broadcaster and viewer commands without echoing bot replies."""
-        message = (event.get('message') or {}).get('text', '').strip()
-        command = message.split(maxsplit=1)[0].casefold() if message else ''
-        if command not in {'!song', '!np', '!sr', '!request', '!queue', '!unrequest', '!remove'}:
+        message = ((event.get('message') or {}).get('text') or '').strip()
+        command = self._command_of(event)
+        if not command:
             return
         if event.get('message_id') in self._sent_id_set:
             return
@@ -254,6 +338,8 @@ class TwitchClient:
             await self._send(response)
         except Exception as exc:
             self.on_status(f'Command processed, but Twitch reply failed: {str(exc)[:160]}')
+            if isinstance(exc, TwitchLoginRevoked):
+                raise                       # the worker stops the client: nothing else can work
         else:
             self.on_message(f'Replied to @{sender_name}: {response}')
 
@@ -263,8 +349,76 @@ class TwitchClient:
         while self.running and time.monotonic() < end:
             await asyncio.sleep(min(0.25, max(0.0, end - time.monotonic())))
 
+    # ---------------------------------------------------------------- receiving and handling
+
+    def _admit(self, event):
+        """Put a chat command in line for the worker, in arrival order. Ordinary chat is
+        not queued. A full line drops the command and says so; nothing is answered for it."""
+        command = self._command_of(event)
+        if not command:
+            return
+        try:
+            self._commands.put_nowait(event)
+        except asyncio.QueueFull:
+            name = event.get('chatter_user_name') or 'a viewer'
+            self.on_status(f'Spindle is overloaded: {command} from @{name} was dropped and not processed. '
+                           'They can send it again in a moment.')
+
+    async def _work(self):
+        """Handle queued chat commands one at a time, oldest first. Survives reconnects; ends
+        only when cancelled."""
+        while True:
+            event = await self._commands.get()
+            try:
+                await self._process_chat_event(event)
+            except TwitchLoginRevoked as exc:
+                self._fatal = exc
+                self.running = False
+                if self._receiver is not None:
+                    self._receiver.cancel()
+                return
+            except Exception as exc:
+                self.on_status(f'Could not process a chat command: {str(exc)[:160]}')
+            finally:
+                self._commands.task_done()
+
+    def _report_revoked(self):
+        # Retrying cannot fix a revoked or invalid login: stop and ask for a new one. The
+        # interface offers Reconnect Twitch, which signs in again.
+        self.on_status('Twitch connection failed: the Twitch login was revoked or has expired. '
+                       'Click Reconnect Twitch to sign in again.')
+        self.running = False
+
     async def _listen(self):
-        connection_url = 'wss://eventsub.wss.twitch.tv/ws'
+        """Read from Twitch and handle chat commands until stop() or a revoked login."""
+        self._fatal = None
+        self._commands = asyncio.Queue(maxsize=COMMAND_QUEUE_SIZE)
+        worker = self._worker = asyncio.create_task(self._work(), name='Twitch commands')
+        receiver = self._receiver = asyncio.create_task(self._receive(), name='Twitch EventSub')
+        if not self.running:
+            receiver.cancel()                       # stop() came before the task existed
+        try:
+            await receiver
+        except asyncio.CancelledError:
+            if self.running and self._fatal is None:
+                raise                               # cancelled from outside: pass it on
+        finally:
+            self._receiver = None
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            self._worker = None
+            left = 0
+            while not self._commands.empty():
+                self._commands.get_nowait()
+                left += 1
+            if left:
+                self.on_status(f'{left} chat command{"s" if left != 1 else ""} left unprocessed '
+                               'because Spindle left Twitch chat.')
+        if self._fatal is not None:
+            self._report_revoked()
+
+    async def _receive(self):
+        connection_url = _EVENTSUB_URL
         reuse_subscription = False
         delay = RECONNECT_FIRST_SECONDS
         while self.running:
@@ -272,29 +426,41 @@ class TwitchClient:
                 async with websockets.connect(connection_url, ping_interval=20, ping_timeout=20) as ws:
                     self.on_status('Connecting to Twitch EventSub…')
                     reconnecting = False
-                    async for raw in ws:
+                    messages = ws.__aiter__()
+                    timeout = WELCOME_TIMEOUT_SECONDS
+                    while True:
+                        try:
+                            raw = await asyncio.wait_for(messages.__anext__(), timeout)
+                        except StopAsyncIteration:
+                            break                   # Twitch closed the connection
+                        except asyncio.TimeoutError:
+                            raise TwitchError(f'Twitch went quiet for {timeout:g} s; '
+                                              'the connection looks dead.') from None
                         if not self.running:
                             return
                         payload = json.loads(raw)
                         metadata = payload.get('metadata', {})
                         msg_type = metadata.get('message_type')
                         if msg_type == 'session_welcome':
-                            session_id = payload['payload']['session']['id']
+                            session = payload['payload']['session']
+                            timeout = self._keepalive_timeout(session)
                             if not reuse_subscription:
                                 await asyncio.to_thread(self._helix, 'POST', 'eventsub/subscriptions', {
                                     'type': 'channel.chat.message', 'version': '1',
                                     'condition': {'broadcaster_user_id': self.user_id,
                                                   'user_id': self.user_id},
-                                    'transport': {'method': 'websocket', 'session_id': session_id},
+                                    'transport': {'method': 'websocket', 'session_id': session['id']},
                                 })
                             reuse_subscription = False
                             delay = RECONNECT_FIRST_SECONDS
                             self.on_status(f'Connected to Twitch chat as @{self.user_name}')
+                        elif msg_type == 'session_keepalive':
+                            continue                # proof of life; the timer starts again
                         elif msg_type == 'notification' and metadata.get('subscription_type') == 'channel.chat.message':
+                            # Twitch may deliver a message twice, also across a reconnect.
                             if not self._first_seen(metadata.get('message_id')):
                                 continue
-                            event = payload.get('payload', {}).get('event', {})
-                            await self._process_chat_event(event)
+                            self._admit(payload.get('payload', {}).get('event', {}))
                         elif msg_type == 'session_reconnect':
                             new_url = payload.get('payload', {}).get('session', {}).get('reconnect_url')
                             if new_url and new_url.startswith('wss://eventsub.wss.twitch.tv/'):
@@ -307,34 +473,56 @@ class TwitchClient:
                             raise TwitchAuthError('Twitch chat permission was revoked.')
                     if reconnecting:
                         continue
-                    connection_url = 'wss://eventsub.wss.twitch.tv/ws'
+                    connection_url = _EVENTSUB_URL
             except TwitchAuthError:
-                # Retrying cannot fix a revoked or invalid login: stop and ask for a
-                # new one. The interface offers Reconnect Twitch, which signs in again.
-                self.on_status('Twitch connection failed: the Twitch login was revoked or has expired. '
-                               'Click Reconnect Twitch to sign in again.')
-                self.running = False
+                self._report_revoked()
                 return
             except Exception as exc:
                 self.on_status(f'Twitch disconnected: {str(exc)[:160]} Reconnecting in {delay} s.')
-                connection_url = 'wss://eventsub.wss.twitch.tv/ws'
+                connection_url = _EVENTSUB_URL
                 reuse_subscription = False
             if self.running:
                 await self._pause(delay)
                 delay = min(delay * 2, RECONNECT_MAX_SECONDS)
 
+    @staticmethod
+    def _keepalive_timeout(session):
+        try:
+            seconds = float(session.get('keepalive_timeout_seconds') or KEEPALIVE_DEFAULT_SECONDS)
+        except (TypeError, ValueError):
+            seconds = KEEPALIVE_DEFAULT_SECONDS
+        if seconds <= 0:
+            seconds = KEEPALIVE_DEFAULT_SECONDS
+        return seconds + KEEPALIVE_MARGIN_SECONDS
+
     async def run(self):
         self.running = True
+        self._loop = asyncio.get_running_loop()
         try:
             await asyncio.to_thread(self.authorize)
             identity = await asyncio.to_thread(self._helix, 'GET', 'users')
             user = identity['data'][0]
             self.user_id, self.user_name = user['id'], user['login']
             await self._listen()
+        except asyncio.CancelledError:
+            if self.running:
+                raise
+        except TwitchLoginRevoked:
+            self._report_revoked()
         except Exception as exc:
             self.on_status(f'Twitch connection failed: {str(exc)[:180]}')
         finally:
             self.running = False
+            self._loop = None
+            self._close_http()
 
     def stop(self):
+        """Leave chat. Safe from any thread: the reader is woken at once, the command worker
+        is cancelled, and run() returns and closes the HTTP session."""
         self.running = False
+        loop, receiver = self._loop, self._receiver
+        if loop is not None and receiver is not None:
+            try:
+                loop.call_soon_threadsafe(receiver.cancel)
+            except RuntimeError:
+                pass                                # the loop has already closed
