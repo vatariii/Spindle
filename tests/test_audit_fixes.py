@@ -40,7 +40,7 @@ def test_connect_twitch_never_starts_a_second_client(window, monkeypatch):
     import spindle.ui as ui_module
 
     class FakeClient:
-        def __init__(self, *a):
+        def __init__(self, *a, **k):          # Stage 1 adds the Channel Points keywords
             self.running = False
             started.append(self)
 

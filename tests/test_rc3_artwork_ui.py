@@ -60,7 +60,12 @@ def test_hidden_pages_get_the_colours_when_they_are_shown(qapp, window):
     parts = window._style_parts(window.settings_page)
     assert not any(accent in part.styleSheet() for part in parts)   # not restyled while hidden
     window.show_page('settings')
-    pump(qapp, 0.6)
+    # One part per pass: with the Stage 1 Blocklist and Channel Points groups there are more parts,
+    # so wait for the queue itself (bounded), as the restyle test below does, not a fixed time.
+    deadline = time.monotonic() + 5
+    pump(qapp, 0.1)
+    while (window._style_queue or window.atmosphere.progress < 1.0) and time.monotonic() < deadline:
+        pump(qapp, 0.05)
     assert all(accent in part.styleSheet() for part in parts)
 
 

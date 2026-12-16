@@ -74,6 +74,7 @@ class ChannelPointsSection:
 
         box = QWidget()
         col = vbox(box, (18, 12, 18, 14), 10)
+        col.addWidget(text('Reward viewers redeem to request a song', 'body_strong', wrap=True))
         self.state = text('', 'small', 'muted', wrap=True)
         self.state.setAccessibleName('Channel Points status')
         col.addWidget(self.state)
@@ -115,8 +116,7 @@ class ChannelPointsSection:
         self.chosen = text('', 'small', 'faint', wrap=True)
         self.chosen.setAccessibleName('Chosen reward')
         col.addWidget(self.chosen)
-        group.add(Row('Reward', 'The reward viewers redeem to request a song.', None))
-        group.rows_box.addWidget(box)
+        group.extra.addWidget(box)     # its own restyled part, as the Blocklist's box is
         self.refresh()
 
     # ------------------------------------------------------------------ state
