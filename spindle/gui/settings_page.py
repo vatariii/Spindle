@@ -18,8 +18,9 @@ from .theme import TEXT
 from .widgets import Panel, Segmented, Switch, button, clear_scroll, hbox, text, vbox
 
 GROUPS = (('twitch', 'Twitch', 'twitch', 'Connect Spindle to your channel.'),
+          ('music', 'Music service', 'play', 'Where requests go: Apple Music, or Spotify with your own Spotify app.'),
           ('rules', 'Request rules', 'rules', 'Who can request, how often and how long songs can be.'),
-          ('delivery', 'Delivery', 'shield', 'How requests reach Apple Music.'),
+          ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
           ('appearance', 'Appearance and artwork', 'appearance', 'How Spindle looks and how the current cover behaves.'),
           ('diagnostics', 'Diagnostics and about', 'folder', 'Reports for troubleshooting, and credits.'))
 
@@ -32,10 +33,12 @@ class Row(QWidget):
         col = vbox(spacing=3)
         t = text(title, 'body_strong', wrap=True)
         col.addWidget(t)
+        self.title_label, self.description_label, self._fixed = t, None, fixed
         if description:
             d = text(description, 'small', 'muted', wrap=True)
             d.setMaximumWidth(560)
             col.addWidget(d)
+            self.description_label = d
         line.addLayout(col, 1)
         if control is not None:
             line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
@@ -43,6 +46,24 @@ class Row(QWidget):
                 control.setAccessibleName(title)
         elif fixed:
             line.addWidget(text(fixed, 'small', 'faint'), 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def reword(self, title: str, description: str) -> None:
+        """Say the same setting in another service's words (search follows the new words)."""
+        self.title_label.setText(title)
+        if self.description_label is not None:
+            self.description_label.setText(description)
+        self.search_text = (title + ' ' + description + ' ' + self._fixed).lower()
+
+
+# The delivery rows that act on Apple Music only, and the main switch's words per service.
+APPLE_ONLY_DELIVERY = ('protect', 'handoff', 'alpha')
+NATIVE_WORDS = {
+    True: ('Automatically add Twitch requests to Apple Music Up Next',
+           'No approval step: requests go to Apple Music in the order they arrive.'),
+    False: ('Automatically add Twitch requests to {name}',
+            'No approval step: requests are added to your {name} queue in the order they arrive. Apple Music\'s '
+            'own delivery options return when requests go to Apple Music again.'),
+}
 
 
 class Group(QWidget):
@@ -160,18 +181,29 @@ class SettingsPage(QWidget):
             self.groups[key] = group
             self.body.addWidget(group)
         self.body.addStretch(1)
-        for group_key, _key, title, description, widget in self.form.rows():
-            self.groups[group_key].add(Row(title, description, widget))
+        self.form_rows = {}
+        for group_key, key, title, description, widget in self.form.rows():
+            row = Row(title, description, widget)
+            self.form_rows[key] = row
+            self.groups[group_key].add(row)
 
         # Twitch extras.
         twitch = self.groups['twitch']
         self.twitch_state = text('', 'small', 'muted')
         self.connect_button = button('Connect Twitch', 'primary', icon='twitch')
         self.connect_button.clicked.connect(self._connect)
+        self.disconnect_button = button('Disconnect Twitch', 'ghost')
+        self.disconnect_button.setToolTip('Leave chat and delete the Twitch login saved on this PC')
+        self.disconnect_button.clicked.connect(lambda: self.ctx.disconnect_twitch())
         row = hbox(spacing=12)
         row.addWidget(self.connect_button)
         row.addWidget(self.twitch_state, 1)
+        row.addWidget(self.disconnect_button)
         twitch.extra.addLayout(row)
+
+        # Music service: Apple Music or Spotify (the streamer's own Spotify app).
+        from .music_settings import MusicSection
+        self.music_section = MusicSection(ctx, self.groups['music'], Row)
 
         # Appearance and artwork (applies at once).
         appearance = self.groups['appearance']
@@ -353,21 +385,37 @@ class SettingsPage(QWidget):
         self.flush()
         super().hideEvent(event)
 
-    def show_apple_diagnostics(self, shown: bool):
+    def show_apple_diagnostics(self, shown: bool, name: str = 'Apple Music'):
         self.inspect_row.suppressed = not shown
         self.inspect_row.setVisible(shown)
         self.provider_row.setVisible(not shown and self.provider_box.count() > 0)
+        # Delivery speaks of the service in use; Apple Music's own options wait while it is not.
+        title, description = NATIVE_WORDS[shown]
+        native = self.form_rows.get('native')
+        if native is not None:
+            native.reword(title.format(name=name), description.format(name=name))
+            self.form.native_queue_enabled.setAccessibleName(title.format(name=name))
+        for key in APPLE_ONLY_DELIVERY:
+            row = self.form_rows.get(key)
+            if row is not None:
+                row.suppressed = not shown
+        self._filter(self.search.text() if hasattr(self, 'search') else '')
 
     def set_provider_panel(self, panel):
         self.provider_box.addWidget(panel)
         self.provider_row.setVisible(True)
 
+    def refresh_music(self):
+        self.music_section.refresh()
+
     def refresh(self):
         self.flush()
+        self.music_section.refresh()
         self.form.load(self.ctx.settings)
         state, connected = self.ctx.twitch_summary()
         self.twitch_state.setText(state)
         self.connect_button.setVisible(not connected)
+        self.disconnect_button.setVisible(connected or self.ctx.twitch_has_login())
         self.motion_status.setText('Current cover: ' + self.ctx.session.status())
         QTimer.singleShot(0, self._update_cache_label)
 

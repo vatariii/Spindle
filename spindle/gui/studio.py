@@ -134,7 +134,7 @@ class RowDelegate(QStyledItemDelegate):
 
 class RequestTable(QListView):
     selected = Signal(object)
-    action = Signal(int, str)
+    action = Signal(int, str, object)    # request id, action, state shown
 
     def __init__(self, tokens, thumbs, parent=None):
         super().__init__(parent)
@@ -441,7 +441,7 @@ def inspector_note(v) -> str:
 
 
 class Inspector(Panel):
-    action = Signal(int, str)
+    action = Signal(int, str, object)    # request id, action, state shown
 
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
@@ -502,7 +502,7 @@ class Inspector(Panel):
 
     def _act(self, name):
         if self.view is not None:
-            self.action.emit(self.view.id, name)
+            self.action.emit(self.view.id, name, tuple(self.view.expect))
 
     def show_view(self, v):
         self.view = v

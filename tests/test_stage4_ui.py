@@ -25,11 +25,16 @@ APPLE_SONG = Track('Saltwater Hymn', 'Mira Okafor', 'Low Tide Choir', 222000, '1
 NOT_FOR_APPLE_USERS = ('preview', 'mock', 'spotify', 'synthetic', 'simulated', 'fake')
 
 
-def pump(app, seconds=0.05):
+def pump(app, seconds=0.05, passes=5):
+    """Run the event loop for at least `seconds` and at least `passes` passes. A signal queued from
+    another thread can start a zero-delay timer that only fires on the next pass. On a slow machine
+    one pass can outlast `seconds`, so time alone isn't enough."""
     end = time.monotonic() + seconds
+    done = 0
     while True:
         app.processEvents()
-        if time.monotonic() >= end:
+        done += 1
+        if done >= passes and time.monotonic() >= end:
             return
         time.sleep(0.005)
 
@@ -175,7 +180,8 @@ def test_compact_actions_call_the_same_handlers(world, qapp, monkeypatch):
     pump(qapp)
     called = []
     real = win._request_action
-    monkeypatch.setattr(win, '_request_action', lambda rid, name: (called.append((rid, name)), real(rid, name)))
+    monkeypatch.setattr(win, '_request_action',
+                        lambda rid, name, shown=None: (called.append((rid, name)), real(rid, name, shown)))
     menu = win.mini_window.show_menu()
     look = next(v for v in menu.listed if v.phase == 'quarantined')
     acts = by_data(submenus(menu)[menu.listed.index(look)])
@@ -580,7 +586,12 @@ def test_a_normal_window_shows_no_preview_or_other_provider(apple_window, qapp):
         pump(qapp)
         texts = visible_texts(w)
         for word in NOT_FOR_APPLE_USERS:
+            if key == 'settings' and word == 'spotify':
+                continue            # 0.9.0: Settings offers Spotify as an opt-in music service
             assert word not in texts, (key, word)
+    w.show_page('settings')
+    pump(qapp)
+    assert 'music service' in visible_texts(w) and w.settings_page.music_section.state.text().startswith('Not set up')
     w.open_mini()
     pump(qapp)
     assert not w.mini_window.attention.isVisible()

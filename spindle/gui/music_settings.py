@@ -1,0 +1,205 @@
+"""Settings: where requests go (Apple Music or Spotify), and the streamer's own Spotify app.
+
+Everything here is driven through ``ctx.music`` (:class:`spindle.music_service.MusicService`).
+The Spotify part says plainly what it is: the streamer's own Spotify developer app, not
+something Spotify provides or endorses, with a short privacy note and a way to delete
+everything Spindle keeps from Spotify.
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import QLineEdit, QWidget
+
+from . import fonts
+from .widgets import Panel, Segmented, button, hbox, text, vbox
+
+SERVICES = (('apple_music', 'Apple Music'), ('spotify', 'Spotify'))
+
+DISCLOSURE = ('Spotify support uses a free Spotify developer app that you create and own; Spindle has no Spotify app '
+              'of its own. Spindle is not made, approved or endorsed by Spotify. Spotify\'s developer terms limit '
+              'how apps may be used, including on public streams, and apps in development mode work only for the '
+              'Spotify accounts you add to them (Spotify Premium is needed to queue songs). Check that your use '
+              'fits Spotify\'s terms before you go live with it.')
+
+STEPS = ('1. Open the Spotify developer dashboard and sign in with your Spotify account.\n'
+         '2. Create an app. Under Redirect URIs add exactly the address below, and tick Web API.\n'
+         '3. In the app\'s settings, copy the Client ID (you never need the client secret).\n'
+         '4. Paste the Client ID here, save it, then choose Sign in to Spotify.')
+
+PRIVACY = ('What Spindle keeps from Spotify: your sign-in, in Windows Credential Manager on this PC; the songs viewers '
+           'request while Spotify is in use, in Spindle\'s request list on this PC, deleted 5 days after each request '
+           'finishes; and covers, in memory only. Spindle asks Spotify only for permission to read and add to your '
+           'playback queue: never your profile, e-mail, playlists, library or listening history. Spindle posts song '
+           'titles and artists from Spotify in your Twitch chat when it answers chat commands such as !sr, !queue '
+           'and !song, and !song '
+           'names whatever is playing on your Spotify, including songs you chose yourself. Twitch shows those '
+           'messages in your channel and keeps them under its own terms. Nothing else from Spotify leaves this PC. '
+           'Disconnect and delete removes the sign-in and every Spotify request from this PC; it cannot remove '
+           'messages already posted in chat.')
+
+
+class MusicSection(QWidget):
+    """The 'Music service' group's contents: the choice, and the Spotify setup panel."""
+
+    def __init__(self, ctx, group, row_type, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        current = ctx.active_provider() if hasattr(ctx, 'active_provider') else 'apple_music'
+        self.choice = Segmented(SERVICES, current if current in dict(SERVICES) else 'apple_music',
+                                'Requests go to')
+        self.choice.changed.connect(self._choose)
+        group.add(row_type('Requests go to', 'Apple Music places each request with Play Next and confirms it in '
+                           'Playing Next. Spotify adds each request to your Spotify queue; Spotify acknowledges it, '
+                           'which is not proof of where it lands.', self.choice))
+
+        panel = Panel()
+        col = vbox(panel, (18, 16, 18, 16), 10)
+        col.addWidget(text('Spotify, with your own Spotify app', 'body_strong'))
+        col.addWidget(text(DISCLOSURE, 'small', 'muted', wrap=True))
+        col.addWidget(text(STEPS, 'small', None, wrap=True))
+        links = hbox(spacing=10)
+        self.dashboard_button = button('Open the developer dashboard', icon='open')
+        self.dashboard_button.clicked.connect(self._open_dashboard)
+        links.addWidget(self.dashboard_button)
+        self.redirect = QLineEdit()
+        self.redirect.setReadOnly(True)
+        self.redirect.setFont(fonts.font('small'))
+        self.redirect.setAccessibleName('Redirect URI to add in your Spotify app')
+        links.addWidget(self.redirect, 1)
+        self.copy_button = button('Copy', icon='copy')
+        self.copy_button.clicked.connect(self._copy_redirect)
+        links.addWidget(self.copy_button)
+        col.addLayout(links)
+
+        idrow = hbox(spacing=10)
+        self.client_id = QLineEdit()
+        self.client_id.setPlaceholderText('Client ID (32 letters and digits)')
+        self.client_id.setAccessibleName('Spotify Client ID')
+        self.client_id.setFont(fonts.font('body'))
+        self.client_id.setMaxLength(64)
+        self.client_id.returnPressed.connect(self._save_client_id)
+        idrow.addWidget(self.client_id, 1)
+        self.save_button = button('Save Client ID')
+        self.save_button.clicked.connect(self._save_client_id)
+        idrow.addWidget(self.save_button)
+        col.addLayout(idrow)
+
+        self.state = text('', 'body', None, wrap=True)
+        self.state.setAccessibleName('Spotify connection')
+        col.addWidget(self.state)
+        self.note = text('', 'small', 'muted', wrap=True, selectable=True)
+        col.addWidget(self.note)
+        actions = hbox(spacing=10)
+        self.sign_in_button = button('Sign in to Spotify', 'primary')
+        self.sign_in_button.clicked.connect(self._sign_in)
+        self.cancel_button = button('Cancel sign-in')
+        self.cancel_button.clicked.connect(self._cancel)
+        self.disconnect_button = button('Disconnect and delete Spotify data')
+        self.disconnect_button.clicked.connect(self._disconnect)
+        self.revoke_button = button('Spotify account apps page')
+        self.revoke_button.setToolTip('Open your Spotify account\'s Apps page, where you can remove the access you '
+                                      'gave to your app.')
+        self.revoke_button.clicked.connect(self._open_revoke)
+        for b in (self.sign_in_button, self.cancel_button, self.disconnect_button, self.revoke_button):
+            actions.addWidget(b)
+        actions.addStretch(1)
+        col.addLayout(actions)
+        col.addWidget(text(PRIVACY, 'caption', 'faint', wrap=True))
+        group.extra.addWidget(panel)
+        self.panel = panel
+        self.refresh()
+
+    # ------------------------------------------------------------------ state
+
+    def refresh(self):
+        music = getattr(self.ctx, 'music', None)
+        if music is None:
+            self.choice.setEnabled(False)
+            self.panel.setVisible(False)
+            return
+        state = music.state()
+        self.choice.setEnabled(True)
+        self.choice.set(music.active)
+        self.redirect.setText(state.redirect_uri)
+        if not self.client_id.hasFocus():
+            self.client_id.setText(state.client_id)
+        self.client_id.setEnabled(not state.active)
+        self.save_button.setEnabled(not state.active)
+        self.state.setText(state.headline + (' Requests go to Spotify.' if state.active else ''))
+        self.note.setText(state.message)
+        self.note.setVisible(bool(state.message))
+        pending = state.connection == 'pending'
+        self.sign_in_button.setVisible(state.set_up and state.connection == 'signed_out')
+        self.cancel_button.setVisible(pending)
+        self.disconnect_button.setVisible(state.set_up)
+        self.revoke_button.setVisible(state.set_up)
+
+    # ------------------------------------------------------------------ actions
+
+    def _choose(self, value: str):
+        music = self.ctx.music
+        if value == music.active:
+            return
+        if value == 'spotify' and music.session is None:
+            self.choice.set(music.active)
+            self.note.setText('Set up Spotify first: add your app\'s Client ID below and sign in.')
+            self.note.setVisible(True)
+            return
+        summary = music.switch_summary(value)
+        name = dict(SERVICES)[value]
+        if not self.ctx.confirm(f'Send requests to {name}?', summary or f'Requests will go to {name}.',
+                                f'Switch to {name}',
+                                detail='Your music keeps playing. Nothing is moved, converted or deleted.'):
+            self.choice.set(music.active)
+            return
+        ok, sentence = music.switch_to(value)
+        self.choice.set(music.active)
+        self.note.setText(sentence)
+        self.note.setVisible(True)
+        if not ok:
+            self.refresh()
+
+    def _save_client_id(self):
+        sentence = self.ctx.music.set_client_id(self.client_id.text())
+        self.client_id.clearFocus()
+        self.refresh()
+        if sentence:
+            self.note.setText(sentence)
+            self.note.setVisible(True)
+
+    def _sign_in(self):
+        sentence = self.ctx.music.sign_in()
+        self.refresh()
+        if sentence:
+            self.note.setText(sentence)
+            self.note.setVisible(True)
+
+    def _cancel(self):
+        self.ctx.music.cancel_sign_in()
+
+    def _disconnect(self):
+        if not self.ctx.confirm('Disconnect Spotify and delete its data?',
+                                'Spindle signs out of Spotify, deletes the saved sign-in and deletes every Spotify '
+                                'request on this PC, waiting or finished, from the request list and its backups. '
+                                'Requests go to Apple Music again.',
+                                'Disconnect and delete',
+                                detail='This cannot be undone. Songs already in your Spotify queue stay there. Your '
+                                       'Client ID is kept so you can sign in again.'):
+            return
+        sentence = self.ctx.music.disconnect_and_delete()
+        self.refresh()
+        self.note.setText(sentence)
+        self.note.setVisible(True)
+
+    def _copy_redirect(self):
+        QGuiApplication.clipboard().setText(self.redirect.text())
+        self.copy_button.setText('Copied')
+
+    def _open_dashboard(self):
+        from ..providers.spotify.account import DASHBOARD_URL
+        QDesktopServices.openUrl(QUrl(DASHBOARD_URL))
+
+    def _open_revoke(self):
+        from ..providers.spotify.account import REVOKE_URL
+        QDesktopServices.openUrl(QUrl(REVOKE_URL))

@@ -50,7 +50,7 @@ def state(env, rid):
 
 def request(env, user, text):
     reply = env.chat(user, text)
-    assert 'accepted' in reply, reply
+    assert 'received' in reply, reply
     return int(reply.split('#')[1].split()[0])
 
 
@@ -356,14 +356,14 @@ def test_d_held_requests_do_not_use_the_active_providers_room(env):
     for n in range(2):
         env.store.add(Track(f'Apple {n}', 'A', track_id=f'10{n}', provider='apple_music'), f'x{n}', 'x',
                       cooldown_seconds=0)
-    assert 'accepted' in env.chat('ada', '!sr slow orbit')       # synthetic room is separate
+    assert 'received' in env.chat('ada', '!sr slow orbit')       # synthetic room is separate
     assert env.store.held_counts('synthetic') == {'apple_music': 2}
 
 
 def test_d_the_per_viewer_limit_is_per_provider_but_the_cooldown_is_shared(env):
     env.settings.max_per_viewer = 1
     env.store.add(Track('Apple', 'A', track_id='101', provider='apple_music'), 'ada', 'ada', cooldown_seconds=0)
-    assert 'accepted' in env.chat('ada', '!sr slow orbit')
+    assert 'received' in env.chat('ada', '!sr slow orbit')
     env.settings.cooldown_seconds = 90
     reply = env.chat('ada', '!sr glass harbour')
     assert 'wait' in reply.lower() or 'already have' in reply
@@ -381,7 +381,7 @@ def test_d_all_live_requests_together_are_capped(env):
         env.store.add(Track(f'A{n}', 'A', track_id=f'10{n}', provider='apple_music'), f'x{n}', 'x',
                       is_broadcaster=True)
     assert 'holding too many' in env.chat('ada', '!sr slow orbit')
-    assert 'accepted' in env.chat('ada', '!sr slow orbit', is_broadcaster=True, is_moderator=True)
+    assert 'received' in env.chat('ada', '!sr slow orbit', is_broadcaster=True, is_moderator=True)
 
 
 def test_d_the_check_before_search_and_the_save_use_the_same_rules(env):

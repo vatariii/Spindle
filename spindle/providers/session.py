@@ -1,9 +1,10 @@
 """Which music provider Spindle delivers requests to, for this run.
 
-Apple Music is the default and the only real provider in the app. A synthetic provider can be
-installed by tests and developer tools, and only when they ask for it explicitly; a packaged
-build refuses it outright. Nothing here knows about any network music service, and there is
-no setting, flag or environment variable that activates another provider.
+Apple Music is the default. Spotify is the one other real provider: the streamer opts in from
+Settings with their own Spotify developer app (see :mod:`spindle.providers.spotify`), and its
+session is built only from that account. A synthetic provider can be installed by tests and
+developer tools, and only when they ask for it explicitly; a packaged build refuses it outright.
+No environment variable or hidden flag activates any provider.
 
 A provider session bundles what the request engine needs from a provider:
 
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from .apple import APPLE_MUSIC_CAPABILITIES
-from .contracts import APPLE_MUSIC, SYNTHETIC, Capability, ProviderId, Rating
+from .contracts import APPLE_MUSIC, SPOTIFY, SYNTHETIC, Capability, ProviderId, Rating
 
 _SESSIONS = itertools.count(1)
 _LINKISH = re.compile(r'^(?:[a-z][a-z0-9+.-]*://|[a-z][a-z0-9_]*:[a-z]+:)', re.IGNORECASE)
@@ -64,9 +65,14 @@ class ProviderProfile:
 
 
 APPLE_PROFILE = ProviderProfile(APPLE_MUSIC, 'Apple Music', APPLE_MUSIC_CAPABILITIES)
+# Spotify through the streamer's own app: add to queue (never Play Next), a partial queue read,
+# playback and devices. The capabilities match spindle.providers.spotify.provider.CAPABILITIES.
+SPOTIFY_PROFILE = ProviderProfile(SPOTIFY, 'Spotify', frozenset({
+    Capability.SEARCH, Capability.RESOLVE_LINK, Capability.PLAYBACK_SNAPSHOT, Capability.DEVICES,
+    Capability.READ_QUEUE, Capability.ADD_TO_QUEUE}))
 
 # Names for rows in the request history, including rows of a provider not active now.
-_NAMES = {'apple_music': 'Apple Music', 'synthetic': 'Synthetic test provider'}
+_NAMES = {'apple_music': 'Apple Music', 'spotify': 'Spotify', 'synthetic': 'Synthetic test provider'}
 
 
 def display_name(provider: str) -> str:
@@ -86,11 +92,22 @@ class ProviderSession:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     paused_until: float = 0.0           # monotonic; set from a provider's Retry-After
     pause_reason: str = ''
-    allowed: bool = field(default=False, repr=False)    # set only by synthetic() after its checks
+    allowed: bool = field(default=False, repr=False)    # set only by synthetic() and spotify() after their checks
+    account: Optional[object] = field(default=None, repr=False)     # Spotify: the streamer's SpotifyAccount
 
     @property
     def is_apple(self) -> bool:
         return self.profile.id == APPLE_MUSIC
+
+    @property
+    def is_spotify(self) -> bool:
+        return self.profile.id == SPOTIFY
+
+    def sign_in_id(self) -> str:
+        """The streamer's current Spotify sign-in id ('' when signed out, and for every other
+        provider). Requests are stamped with it and only ever sent through the same sign-in."""
+        account = self.account
+        return getattr(account, 'sign_in_id', '') or '' if account is not None else ''
 
     @property
     def name(self) -> str:
@@ -104,6 +121,16 @@ class ProviderSession:
         if provider is None:
             provider = AppleMusicProvider(catalog, native_queue, now_playing)
         return cls(APPLE_PROFILE, provider.catalog if provider.catalog is not None else catalog, provider)
+
+    @classmethod
+    def spotify(cls, account) -> 'ProviderSession':
+        """Spotify, from the streamer's own :class:`~spindle.providers.spotify.account.SpotifyAccount`."""
+        from .spotify.account import SpotifyAccount
+        from .spotify.catalog import SpotifyCatalog
+        if not isinstance(account, SpotifyAccount):
+            raise ProviderActivationRefused('Spotify needs the streamer\'s own Spotify app (Settings).')
+        return cls(SPOTIFY_PROFILE, SpotifyCatalog(account.provider, account.covers), account.provider,
+                   allowed=True, account=account)
 
     @classmethod
     def synthetic(cls, profile: ProviderProfile, catalog, provider, *, allow_synthetic: bool = False
@@ -138,9 +165,14 @@ class ProviderSession:
 
 
 def ensure_usable(session: 'ProviderSession') -> 'ProviderSession':
-    """The request engine and the delivery worker accept only Apple Music, or a synthetic
-    session made through :meth:`ProviderSession.synthetic` outside a packaged build."""
+    """The request engine and the delivery worker accept Apple Music, Spotify made through
+    :meth:`ProviderSession.spotify`, or a synthetic session made through
+    :meth:`ProviderSession.synthetic` outside a packaged build."""
     if session.is_apple:
+        return session
+    if session.is_spotify:
+        if not session.allowed or session.profile != SPOTIFY_PROFILE or getattr(session, 'account', None) is None:
+            raise ProviderActivationRefused('Spotify can only be used through your own Spotify app (Settings).')
         return session
     if not session.allowed or getattr(sys, 'frozen', False):
         raise ProviderActivationRefused(f'{session.profile.display_name} cannot be used here.')
@@ -149,9 +181,9 @@ def ensure_usable(session: 'ProviderSession') -> 'ProviderSession':
 
 
 def check_activation(profile: ProviderProfile, *, allow_synthetic: bool) -> None:
-    # Only two kinds of provider can ever run here: Apple Music, and a synthetic provider made
-    # up for tests. Anything else is refused, whatever its profile says about itself.
-    if profile.id == APPLE_MUSIC:
+    # Three kinds of provider can run here: Apple Music, Spotify (the streamer's own app), and a
+    # synthetic provider made up for tests. Anything else is refused, whatever its profile says.
+    if profile.id == APPLE_MUSIC or profile == SPOTIFY_PROFILE:
         return
     if not profile.synthetic or profile.id != SYNTHETIC:
         raise ProviderActivationRefused(f'{profile.display_name} is not a provider this build supports.')

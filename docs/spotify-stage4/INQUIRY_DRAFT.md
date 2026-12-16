@@ -1,5 +1,8 @@
 # Inquiry to Spotify: draft, NOT SENT
 
+> **Superseded on 15 December 2026** by [`docs/v0.9.0/APPROVAL.md`](../v0.9.0/APPROVAL.md), after Spotify's
+> 8 December changes to developer access. Kept for the record. Do not send this version.
+
 Status: **draft only. Nothing has been sent to Spotify.** The owner reviews it, fills in every
 `[OWNER: …]` placeholder truthfully, and decides whether and where to send it. Do not send it with a
 placeholder left in, and do not soften the commercial-model paragraph to make a yes more likely: an

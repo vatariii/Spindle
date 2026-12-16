@@ -186,13 +186,19 @@ class CommandEngine:
                 with self.intake_lock:
                     if self.session is not session:
                         return 'Spindle just switched music service. Please send your request again.'
+                    # A Spotify request is stamped with the sign-in it is taken under, read here under
+                    # the intake lock, and is only ever sent through that sign-in.
                     request_id, position = self.store.add(track, user_id, user_name,
                         max_queue=self.settings.max_queue, max_per_viewer=self.settings.max_per_viewer,
                         cooldown_seconds=self.settings.cooldown_seconds,
-                        is_broadcaster=is_broadcaster)
+                        is_broadcaster=is_broadcaster, sign_in_id=getattr(session, 'sign_in_id', lambda: '')())
                 self.on_change()
                 if self.settings.native_queue_enabled and self.deferred_native_delivery:
                     self.on_request_accepted(request_id)
+                    if not apple:
+                        # "Accepted" is kept for what the service itself says about an add.
+                        return (f'♫ Request #{request_id} received: {track.title} — {track.artist}. '
+                                f'Spindle will send it to {player} automatically.')
                     return (
                         f'♫ Request #{request_id} accepted: {track.title} — {track.artist}. '
                         f'Spindle will add it to {player} automatically.'
@@ -218,7 +224,7 @@ class CommandEngine:
                 return str(exc)
 
         if command == '!unrequest':
-            if self.store.remove_own(user_id):
+            if self.store.remove_own(user_id, self.session.name):
                 self.on_change()
                 return f'@{user_name}, your latest pending request was removed.'
             return f'@{user_name}, you have no pending requests to remove.'

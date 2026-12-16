@@ -18,19 +18,28 @@ from .theme import TEXT
 from .thread import ThreadView
 from .widgets import (Avatar, Panel, Progress, SignalLine, button, hbox, rule, text, tone_color, vbox)
 
-ACTIVITY_ICONS = {'request': 'chat', 'confirmed': 'check', 'playing': 'now', 'attention': 'retry',
+ACTIVITY_ICONS = {'request': 'chat', 'confirmed': 'check', 'accepted': 'delivery', 'playing': 'now', 'attention': 'retry',
                   'twitch': 'twitch', 'settings': 'settings', 'info': 'activity'}
 
 
 def classify(message: str) -> str:
+    """The kind of an activity line. Three kinds are kept apart, as everywhere in Spindle:
+    'confirmed' (Spindle read the song back in Apple Music after placing it), 'accepted' (Spotify
+    acknowledged an add: not proof of where it landed) and 'playing' (a matching song was seen
+    playing: not proof it was the request's own copy). A line that says nothing was added or sent
+    is never shown as a success."""
     lower = message.lower()
     if lower.startswith('received from @') or 'requested' in lower:
         return 'request'
+    if ' accepted request #' in lower:
+        return 'accepted'
+    if 'nothing was added' in lower or 'nothing was sent' in lower or 'needs a look' in lower \
+            or 'could not' in lower or 'error' in lower or 'turned off' in lower or 'failed' in lower:
+        return 'attention'
+    if 'observed playing' in lower or 'seen playing' in lower or 'seen starting again' in lower:
+        return 'playing'
     if 'confirmed' in lower or 'is next in apple music' in lower or 'added to' in lower:
         return 'confirmed'
-    if 'nothing was added' in lower or 'needs a look' in lower or 'could not' in lower or 'error' in lower \
-            or 'turned off' in lower or 'failed' in lower:
-        return 'attention'
     if 'twitch' in lower:
         return 'twitch'
     if 'started playing' in lower or 'now playing' in lower:
@@ -606,10 +615,11 @@ class NowPage(QWidget):
         for when, message, kind in entries[:4]:
             self.activity_box.addWidget(ActivityLine(self.ctx.tokens, when, message, kind))
 
-    def set_numbers(self, confirmed, requesters, minutes):
+    def set_numbers(self, confirmed, requesters, minutes, delivered_caption='songs delivered and confirmed'):
         values = (confirmed, requesters, minutes)
         for (n, c), value in zip(self.numbers, values):
             n.setText('—' if value is None else str(value))
+        self.numbers[0][1].setText(delivered_caption)
         self.numbers[2][1].setText('minutes since chat connected' if minutes is not None else 'Twitch chat not connected')
 
     def fly_from_thread(self, view, image: QImage):

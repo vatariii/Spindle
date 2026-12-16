@@ -61,6 +61,7 @@ class SwitchSummary:
     accepted: int = 0               # current-provider requests already accepted (kept as they are)
     returning: int = 0              # target-provider requests that will resume
     held_elsewhere: dict = field(default_factory=dict)
+    set_aside: int = 0              # waiting target-provider requests that stay set aside (not sent on their own)
     # Filled in after a committed switch: listeners that failed. The switch itself stands (intake
     # and delivery use the target); call ProviderRuntime.rebind() to tell the listeners again.
     listener_failures: tuple = ()
@@ -92,6 +93,10 @@ class SwitchSummary:
                          f'{"it is" if self.accepted == 1 else "they are"}')
         if self.returning:
             parts.append(f'{self.returning} held {tgt} request{"s" if self.returning != 1 else ""} resume')
+        if self.set_aside:
+            parts.append(f'{self.set_aside} {tgt} request{"s" if self.set_aside != 1 else ""} set aside or taken '
+                         f'with a different {tgt} sign-in stay{"s" if self.set_aside == 1 else ""} set aside until '
+                         'you choose')
         detail = ('; '.join(parts) + '.') if parts else 'No requests are affected.'
         return f'Switch from {cur} to {tgt}. {detail[0].upper() + detail[1:]} Nothing is moved or converted.'
 
@@ -132,15 +137,23 @@ class ProviderRuntime:
         mine = [r for r in live if r.provider == current]
         in_flight = self.worker._attempt_lock.locked()
         reconnect = target.name == current and target is not self.session
+        sign_in = target.sign_in_id() if hasattr(target, 'sign_in_id') else ''
+
+        def stays_aside(r) -> bool:
+            # A waiting request that will not go on its own: set aside, or (Spotify) taken with another sign-in.
+            return r.status == 'pending' and (r.delivery_phase == 'set_aside' or
+                                              bool(sign_in) and getattr(r, 'delivery_backend', '') != sign_in)
+        theirs = [r for r in live if r.provider == target.name]
         return SwitchSummary(
             current, target.name, in_flight,
             # The same provider can check its own unresolved requests, so a reconnect is not blocked.
             () if reconnect else tuple((r.id, r.title) for r in mine if r.status == 'verifying'),
             0 if reconnect else sum(r.status == 'pending' for r in mine),
             sum(r.status == 'queued' for r in mine),
-            0 if reconnect else sum(r.provider == target.name for r in live),
+            0 if reconnect else sum(not stays_aside(r) for r in theirs),
             {p: n for p, n in self.store.held_counts(target.name).items() if p != current},
-            reconnect=reconnect)
+            reconnect=reconnect,
+            set_aside=0 if reconnect else sum(stays_aside(r) for r in theirs))
 
     def switch(self, target: ProviderSession) -> SwitchSummary:
         """Switch intake, delivery and presentation to ``target`` together, or raise
@@ -183,6 +196,48 @@ class ProviderRuntime:
                     self.worker._attempt_lock.release()
         self.worker.wake()
         return replace(summary, listener_failures=self._notify(target, generation), generation=generation)
+
+    def exclusive(self, action, *, fallback: ProviderSession | None = None, wait: float = 5.0):
+        """Run ``action()`` as one step with intake and delivery: no request can be taken (the engine's
+        intake lock) or sent (the worker's attempt lock) while it runs, and no switch can start.
+        With ``fallback``, the app also switches to it in the same step, after ``action`` (which is
+        expected to have resolved anything that would block the switch).
+
+        If a request is being sent for longer than ``wait`` seconds, ProviderSwitchBlocked is raised
+        and nothing runs. If ``action`` raises, nothing is switched. Listeners hear about a switch
+        afterwards, as with :meth:`switch`. Returns (what ``action`` returned, the switch's summary
+        or None)."""
+        if fallback is not None:
+            ensure_usable(fallback)
+        switched = None
+        with self._transition:
+            with self.engine.intake_lock:
+                if not self.worker._attempt_lock.acquire(timeout=wait):
+                    raise ProviderSwitchBlocked(f'A request is being sent to {display_name(self.session.name)} '
+                                                'right now. Nothing was changed. Try again in a moment.')
+                try:
+                    result = action()
+                    if fallback is not None and fallback is not self.session:
+                        summary = replace(self.summary(fallback), in_flight=False)
+                        if summary.blocked:
+                            raise ProviderSwitchBlocked(summary.sentence())
+                        previous = self.session
+                        self.engine.use_session(fallback)
+                        try:
+                            self.worker._install(fallback)
+                        except BaseException:
+                            self.engine.use_session(previous)
+                            raise
+                        self.session = fallback
+                        self.generation += 1
+                        switched = (summary, self.generation)
+                finally:
+                    self.worker._attempt_lock.release()
+        self.worker.wake()
+        if switched is None:
+            return result, None
+        summary, generation = switched
+        return result, replace(summary, listener_failures=self._notify(fallback, generation), generation=generation)
 
     def rebind(self) -> tuple:
         """Tell every listener the current session again, for example after one failed. Returns

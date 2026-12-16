@@ -4,7 +4,7 @@ import os
 import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 # One writer at a time within Spindle (chat commands and the interface save from
@@ -40,6 +40,14 @@ class Settings:
     background_delivery_alpha: bool = True
     strict_focus_guard_v054_initialized: bool = True
     auto_queue_v2_initialized: bool = True
+    # Where requests go: 'apple_music' (the default) or 'spotify' (the streamer's own Spotify app,
+    # set up in Settings). The Client ID is not a secret; the Spotify sign-in itself is kept in
+    # Windows Credential Manager, never here.
+    music_service: str = 'apple_music'
+    spotify_client_id: str = ''
+    # Client IDs whose saved Spotify sign-in could not be deleted from Credential Manager. Spindle
+    # never uses such a sign-in and tries to delete it again at every start (not secrets: IDs only).
+    spotify_undeleted_sign_ins: list = field(default_factory=list)
 
     @property
     def effective_focus_handoff(self) -> bool:

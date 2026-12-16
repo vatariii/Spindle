@@ -88,6 +88,10 @@ def test_every_historical_layout_upgrades_to_v2_with_every_value_kept(tmp_path, 
         assert len(after) == len(before)
         for old, new in zip(before, after):
             for column, value in old.items():          # every value of every column that existed is unchanged
+                if column == 'before_snapshot' and old['status'] not in ('pending', 'verifying'):
+                    # 0.9.0: a finished request's copy of the queue is cleared on open (the backup keeps it)
+                    assert new[column] == '', shape
+                    continue
                 assert new[column] == value, (shape, column)
             assert new['checks'] == old.get('checks', 0) and new['claim_owner'] == old.get('claim_owner', '')
         backup = sqlite3.connect(store.backup)
