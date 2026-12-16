@@ -45,7 +45,9 @@ def request_menu(parent, v, emit):
             act = menu.addAction(icons.icon(icon, qcolor(TEXT, 0.86), 16), label)
             act.setToolTip(tip)
             act.setStatusTip(tip)
-            act.triggered.connect(lambda _=False, n=name: emit(v.id, n))
+            # The state shown is bound now, so an action compares against what the menu showed,
+            # not against a redraw that happened while it was open.
+            act.triggered.connect(lambda _=False, n=name, shown=tuple(v.expect): emit(v.id, n, shown))
     menu.setToolTipsVisible(True)
     return menu
 STATUS_TONE = {'next': 'ok', 'look': 'bad', 'checking': 'wait', 'placing': 'wait', 'off': 'faint',
@@ -298,7 +300,7 @@ class ThreadDelegate(QStyledItemDelegate):
         v = index.data(VIEW_ROLE)
         for name, r in self.action_rects(QRectF(option.rect), v):
             if r.contains(event.position()):
-                self.view.action.emit(v.id, name)
+                self.view.action.emit(v.id, name, tuple(v.expect))   # the row as drawn
                 return True
         return False
 
@@ -317,7 +319,7 @@ class ThreadDelegate(QStyledItemDelegate):
 class ThreadView(QListView):
     """A list of requests drawn as the thread (or as past requests)."""
 
-    action = Signal(int, str)
+    action = Signal(int, str, object)    # request id, action, state shown
     selected = Signal(object)
 
     def __init__(self, tokens, thumbs=None, compact=False, past=False, parent=None):
@@ -430,7 +432,7 @@ class ThreadView(QListView):
         v = index.data(VIEW_ROLE) if index.isValid() else None
         if v is not None and not self.past:
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and 'open' in v.actions:
-                self.action.emit(v.id, 'open')
+                self.action.emit(v.id, 'open', ())
                 return
             if event.key() == Qt.Key.Key_Menu or (event.key() == Qt.Key.Key_F10
                                                    and event.modifiers() & Qt.KeyboardModifier.ShiftModifier):

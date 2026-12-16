@@ -175,7 +175,8 @@ def test_compact_actions_call_the_same_handlers(world, qapp, monkeypatch):
     pump(qapp)
     called = []
     real = win._request_action
-    monkeypatch.setattr(win, '_request_action', lambda rid, name: (called.append((rid, name)), real(rid, name)))
+    monkeypatch.setattr(win, '_request_action',
+                        lambda rid, name, shown=None: (called.append((rid, name)), real(rid, name, shown)))
     menu = win.mini_window.show_menu()
     look = next(v for v in menu.listed if v.phase == 'quarantined')
     acts = by_data(submenus(menu)[menu.listed.index(look)])

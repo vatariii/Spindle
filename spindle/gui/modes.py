@@ -95,7 +95,8 @@ def fill_recovery_menu(menu, ctx) -> list:
             act.setStatusTip(tip)
             act.setEnabled(enabled)
             act.setData(name)
-            act.triggered.connect(lambda _=False, rid=v.id, n=name: ctx._request_action(rid, n))
+            act.triggered.connect(lambda _=False, rid=v.id, n=name, shown=tuple(v.expect):
+                                  ctx._request_action(rid, n, shown))
         sub.addSeparator()
         studio = sub.addAction(icons.icon('studio', color, 16), 'Open in Studio')
         studio.setToolTip('Show this request with its full details in the Studio')

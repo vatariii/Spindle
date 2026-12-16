@@ -932,13 +932,14 @@ class SpindleWindow(QMainWindow):
         self._update_provider_panels()
         self._refresh_compact()
 
-    def resolve(self, request_id, action):
+    def resolve(self, request_id, action, expect=None):
         """Mark played or remove: the owner's decision, compared against the request as it was
         shown, so a request the worker picked up in the meantime is left alone."""
         if action not in ('played', 'removed'):
             raise ValueError('invalid request status')
-        v = self._view_for(request_id)
-        expect = v.expect if v is not None and v.expect else None
+        if expect is None:
+            v = self._view_for(request_id)
+            expect = v.expect if v is not None and v.expect else None
         done = (self.store.owner_mark_played(request_id, expect) if action == 'played'
                 else self.store.owner_remove(request_id, expect))
         if done:
@@ -1049,11 +1050,14 @@ class SpindleWindow(QMainWindow):
         if url.startswith('https://music.apple.com/') or url.startswith('https://itunes.apple.com/'):
             QDesktopServices.openUrl(QUrl(url))
 
-    def _request_action(self, request_id: int, name: str):
+    def _request_action(self, request_id: int, name: str, shown=None):
         """Every request action maps onto the original handlers or one store decision. The owner's
-        decisions compare and set against the request as it was shown; nothing here goes around
-        the delivery worker."""
+        decisions compare and set against the request as it was shown: ``shown`` is the state the
+        menu or row displayed when it was drawn, so a redraw while a menu was open does not move the
+        check forward. Without it, the latest drawn state is used. Nothing here goes around the
+        delivery worker."""
         v = self._view_for(request_id)
+        expect = tuple(shown) if shown else (tuple(v.expect) if v is not None and v.expect else None)
         apple_row = v is None or v.provider == 'apple_music'
         if name == 'open':
             v = next((x for x in self._views + self._past if x.id == request_id), None)
@@ -1064,18 +1068,18 @@ class SpindleWindow(QMainWindow):
         elif name == 'check':
             self.check_queue(v)
         elif name == 'played':
-            self.resolve(request_id, 'played')
+            self.resolve(request_id, 'played', expect)
         elif name == 'remove':
             if v is not None and v.status == 'verifying':
                 # It may already be in the player: removing cannot cancel it there.
                 self.log(f'Request #{request_id} may already be in {views.player_of(v)}. Use Mark resolved to stop '
                          'tracking it; nothing is cancelled there.')
                 return
-            self.resolve(request_id, 'removed')
+            self.resolve(request_id, 'removed', expect)
         elif name == 'resolve':
-            self.resolve_uncertain(v, request_id)
+            self.resolve_uncertain(v, request_id, expect)
         elif name == 'retry':
-            self.retry_uncertain(v, request_id)
+            self.retry_uncertain(v, request_id, expect)
 
     def check_queue(self, v):
         """One read-only look at an append-only provider's queue, on the delivery worker's thread."""
@@ -1086,10 +1090,11 @@ class SpindleWindow(QMainWindow):
         self.log(f'Checking {views.player_of(v)} once for request #{v.id} (read only).')
         self.auto_queue.request_check(v.id)
 
-    def resolve_uncertain(self, v, request_id):
+    def resolve_uncertain(self, v, request_id, expect=None):
         """Stop tracking a request that may be in the player. Nothing is cancelled there."""
         player = views.player_of(v) if v is not None else self.player_name()
-        expect = v.expect if v is not None and v.expect else None
+        if expect is None:
+            expect = v.expect if v is not None and v.expect else None
         if self.store.owner_resolve(request_id, player, expect=expect):
             self.log(f'Request #{request_id} marked resolved. Spindle stopped tracking it; nothing was cancelled '
                      f'in {player}.')
@@ -1097,15 +1102,17 @@ class SpindleWindow(QMainWindow):
         else:
             self._changed_before(request_id)
 
-    def retry_uncertain(self, v, request_id):
+    def retry_uncertain(self, v, request_id, expect=None):
         """Send an uncertain request again, only after the owner confirms the duplicate risk."""
-        if v is None or v.phase != 'quarantined':
+        if expect is None:
+            expect = tuple(v.expect) if v is not None and v.expect else None
+        if v is None or v.phase != 'quarantined' or (expect and tuple(expect) != tuple(v.expect)):
             self._changed_before(request_id)
             return
         if not self.confirm_retry(v):
             self.log(f'Request #{request_id} was not sent again.')
             return
-        if self.store.retry_uncertain(request_id, acknowledge_duplicate_risk=True, expect=v.expect or None):
+        if self.store.retry_uncertain(request_id, acknowledge_duplicate_risk=True, expect=expect or None):
             self.log(f'Request #{request_id} goes back in line at your request. If the earlier add went in, the song '
                      'may play twice.')
             self.auto_queue.wake(request_id)

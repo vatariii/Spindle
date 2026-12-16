@@ -77,13 +77,13 @@ def test_background_services_stay_off_in_tests(window):
 
 def test_request_actions_reach_the_original_handlers(window, monkeypatch):
     calls = []
-    monkeypatch.setattr(window, 'resolve', lambda rid, action: calls.append(('resolve', rid, action)))
+    monkeypatch.setattr(window, 'resolve', lambda rid, action, expect=None: calls.append(('resolve', rid, action)))
     monkeypatch.setattr(window, 'send_to_apple_music', lambda rid: calls.append(('send', rid)))
     monkeypatch.setattr(window, 'open_url', lambda url: calls.append(('open', url)))
     rid = add(window, SONG)
     for source in (window.now_page.thread.action, window.studio_page.table.action, window.studio_page.inspector.action):
         for name in ('open', 'wake', 'played', 'remove'):
-            source.emit(rid, name)
+            source.emit(rid, name, ())    # () = no shown state: the latest drawn state is used
     assert calls == [('open', SONG.url), ('send', rid), ('resolve', rid, 'played'), ('resolve', rid, 'removed')] * 3
 
 
