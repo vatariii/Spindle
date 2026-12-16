@@ -6,6 +6,7 @@ Tokens are stored in the OS credential vault by keyring, never source control.
 """
 from __future__ import annotations
 import asyncio
+from urllib.parse import quote
 import json
 import re
 from collections import deque
@@ -42,6 +43,8 @@ _TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
 _HELIX_URL = 'https://api.twitch.tv/helix/'
 _EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws'
 _REDEMPTION_ADD = 'channel.channel_points_custom_reward_redemption.add'
+# Whether the stream is live, for the 'Only while live' setting. Neither needs a permission.
+_STREAM_ONLINE, _STREAM_OFFLINE = 'stream.online', 'stream.offline'
 _COMMANDS = frozenset({'!song', '!np', '!sr', '!request', '!queue', '!unrequest', '!remove', '!block', '!unblock'})
 # Helix calls repeated once after a 401 and a token refresh. A 401 means Twitch refused the
 # call before acting on it, so the repeat cannot double anything: GETs are safe, Twitch
@@ -150,6 +153,8 @@ class TwitchClient:
         self._commands = None
         self._fatal = None              # a revoked login found while handling a command
         self._rewards_sync = None       # the task completing and refunding Channel Points redemptions
+        self._session_id = None         # the EventSub session subscriptions are made on
+        self._stream_watched = False    # stream.online/offline are subscribed on that session
 
     def _save_token(self):
         keyring.set_password(KEYRING_SERVICE, self.client_id, json.dumps(self.token))
@@ -481,6 +486,60 @@ class TwitchClient:
             rewards.disable('Channel Points requests are off: Twitch refused the subscription '
                             f'({str(exc)[:120]}). Chat requests keep working.')
 
+    def _set_live(self, live):
+        """Tell the engine whether the stream is live (None: not known, so 'Only while live' waits)."""
+        if getattr(self.engine, 'stream_live', None) is not live and hasattr(self.engine, 'stream_live'):
+            self.engine.stream_live = live
+
+    def _wants_stream(self) -> bool:
+        return bool(getattr(getattr(self.engine, 'settings', None), 'live_only', False))
+
+    def _watch_stream(self, session_id):
+        """Follow the stream going live and offline on this session, then read once whether it is
+        live now. Subscribing first leaves no gap. Twitch is read once per connection, never polled,
+        and only while 'Only while live' is on. A refusal leaves chat working; only 'Only while
+        live' then waits, and says why."""
+        if self._stream_watched or not session_id:
+            return
+        try:
+            for kind in (_STREAM_ONLINE, _STREAM_OFFLINE):
+                self._helix('POST', 'eventsub/subscriptions', {
+                    'type': kind, 'version': '1',
+                    'condition': {'broadcaster_user_id': self.user_id},
+                    'transport': {'method': 'websocket', 'session_id': session_id},
+                })
+            self._stream_watched = True
+            answer = self._helix('GET', 'streams?user_id=' + quote(str(self.user_id), safe='')) or {}
+        except TwitchLoginRevoked:
+            raise
+        except TwitchError as exc:
+            self._set_live(None)
+            if getattr(getattr(self.engine, 'settings', None), 'live_only', False):
+                self.on_status('Spindle cannot tell whether the stream is live '
+                               f'({str(exc)[:120]}), so viewers\' requests wait. Chat keeps working.')
+            return
+        streams = answer.get('data') if isinstance(answer, dict) else None
+        self._set_live(bool(streams) and any(
+            isinstance(item, dict) and item.get('type') == 'live' for item in streams))
+
+    def watch_stream(self) -> None:
+        """'Only while live' was turned on while connected: start following the stream now rather
+        than at the next connection. Safe from any thread; does nothing when not connected."""
+        loop, session_id = self._loop, self._session_id
+        if not self.running or loop is None or not session_id or self._stream_watched:
+            return
+
+        def work():
+            try:
+                self._watch_stream(session_id)
+            except Exception as exc:            # a revoked login shows on the next chat call too
+                self._set_live(None)
+                self.on_status(f'Spindle cannot tell whether the stream is live: {str(exc)[:160]}')
+        try:
+            loop.call_soon_threadsafe(lambda: loop.create_task(asyncio.to_thread(work)))
+        except RuntimeError:
+            pass                                # the loop has already closed
+
     async def _sync_rewards(self):
         """Complete or refund redemptions as their songs are confirmed or removed, until stopped."""
         while True:
@@ -584,13 +643,17 @@ class TwitchClient:
                         if msg_type == 'session_welcome':
                             session = payload['payload']['session']
                             timeout = self._keepalive_timeout(session)
+                            self._session_id = session.get('id')
                             if not reuse_subscription:
+                                self._stream_watched = False
                                 await asyncio.to_thread(self._helix, 'POST', 'eventsub/subscriptions', {
                                     'type': 'channel.chat.message', 'version': '1',
                                     'condition': {'broadcaster_user_id': self.user_id,
                                                   'user_id': self.user_id},
                                     'transport': {'method': 'websocket', 'session_id': session['id']},
                                 })
+                                if self._wants_stream():
+                                    await asyncio.to_thread(self._watch_stream, session['id'])
                                 if self.rewards is not None:
                                     await asyncio.to_thread(self._subscribe_rewards, session['id'])
                             reuse_subscription = False
@@ -611,6 +674,9 @@ class TwitchClient:
                                 continue
                             self._admit_redemption(metadata.get('message_id') or '',
                                                    payload.get('payload', {}).get('event', {}))
+                        elif msg_type == 'notification' and metadata.get('subscription_type') in (
+                                _STREAM_ONLINE, _STREAM_OFFLINE):
+                            self._set_live(metadata.get('subscription_type') == _STREAM_ONLINE)
                         elif msg_type == 'session_reconnect':
                             new_url = payload.get('payload', {}).get('session', {}).get('reconnect_url')
                             if new_url and new_url.startswith('wss://eventsub.wss.twitch.tv/'):
@@ -622,6 +688,9 @@ class TwitchClient:
                         elif msg_type == 'revocation':
                             revoked = (metadata.get('subscription_type')
                                        or payload.get('payload', {}).get('subscription', {}).get('type'))
+                            if revoked in (_STREAM_ONLINE, _STREAM_OFFLINE):
+                                self._set_live(None)    # not known until the next connection
+                                continue
                             if self.rewards is not None and revoked == _REDEMPTION_ADD:
                                 self.rewards.disable('Twitch ended the Channel Points subscription (the permission '
                                                      'or the reward changed). Chat requests keep working.')
@@ -630,6 +699,7 @@ class TwitchClient:
                     if reconnecting:
                         continue
                     connection_url = _EVENTSUB_URL
+                    self._set_live(None)            # Twitch closed it; read again on welcome
             except TwitchAuthError:
                 self._report_revoked()
                 return
@@ -637,6 +707,7 @@ class TwitchClient:
                 self.on_status(f'Twitch disconnected: {str(exc)[:160]} Reconnecting in {delay} s.')
                 connection_url = _EVENTSUB_URL
                 reuse_subscription = False
+                self._set_live(None)        # unknown while disconnected; read again on welcome
             if self.running:
                 await self._pause(delay)
                 delay = min(delay * 2, RECONNECT_MAX_SECONDS)
@@ -673,6 +744,7 @@ class TwitchClient:
         finally:
             self.running = False
             self._loop = None
+            self._set_live(None)
             self._close_http()
 
     def stop(self):

@@ -183,6 +183,13 @@ class SpindleWindow(QMainWindow):
         self.auto_queue.policy_check = self.engine.request_block_reason
         # Called with the ids of requests removed by Clear Pending (Channel Points refunds listen here).
         self.cleared_listeners = []
+        # Channel Points song requests (spindle.channel_points): the ledger lives in the request
+        # database; Twitch is only asked about rewards when the streamer turned them on.
+        from .channel_points import ChannelPoints
+        self.points = given('points') or ChannelPoints(self.store, self.engine, self.settings,
+                                                       on_status=self.bus.status.emit)
+        self.cleared_listeners.append(self.points.requests_changed)
+        self._allow_points = False      # the next sign-in asks for the Channel Points permission
         make_monitor = given('make_monitor') or (lambda on_track, on_status, on_details=None: PlaybackMonitor(
             on_track, on_status, on_details, apple_factory=AppleMusicMonitor))
         self.monitor = make_monitor(self.on_media, self.bus.status.emit, on_details=self.on_media_details)
@@ -961,6 +968,8 @@ class SpindleWindow(QMainWindow):
             self.twitch_connected_at = None
             self.connect_button.setEnabled(True)
             self.connect_button.setText('Reconnect Twitch')
+        if ('twitch' in lower or 'channel points' in lower) and self.stack.currentWidget() is self.settings_page:
+            self.settings_page.points_section.refresh()     # what can be done now changed
         if request_id is not None or any(w in lower for w in DELIVERY_WORDS):
             if 'twitch' not in lower:
                 self.delivery_log.insert(0, (datetime.now().strftime('%H:%M:%S'), message, classify(message)))
@@ -1607,6 +1616,22 @@ class SpindleWindow(QMainWindow):
             self.log('No waiting requests to clear.')
             return []
         n = len(waiting)
+        points_note = ''
+        try:
+            preview = self.points.preview_removal([r.id for r in waiting])
+        except Exception:
+            preview = {}
+        if preview.get('refund'):
+            k = preview['refund']
+            points_note += f' {k} paid with Channel Points get{"s" if k == 1 else ""} the points back.'
+        if preview.get('held'):
+            k = preview['held']
+            points_note += (f' {k} paid with Channel Points wait{"s" if k == 1 else ""} for you to refund or complete in '
+                            'Twitch (automatic refunds are off).')
+        if preview.get('external'):
+            k = preview['external']
+            points_note += (f' {k} came from a reward Spindle did not create: refund {"it" if k == 1 else "them"} in '
+                            'your Twitch reward queue if you want to.')
         shown = '\n'.join(f'• {r.title} — {r.artist} (@{r.viewer_name})' for r in waiting[:5])
         if n > 5:
             shown += f'\n…and {n - 5} more'
@@ -1615,7 +1640,7 @@ class SpindleWindow(QMainWindow):
                             'and will be removed from Spindle.\n\n' + shown,
                             'Clear waiting',
                             detail=f'Requests already sent, or being sent, stay where they are, and nothing is '
-                                   f'removed from {player}.'):
+                                   f'removed from {player}.' + points_note):
             return []
         removed = self.store.clear_pending([r.id for r in waiting])
         kept = n - len(removed)
@@ -1635,6 +1660,8 @@ class SpindleWindow(QMainWindow):
         self.native_queue.allow_focus_handoff = self.settings.effective_focus_handoff
         self.native_queue.protect_foreground = self.settings.protect_foreground
         self.native_queue.background_alpha = self.settings.effective_background_alpha
+        if self.settings.live_only and self.twitch is not None:
+            self.twitch.watch_stream()   # 'Only while live' turned on while connected
         self.auto_queue.wake()
         self.log(
             'Automatic Apple Music requests '
@@ -1659,10 +1686,29 @@ class SpindleWindow(QMainWindow):
         self.connect_button.setText('Connecting…'); self.connect_button.setEnabled(False)
         self.twitch_state = 'connecting'
         self._update_signals()
+        from .channel_points import scope_for
+        points = self.points if self.settings.channel_points_enabled else None
+        allow, self._allow_points = self._allow_points, False
+        managed = (self.settings.channel_points_reward_managed
+                   or not self.settings.channel_points_reward_id)   # managing until a read-only reward is chosen
         client = TwitchClient(self.settings.twitch_client_id, self.engine, self.bus.status.emit,
-                              self.bus.chat.emit, self.bus.device_code.emit)
+                              self.bus.chat.emit, self.bus.device_code.emit, rewards=points,
+                              extra_scopes=scope_for(managed) if (points is not None or allow) else '',
+                              ask_extra_scopes=allow)
         self.twitch = client
         threading.Thread(target=lambda: asyncio.run(client.run()), daemon=True, name='Twitch').start()
+
+    def reconnect_twitch(self, allow_points: bool = False) -> None:
+        """Leave chat and connect again with the saved login, so a Channel Points change applies now.
+        ``allow_points``: the sign-in also asks Twitch for the Channel Points permission (the streamer
+        clicked to allow it); a login that already has it is used without asking."""
+        self._allow_points = bool(allow_points)
+        client, self.twitch = self.twitch, None
+        if client is not None:
+            client.stop()
+        self.twitch_state = 'offline'
+        self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
+        self.connect_twitch()
 
     def twitch_has_login(self) -> bool:
         from .twitch import saved_login_exists

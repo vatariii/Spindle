@@ -21,6 +21,7 @@ GROUPS = (('twitch', 'Twitch', 'twitch', 'Connect Spindle to your channel.'),
           ('music', 'Music service', 'play', 'Where requests go: Apple Music, or Spotify with your own Spotify app.'),
           ('rules', 'Request rules', 'rules', 'Who can request, how often and how long songs can be.'),
           ('blocklist', 'Blocklist', 'close', 'Artists, songs and viewers whose requests are not taken.'),
+          ('points', 'Channel Points', 'twitch', 'Song requests viewers redeem with channel points. Off by default.'),
           ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
           ('appearance', 'Appearance and artwork', 'appearance', 'How Spindle looks and how the current cover behaves.'),
           ('diagnostics', 'Diagnostics and about', 'folder', 'Reports for troubleshooting, and credits.'))
@@ -209,6 +210,10 @@ class SettingsPage(QWidget):
         # Blocklist: the same rules moderators change with !block and !unblock.
         from .blocklist_settings import BlocklistSection
         self.blocklist_section = BlocklistSection(ctx, self.groups['blocklist'], Row)
+
+        # Channel Points: off unless turned on; nothing changes on Twitch without a confirmed click.
+        from .points_settings import ChannelPointsSection
+        self.points_section = ChannelPointsSection(ctx, self.groups['points'], Row)
 
         # Appearance and artwork (applies at once).
         appearance = self.groups['appearance']
@@ -428,6 +433,7 @@ class SettingsPage(QWidget):
         self.twitch_state.setText(state)
         self.connect_button.setVisible(not connected)
         self.disconnect_button.setVisible(connected or self.ctx.twitch_has_login())
+        self.points_section.refresh()
         self.motion_status.setText('Current cover: ' + self.ctx.session.status())
         QTimer.singleShot(0, self._update_cache_label)
 

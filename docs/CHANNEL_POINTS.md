@@ -90,7 +90,7 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
   because nothing is known to do).
 * **Retention.** Finished rows (viewer name, song text) are deleted 30 days after they finished.
 
-## Hooks for the interface (not wired yet)
+## Hooks for the interface
 
 * Construct `ChannelPoints(store, engine, settings, on_status)` when `channel_points_enabled`, and pass
   it to `TwitchClient(..., rewards=points)`; for "Allow Channel Points" pass
@@ -100,6 +100,14 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
   reward (shows managed vs read-only); `create_reward(client, broadcaster_id, cost=...)` on a click.
 * Requests view: `points.ledger.for_request(id).describe()`; attention list
   `points.ledger.needing_attention()`; decisions `points.streamer_decides(key, 'refund'|'fulfil'|'leave')`.
+
+Wired in Stage 1: the window builds one `ChannelPoints` (`ui.py`), passes it to the Twitch client only
+when the streamer turned it on, asks for the extra scope only after the confirmed "Allow on Twitch"
+click, previews and reconciles Clear Pending, and Settings has a Channel Points section
+(`gui/points_settings.py`: switch, status sentence, reward list, "Create a reward" after a
+confirmation, automatic refunds). Not wired yet: the per-request points line and the attention list
+with refund / complete / leave decisions in the Requests view; until then such redemptions stay in
+the Twitch reward queue for the streamer.
 
 ## Not verified
 

@@ -1,0 +1,285 @@
+"""Settings: Channel Points song requests (spindle.channel_points).
+
+Off unless the streamer turns it on. Nothing here changes the Twitch channel without a click and
+a confirmation: allowing the permission means signing in to Twitch again, and creating a reward
+adds one reward to the channel. Reading the reward list changes nothing. Twitch calls run on a
+worker thread; their results come back to the interface through a signal.
+"""
+from __future__ import annotations
+
+import threading
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QSpinBox, QWidget
+
+from . import fonts
+from .widgets import Switch, button, hbox, text, vbox
+
+EXPLAIN = ('Viewers redeem a reward and type a song; it joins the same queue as !sr and follows the same rules '
+           'and blocklist. Apple Music only. With a reward Spindle created, Spindle completes the redemption once the '
+           'song is confirmed in Playing Next, and can return the points when it never placed the song. A reward '
+           'Spindle did not create is read only: Spindle takes the request, and you complete or refund it in '
+           'Twitch. Needs a Twitch Affiliate or Partner channel and one more Twitch permission.')
+REFUND_NOTE = ('Return the points when Spindle provably did not place the song: refused, or removed before it was '
+               'sent. Off: those redemptions wait for you in your Twitch reward queue.')
+
+
+def points_scope(settings) -> str:
+    """The permission to ask for: managing redemptions until a reward Spindle did not create is
+    chosen (then reading is enough). Creating a reward and returning points need managing."""
+    from ..channel_points import scope_for
+    if settings.channel_points_reward_id and not settings.channel_points_reward_managed:
+        return scope_for(False)
+    return scope_for(True)
+
+
+def reward_line(reward: dict) -> str:
+    who = 'Spindle can complete and refund it' if reward.get('managed') else 'read only: created elsewhere'
+    flags = []
+    if not reward.get('enabled', True):
+        flags.append('paused in Twitch')
+    if not reward.get('input_required'):
+        flags.append('viewers are not asked to type a song')
+    if reward.get('skips_queue'):
+        flags.append('skips the reward queue, so points cannot be returned')
+    tail = f'  ·  {"; ".join(flags)}' if flags else ''
+    return f'{reward.get("title") or "Untitled reward"} — {reward.get("cost", 0)} points ({who}){tail}'
+
+
+class _Bridge(QObject):
+    done = Signal(str, object)          # what finished, its result (or an Exception)
+
+
+class ChannelPointsSection:
+    """Builds its rows into the settings page's Channel Points group."""
+
+    def __init__(self, ctx, group, Row):
+        self.ctx = ctx
+        self.settings = ctx.settings
+        self._busy = False
+        self._bridge = _Bridge()
+        self._bridge.done.connect(self._finished)
+        group.add(Row('How Channel Points requests work', EXPLAIN, None))
+
+        self.enabled = Switch()
+        self.enabled.setAccessibleName('Take song requests from Channel Points')
+        self.enabled.toggled.connect(self._toggle_enabled)
+        group.add(Row('Take song requests from Channel Points', 'Off by default. Applies when Spindle next connects '
+                      'to Twitch.', self.enabled))
+
+        self.auto_refund = Switch()
+        self.auto_refund.setAccessibleName('Return points automatically')
+        self.auto_refund.toggled.connect(self._toggle_refund)
+        group.add(Row('Return points automatically', REFUND_NOTE, self.auto_refund))
+
+        box = QWidget()
+        col = vbox(box, (18, 12, 18, 14), 10)
+        self.state = text('', 'small', 'muted', wrap=True)
+        self.state.setAccessibleName('Channel Points status')
+        col.addWidget(self.state)
+        actions = hbox(spacing=10)
+        self.allow_button = button('Allow on Twitch…', 'primary', icon='twitch')
+        self.allow_button.setToolTip('Sign in to Twitch again to give Spindle the Channel Points permission')
+        self.allow_button.clicked.connect(self.allow)
+        self.reconnect_button = button('Reconnect Twitch')
+        self.reconnect_button.setToolTip('Leave chat and connect again, so the Channel Points setting applies now')
+        self.reconnect_button.clicked.connect(self.reconnect)
+        self.load_button = button('Show my rewards')
+        self.load_button.setToolTip('Read the rewards of your channel from Twitch. Nothing is changed.')
+        self.load_button.clicked.connect(self.load_rewards)
+        self.cost = QSpinBox()
+        self.cost.setRange(1, 1_000_000)
+        self.cost.setSingleStep(50)
+        self.cost.setValue(500)
+        self.cost.setSuffix(' points')
+        self.cost.setAccessibleName('Cost of the new reward')
+        self.cost.setFont(fonts.font('body'))
+        self.create_button = button('Create a reward…')
+        self.create_button.setToolTip('Add a "Request a song" reward to your channel, after asking')
+        self.create_button.clicked.connect(self.create)
+        for widget in (self.allow_button, self.reconnect_button, self.load_button):
+            actions.addWidget(widget)
+        actions.addStretch(1)
+        actions.addWidget(self.cost)
+        actions.addWidget(self.create_button)
+        col.addLayout(actions)
+        self.list = QListWidget()
+        self.list.setAccessibleName('Rewards of your channel')
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.list.setFont(fonts.font('small'))
+        self.list.setMaximumHeight(140)
+        self.list.itemActivated.connect(self._choose)
+        self.list.itemClicked.connect(self._choose)
+        self.list.hide()
+        col.addWidget(self.list)
+        self.chosen = text('', 'small', 'faint', wrap=True)
+        self.chosen.setAccessibleName('Chosen reward')
+        col.addWidget(self.chosen)
+        group.add(Row('Reward', 'The reward viewers redeem to request a song.', None))
+        group.rows_box.addWidget(box)
+        self.refresh()
+
+    # ------------------------------------------------------------------ state
+
+    def _points(self):
+        return getattr(self.ctx, 'points', None)
+
+    def _client(self):
+        client = getattr(self.ctx, 'twitch', None)
+        if client is None or not getattr(client, 'running', False) or not getattr(client, 'user_id', None):
+            return None
+        return client
+
+    def refresh(self):
+        s = self.settings
+        for switch, value in ((self.enabled, s.channel_points_enabled), (self.auto_refund, s.channel_points_auto_refund)):
+            switch.blockSignals(True)
+            switch.setChecked(bool(value))
+            switch.blockSignals(False)
+        points = self._points()
+        state = points.availability() if points is not None else None
+        on = bool(s.channel_points_enabled)
+        sentence = state.sentence if state is not None else 'Channel Points requests are off.'
+        client = getattr(self.ctx, 'twitch', None)
+        applied = client is not None and getattr(client, 'rewards', None) is not None
+        if on and client is not None and getattr(client, 'running', False) and not applied:
+            sentence += ' Reconnect Twitch to start taking them.'
+        elif not on and applied:
+            sentence += ' Reconnect Twitch to stop taking them now.'
+        if on and self._client() is None:
+            sentence += ' Connect Twitch to see your rewards.'
+        self.state.setText(sentence)
+        from ..channel_points import has_scope
+        granted = getattr(client, 'granted_scopes', None) if client is not None else None
+        if granted is None and points is not None:
+            granted = points.granted_scopes
+        # Unknown (not connected yet) shows the button too: with the permission already given,
+        # signing in again is skipped and the saved login is used.
+        self.allow_button.setVisible(on and (granted is None or not has_scope(granted, points_scope(s))))
+        self.reconnect_button.setVisible(client is not None and getattr(client, 'running', False)
+                                         and on != applied)
+        connected = self._client() is not None
+        for widget in (self.load_button, self.create_button, self.cost):
+            widget.setVisible(on)
+            widget.setEnabled(connected and not self._busy)
+        self.auto_refund.setEnabled(on)
+        if s.channel_points_reward_id:
+            self.chosen.setText(f'Chosen: {s.channel_points_reward_title or "a reward"}'
+                                + (' (created by Spindle)' if s.channel_points_reward_managed else ' (read only)'))
+        else:
+            self.chosen.setText('No reward chosen yet.' if on else '')
+
+    def _save(self):
+        try:
+            self.settings.save()
+        except OSError:
+            self.state.setText('Could not save to disk yet. Change it again in a moment.')
+            return False
+        return True
+
+    def _toggle_enabled(self, on):
+        self.settings.channel_points_enabled = bool(on)
+        self._save()
+        self.refresh()
+
+    def _toggle_refund(self, on):
+        self.settings.channel_points_auto_refund = bool(on)
+        self._save()
+        self.refresh()
+
+    # ------------------------------------------------------------------ owner actions
+
+    def allow(self):
+        if not self.ctx.confirm('Allow Channel Points on Twitch?',
+                                'Spindle leaves chat for a moment and opens Twitch in your browser, where you sign '
+                                'in again and allow one more permission: managing Channel Points redemptions.',
+                                'Sign in to Twitch',
+                                detail='Spindle uses it only for the reward you choose here: to read its redemptions, '
+                                       'and, for a reward Spindle created, to complete them or return the points. '
+                                       'You can remove the permission at any time in your Twitch connections.'):
+            return
+        self.ctx.reconnect_twitch(allow_points=True)
+        self.refresh()
+
+    def reconnect(self):
+        self.ctx.reconnect_twitch()
+        self.refresh()
+
+    def _run(self, what, work):
+        if self._busy:
+            return
+        self._busy = True
+        self.refresh()
+
+        def body():
+            try:
+                result = work()
+            except Exception as exc:     # shown as a sentence; nothing is retried on its own
+                result = exc
+            try:
+                self._bridge.done.emit(what, result)
+            except RuntimeError:
+                pass                     # the page was destroyed meanwhile
+        threading.Thread(target=body, daemon=True, name=f'Channel Points {what}').start()
+
+    def load_rewards(self):
+        client = self._client()
+        if client is None:
+            self.state.setText('Connect Twitch first.')
+            return
+        from ..channel_points import list_rewards
+        self._run('list', lambda: list_rewards(client, str(client.user_id)))
+
+    def create(self):
+        client = self._client()
+        if client is None:
+            self.state.setText('Connect Twitch first.')
+            return
+        cost = int(self.cost.value())
+        if not self.ctx.confirm('Create a reward on your channel?',
+                                f'Spindle adds one reward, "Request a song", costing {cost} points. Viewers type a '
+                                'song when they redeem it.',
+                                'Create reward',
+                                detail='Its redemptions wait in your Twitch reward queue, so Spindle can complete '
+                                       'them or return the points. Nothing else on your channel changes, and you can '
+                                       'edit or delete the reward in Twitch.'):
+            return
+        from ..channel_points import create_reward
+        self._run('create', lambda: create_reward(client, str(client.user_id), cost=cost))
+
+    def _finished(self, what, result):
+        self._busy = False
+        if isinstance(result, Exception):
+            self.refresh()
+            self.state.setText(str(result)[:300] or 'Twitch could not do that right now. Nothing was changed.')
+            return
+        if what == 'list':
+            self.list.clear()
+            for reward in result:
+                item = QListWidgetItem(reward_line(reward))
+                item.setData(Qt.ItemDataRole.UserRole, reward)
+                self.list.addItem(item)
+            self.list.setVisible(bool(result))
+            self.refresh()
+            if not result:
+                self.state.setText('Your channel has no custom rewards yet. Create one here, or in Twitch.')
+            return
+        if what == 'create':
+            self._use(result)
+            self.ctx.log(f'Created the Channel Points reward "{result.get("title")}".')
+
+    def _choose(self, item):
+        reward = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(reward, dict):
+            self._use(reward)
+
+    def _use(self, reward: dict):
+        s = self.settings
+        s.channel_points_reward_id = str(reward.get('id') or '')
+        s.channel_points_reward_title = str(reward.get('title') or '')
+        s.channel_points_reward_managed = bool(reward.get('managed'))
+        points = self._points()
+        if points is not None:
+            points.problem = ''          # a new reward: an earlier refusal no longer applies
+        self._save()
+        self.refresh()

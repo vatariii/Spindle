@@ -839,11 +839,17 @@ class ChannelPoints:
         out = {'refund': 0, 'external': 0, 'held': 0}
         for request_id in request_ids:
             row = self.ledger.for_request(request_id)
-            if row is None or row.points != 'awaiting':
+            if row is None:
                 continue
             if not row.managed:
-                out['external'] += 1
-            elif self.settings.channel_points_auto_refund:
+                # Recorded as 'external' when admitted: Spindle never refunds a reward it did not
+                # create, so the streamer is told it stays theirs to handle in Twitch.
+                if row.points in ('awaiting', 'external'):
+                    out['external'] += 1
+                continue
+            if row.points != 'awaiting':
+                continue
+            if self.settings.channel_points_auto_refund:
                 out['refund'] += 1
             else:
                 out['held'] += 1
