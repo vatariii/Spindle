@@ -90,6 +90,7 @@ class FakeSpotifyAPI:
         self.adds = 0                   # adds that landed
         self.landed: dict = {}          # track ID -> adds that landed (the soak checks nothing is sent twice)
         self.calls: dict = {}
+        self.requests: dict = {}        # 'GET /v1/me/player', 'POST /v1/me/player/queue', ...: calls that arrived
         self.wait_until = 0.0           # the end of the last wait Spotify asked for (429 Retry-After)
         self.early_calls = 0            # Web API calls that arrived before that wait was over
 
@@ -125,6 +126,11 @@ class FakeSpotifyAPI:
             if self.current is None:
                 self.position, self.playing = 0, False
 
+    def count(self, method: str, path: str) -> int:
+        """How many ``method path`` calls arrived (e.g. ``count('GET', '/v1/me/player')``)."""
+        with self.lock:
+            return self.requests.get(f'{method} {path}', 0)
+
     def play(self, tid: str) -> None:
         with self.lock:
             self.current, self.position, self.playing = tid, 0, True
@@ -136,6 +142,8 @@ class FakeSpotifyAPI:
         params = params or {}
         with self.lock:
             self.calls[path] = self.calls.get(path, 0) + 1
+            key = f'{method} {path}'
+            self.requests[key] = self.requests.get(key, 0) + 1
             if host == 'i.scdn.co':
                 n = int(path.rsplit('sim', 1)[-1]) if 'sim' in path else 1
                 return Response(200, {'content-type': 'image/png'}, png(n))
