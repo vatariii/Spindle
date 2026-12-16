@@ -230,4 +230,9 @@ plateau), cross-PC and physical high-DPI checks, installer, signing, onboarding 
 
 ## CI
 
-CI result: pending; filled in after the branch is pushed.
+- `feature/v1.0.0-stage1` at `ffb517f` (all code and the report before this CI note): workflow
+  "Tests and Windows preview", unit tests on `windows-latest`, **success**
+  (https://github.com/vatariii/Spindle/actions/runs/49924378637). No package is built off `main`.
+- `hotfix/v0.9.1-privacy`: **no CI run.** Its pushes do not start the workflow, and the branch was
+  left unchanged rather than given a CI commit. The feature branch's run covers the hotfix code
+  together with Stage 1, not on its own; the owner can start it by hand (OWNER_CHECKLIST §1).
