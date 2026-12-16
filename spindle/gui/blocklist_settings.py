@@ -37,6 +37,7 @@ class BlocklistSection:
     def __init__(self, ctx, group, Row):
         self.ctx = ctx
         self.blocklist = ctx.blocklist
+        self._refresh_pending = False
         group.add(Row('How the blocklist works', EXPLAIN, None))
         box = QWidget()
         col = vbox(box, (18, 12, 18, 14), 10)
@@ -97,9 +98,18 @@ class BlocklistSection:
     # ------------------------------------------------------------------ behaviour
 
     def _changed_elsewhere(self):
-        """A moderator changed the blocklist in chat (any thread): refresh on the interface thread."""
+        """A moderator changed the blocklist in chat (any thread): refresh on the interface thread.
+        Changes that come together are drawn once: a rebuild reads the whole list, so one rebuild
+        per change made a long run of changes cost the square of the list's length."""
         from PySide6.QtCore import QTimer
-        QTimer.singleShot(0, self.list, self.refresh)
+        if self._refresh_pending:
+            return
+        self._refresh_pending = True
+        QTimer.singleShot(0, self.list, self._refresh_now)
+
+    def _refresh_now(self):
+        self._refresh_pending = False       # first, so a change during the rebuild asks for another
+        self.refresh()
 
     def _kind_changed(self, kind):
         self.entry.setPlaceholderText(PLACEHOLDERS[kind])
@@ -109,12 +119,14 @@ class BlocklistSection:
 
     def refresh(self):
         rules = self.blocklist.search(self.find.text())
+        self.list.setUpdatesEnabled(False)
         self.list.clear()
         for rule in sorted(rules, key=lambda r: (r.kind, normalize(r.label))):
             item = QListWidgetItem(rule_line(rule))
             item.setData(Qt.ItemDataRole.UserRole, (rule.kind, rule.key, rule.provider, rule.track_id))
             item.setToolTip(rule_line(rule))
             self.list.addItem(item)
+        self.list.setUpdatesEnabled(True)
         counts = self.blocklist.counts()
         total = sum(counts.values())
         self.count.setText('Nothing blocked' if not total else

@@ -1,6 +1,7 @@
 """A modest synthetic stress run of the Stage 1 streamer controls. Offscreen, isolated, offline.
 
     python tools/stage1_stress.py OUTPUT_DIR [--commands 3000] [--rules 2000] [--redemptions 600]
+                                             [--rate 20] [--keep 150]
 
 The real window and request store in a throwaway profile (LOCALAPPDATA points at a new temporary
 folder); Apple Music is a fake delivery bridge, the catalog an offline fake, Twitch is never
@@ -39,6 +40,8 @@ def main(argv=None) -> int:
     parser.add_argument('--commands', type=int, default=3000)
     parser.add_argument('--rules', type=int, default=2000)
     parser.add_argument('--redemptions', type=int, default=600)
+    parser.add_argument('--rate', type=float, default=20.0, help='chat commands per second')
+    parser.add_argument('--keep', type=int, default=150, help='requests left in the queue as songs finish')
     parser.add_argument('--seed', type=int, default=20261216)
     args = parser.parse_args(argv)
     if getattr(sys, 'frozen', False):
@@ -53,6 +56,10 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(TOOLS))
     try:
         return run(args, out)
+    except Exception:                       # the guards replace sys.excepthook: say why the run stopped
+        import traceback
+        traceback.print_exc()
+        return 2
     finally:
         shutil.rmtree(data, ignore_errors=True)
 
@@ -79,7 +86,7 @@ def run(args, out: Path) -> int:
             self.saved.pop((service, user), None)
     keyring.set_keyring(MemoryKeyring())
 
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import QEventLoop, QTimer
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication(['spindle-stress'])
     from spindle import ui
@@ -136,7 +143,7 @@ def run(args, out: Path) -> int:
             pass
     window.native_queue = engine.native_queue = window.auto_queue.native_queue = FakeBridge()
 
-    result = {'seed': args.seed, 'commands': args.commands, 'rules': args.rules,
+    result = {'seed': args.seed, 'commands': args.commands, 'rules': args.rules, 'keep': args.keep,
               'redemptions': args.redemptions, 'synthetic': True,
               'note': 'Offscreen, invented data, fake Apple Music and catalog, Twitch never started.'}
     mem0, ws0 = soak_ui.memory_mb()
@@ -164,21 +171,15 @@ def run(args, out: Path) -> int:
     viewers = [(f'v-{i}', f'viewer_{i}', rnd.choice(((), ('subscriber',), ('vip',), ('subscriber', 'vip'))))
                for i in range(300)]
     latencies, replies = [], {'ok': 0, 'refused_block': 0, 'refused_other': 0, 'mod': 0}
-    late, last = [], [time.perf_counter()]
-
-    def tick():
-        now = time.perf_counter()
-        late.append((now - last[0]) * 1000 - 20)
-        last[0] = now
-    timer = QTimer()
-    timer.setInterval(20)
-    timer.timeout.connect(tick)
-    timer.start()
+    samples = {}                                        # one reply of each kind, for the record
     done = threading.Event()
+
+    gap = 1.0 / max(0.1, args.rate)
 
     def chat():
         try:
             for n in range(args.commands):
+                time.sleep(gap)                                         # paced like a very busy chat
                 if n % 25 == 0:                                         # a moderator at work
                     artist = rnd.choice(artists[6:40])
                     verb = '!block' if (n // 25) % 2 == 0 else '!unblock'
@@ -195,46 +196,100 @@ def run(args, out: Path) -> int:
                 t = time.perf_counter()
                 reply = engine.handle(vid, name, f'!sr {song.title} {song.artist}', False, False, roles) or ''
                 latencies.append((time.perf_counter() - t) * 1000)
-                if 'blocklist' in reply or 'blocked' in reply:
-                    replies['refused_block'] += 1
-                elif 'Added' in reply or 'added' in reply or 'queue' in reply.lower() and '#' in reply:
-                    replies['ok'] += 1
+                text = str(reply)
+                if 'block' in text.casefold():
+                    kind = 'refused_block'
+                elif text.startswith('\u266b Request') or text.startswith('\u266b Added'):
+                    kind = 'ok'
                 else:
-                    replies['refused_other'] += 1
+                    kind = 'refused_other'
+                replies[kind] += 1
+                samples.setdefault(kind, text[:140])
         finally:
             done.set()
 
     def deliver():
         while not done.is_set():
             window.auto_queue.run_once()
-            time.sleep(0.002)
+            time.sleep(0.02)
+
+    # The interface thread runs the real Qt event loop. A 20 ms timer measures how late it is served
+    # (a tick more than 50 ms late is a hitch the streamer would feel); Clear Pending runs every
+    # 250 ms against the delivery worker; and a song finishes every so often, so the queue stays
+    # the size of a long stream instead of growing without end.
+    clears = {'runs': 0, 'removed': 0, 'kept_racing': 0}
+    played = [0]
+    window.confirm = lambda *a, **k: True
+    late, last = [], [time.perf_counter()]
+    loop = QEventLoop()
+
+    def tick():
+        now = time.perf_counter()
+        late.append((now - last[0]) * 1000 - 20)
+        last[0] = now
+        if done.is_set():
+            loop.quit()
+
+    def clear():
+        waiting = len(store.clearable('apple_music'))
+        removed = window.clear_waiting()
+        clears['runs'] += 1
+        clears['removed'] += len(removed)
+        clears['kept_racing'] += max(0, waiting - len(removed))
+
+    def finish_one():
+        active = store.active('apple_music')
+        if len(active) > args.keep:
+            oldest = [r for r in active if r.status == 'queued'][:len(active) - args.keep]
+            for request in oldest:
+                window.resolve(request.id, 'played')
+                played[0] += 1
+    timers = []
+    for interval, slot in ((20, tick), (250, clear), (500, finish_one)):
+        timer = QTimer()
+        timer.setInterval(interval)
+        timer.timeout.connect(slot)
+        timer.start()
+        timers.append(timer)
+    hitches = []                    # where the interface thread was when a tick ran 250 ms late
+
+    def watch():
+        import traceback
+        main_id = threading.main_thread().ident
+        seen = 0.0
+        while not done.is_set():
+            time.sleep(0.05)
+            stamp = last[0]
+            if time.perf_counter() - stamp > 0.25 and stamp != seen and len(hitches) < 5:
+                seen = stamp
+                frame = sys._current_frames().get(main_id)
+                hitches.append({'after_s': round(stamp - t_start, 2),
+                                'stack': traceback.format_stack(frame, limit=14) if frame else []})
     t_chat = threading.Thread(target=chat, name='stress chat')
     t_deliver = threading.Thread(target=deliver, name='stress delivery')
+    t_watch = threading.Thread(target=watch, name='stress watchdog', daemon=True)
     t_start = time.perf_counter()
     t_chat.start()
     t_deliver.start()
-    clears = {'runs': 0, 'removed': 0, 'kept_racing': 0}
-    window.confirm = lambda *a, **k: True
-    while not done.is_set():
-        app.processEvents()
-        window._update_signals()
-        if rnd.random() < 0.01:
-            waiting = len(store.clearable('apple_music'))
-            removed = window.clear_waiting()
-            clears['runs'] += 1
-            clears['removed'] += len(removed)
-            clears['kept_racing'] += max(0, waiting - len(removed))
-        time.sleep(0.005)
+    t_watch.start()
+    loop.exec()
+    for timer in timers:
+        timer.stop()
     t_chat.join()
     t_deliver.join()
-    timer.stop()
+    app.processEvents()
     result['chat_seconds'] = round(time.perf_counter() - t_start, 2)
+    result['chat_rate_per_s'] = args.rate
     result['command_ms'] = {'p50': round(soak_ui.pct(latencies, 50), 2), 'p95': round(soak_ui.pct(latencies, 95), 2),
-                            'max': round(max(latencies), 2)}
+                            'max': round(max(latencies), 2)} if latencies else None
     result['replies'] = replies
+    result['reply_samples'] = samples
     result['clear_pending'] = clears
-    result['ui_tick_late_ms'] = {'p95': round(soak_ui.pct(late, 95), 1), 'max': round(max(late), 1),
-                                 'ticks': len(late)}
+    result['marked_played'] = played[0]
+    result['ui_tick_late_ms'] = {'p50': round(soak_ui.pct(late, 50), 1), 'p95': round(soak_ui.pct(late, 95), 1),
+                                 'max': round(max(late), 1) if late else None, 'ticks': len(late),
+                                 'over_50ms': sum(x > 50 for x in late)}
+    result['ui_hitches'] = hitches
 
     # ---- 3. Channel Points: redemptions admitted, replayed, cleared, reconciled.
     s.channel_points_enabled, s.channel_points_reward_managed = True, True

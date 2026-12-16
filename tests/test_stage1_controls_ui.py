@@ -114,6 +114,22 @@ def test_a_chat_block_shows_up_in_settings(qapp, window):
     assert section.list.count() == 1 and 'moderator mod1' in section.list.item(0).text()
 
 
+def test_many_changes_in_a_row_rebuild_the_list_once(qapp, window, monkeypatch):
+    # The stress run found each change queued its own full rebuild: 2,000 rules took seconds.
+    section = window.settings_page.blocklist_section
+    rebuilds = []
+    original = section.refresh
+    monkeypatch.setattr(section, 'refresh', lambda: (rebuilds.append(1), original()))
+    for i in range(40):
+        window.blocklist.add('artist', f'Bulk Band {i}', added_by='test')
+    pump(qapp)
+    assert len(rebuilds) == 1
+    assert section.list.count() == 40
+    window.blocklist.add('artist', 'One More Band', added_by='test')      # a later change still shows
+    pump(qapp)
+    assert len(rebuilds) == 2 and section.list.count() == 41
+
+
 def test_role_limit_fields_round_trip_same_as_everyone(qapp, window):
     form = window.settings_page.form
     assert form.role_spins['vip_max_per_viewer'].text() == 'Same as everyone'
