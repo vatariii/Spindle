@@ -59,6 +59,12 @@ class SettingsDialog(QDialog):
         dark_title_bar(self)
 
     def accept(self):
+        from ..twitch import client_id_problem
+        problem = client_id_problem(self.form.client.text())
+        if problem:                                  # stays open, nothing saved, the reason beside the field
+            self.form.client.setToolTip(problem)
+            self.form.client.setFocus()
+            return
         self.form.apply_to(self.settings)
         self.settings.save()
         super().accept()

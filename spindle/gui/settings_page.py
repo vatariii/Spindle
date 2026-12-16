@@ -336,7 +336,14 @@ class SettingsPage(QWidget):
         self._save_timer.stop()
         if not self.form.differs_from(self.ctx.settings) and not self._unsaved:
             return
-        self.form.apply_to(self.ctx.settings)
+        from ..twitch import client_id_problem
+        problem = client_id_problem(self.form.client.text())
+        if problem:
+            # Never saved: a Client ID cut short or pasted with something else would only fail later.
+            self.twitch_state.setText(problem)
+            if not (set(self.form.edited_values()) - {'twitch_client_id'}) and not self._unsaved:
+                return
+        self.form.apply_to(self.ctx.settings, skip=('twitch_client_id',) if problem else ())
         self.form.mark_saved(self.ctx.settings)
         try:
             self.ctx.settings.save()

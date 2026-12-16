@@ -7,6 +7,7 @@ Tokens are stored in the OS credential vault by keyring, never source control.
 from __future__ import annotations
 import asyncio
 import json
+import re
 from collections import deque
 import time
 import webbrowser
@@ -44,6 +45,24 @@ _COMMANDS = frozenset({'!song', '!np', '!sr', '!request', '!queue', '!unrequest'
 # A chat message is never repeated after a timeout or connection error, when it may have
 # gone out.
 _RETRY_AFTER_401 = {('GET', None), ('POST', 'eventsub/subscriptions'), ('POST', 'chat/messages')}
+
+
+_CLIENT_ID = re.compile(r'[A-Za-z0-9]{20,64}')
+
+
+def _user_agent() -> str:
+    from . import __version__
+    return f'Spindle/{__version__} (Twitch chat song requests)'
+
+
+def client_id_problem(value) -> str:
+    """'' when ``value`` is empty (no Client ID) or shaped like a Twitch Client ID; otherwise the
+    sentence to show. Only the shape is checked here; Twitch itself says whether it is valid."""
+    value = (value or '').strip()
+    if not value or _CLIENT_ID.fullmatch(value):
+        return ''
+    return ('That is not a Twitch Client ID. Copy the "Client ID" of your application from the Twitch '
+            'developer console: letters and digits only. Nothing was saved.')
 
 
 def saved_login_exists(client_id: str) -> bool:
@@ -128,6 +147,9 @@ class TwitchClient:
         with self._session_lock:
             if self._session is None:
                 self._session = requests.Session()
+                headers = getattr(self._session, 'headers', None)
+                if headers is not None:
+                    headers['User-Agent'] = _user_agent()
             return self._session
 
     def _close_http(self):

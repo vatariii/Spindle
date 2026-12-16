@@ -152,9 +152,10 @@ class CoreSettingsForm(QObject):
             return values
         return {k: v for k, v in values.items() if v != loaded[k]}
 
-    def apply_to(self, settings):
-        """Copy the edited fields into settings as the original dialog's accept() did (without saving)."""
-        edited = self.edited_values()
+    def apply_to(self, settings, skip=()):
+        """Copy the edited fields into settings as the original dialog's accept() did (without saving).
+        Fields named in ``skip`` are left as they are (a Client ID that is not one, for example)."""
+        edited = {k: v for k, v in self.edited_values().items() if k not in skip}
         for key, value in edited.items():
             if key != 'allow_focus_handoff':
                 setattr(settings, key, value)

@@ -10,7 +10,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from ..settings import data_dir
+from ..settings import data_dir, write_atomically
 
 CHOICES = {
     'motion_quality': ('smart', 'balanced', 'maximum'),
@@ -67,7 +67,5 @@ class UiPrefs:
         return prefs
 
     def save(self, directory: Path | None = None):
-        path = (directory or data_dir()) / 'ui.json'
-        tmp = path.with_suffix('.tmp')
-        tmp.write_text(json.dumps(asdict(self), indent=2), encoding='utf-8')
-        tmp.replace(path)
+        # Atomic, as settings.json: a crash or a held file never leaves half a ui.json behind.
+        write_atomically((directory or data_dir()) / 'ui.json', json.dumps(asdict(self), indent=2))

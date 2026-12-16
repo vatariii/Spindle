@@ -14,6 +14,34 @@ _SAVE_LOCK = threading.Lock()
 _REPLACE_TRIES = 5
 
 
+def write_atomically(path: Path, text: str) -> None:
+    """Write a small file so that it is either the old version or the new one, never half of
+    either: a temporary file beside it, flushed to disk, then swapped in. Windows may hold the
+    target for a moment (a virus scanner, a backup tool): the swap is tried a few times."""
+    path = Path(path)
+    with _SAVE_LOCK:
+        fd, tmp = tempfile.mkstemp(prefix=path.stem + '.', suffix='.tmp', dir=path.parent)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            for attempt in range(_REPLACE_TRIES):
+                try:
+                    os.replace(tmp, path)
+                    return
+                except PermissionError:
+                    if attempt == _REPLACE_TRIES - 1:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
+
 def data_dir() -> Path:
     root = os.environ.get('LOCALAPPDATA')
     path = Path(root) / 'Spindle' if root else Path.home() / '.spindle'
@@ -50,6 +78,8 @@ class Settings:
     spotify_undeleted_sign_ins: list = field(default_factory=list)
     # A deletion's database clean-up (VACUUM, WAL truncate) that has not finished yet; retried at start.
     compaction_pending: bool = False
+    # Twitch logins saved for a previous Client ID that Credential Manager would not delete; retried at start.
+    twitch_undeleted_logins: list = field(default_factory=list)
 
     @property
     def effective_focus_handoff(self) -> bool:
@@ -100,27 +130,4 @@ class Settings:
 
     def save(self, directory: Path | None = None):
         path = (directory or data_dir()) / 'settings.json'
-        with _SAVE_LOCK:
-            text = json.dumps(asdict(self), indent=2)
-            fd, tmp = tempfile.mkstemp(prefix='settings.', suffix='.tmp', dir=path.parent)
-            try:
-                with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                    handle.write(text)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                for attempt in range(_REPLACE_TRIES):
-                    try:
-                        os.replace(tmp, path)
-                        return
-                    except PermissionError:
-                        # Windows: another program (a virus scanner, a backup tool) may
-                        # hold settings.json for a moment.
-                        if attempt == _REPLACE_TRIES - 1:
-                            raise
-                        time.sleep(0.05 * (attempt + 1))
-            finally:
-                if os.path.exists(tmp):
-                    try:
-                        os.remove(tmp)
-                    except OSError:
-                        pass
+        write_atomically(path, json.dumps(asdict(self), indent=2))

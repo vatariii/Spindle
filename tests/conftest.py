@@ -35,6 +35,46 @@ def _no_real_apple_music_background_bridge(monkeypatch):
     monkeypatch.setattr(NativeQueueBridge, 'background_bridge', guarded)
 
 
+class _MemoryKeyring:
+    """A keyring that lives in this test only. Windows Credential Manager is shared by every
+    profile on the PC, so no test may read, write or delete there."""
+
+    def __init__(self):
+        self.items = {}
+
+    def get_password(self, service, username):
+        return self.items.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.items[(service, username)] = password
+
+    def delete_password(self, service, username):
+        import keyring.errors
+        if (service, username) not in self.items:
+            raise keyring.errors.PasswordDeleteError(username)
+        del self.items[(service, username)]
+
+
+@pytest.fixture(autouse=True)
+def _no_real_credential_manager():
+    """Every test gets its own in-memory keyring (a test may still install its own fake)."""
+    import keyring
+    import keyring.backend
+
+    class Backend(_MemoryKeyring, keyring.backend.KeyringBackend):
+        priority = 1
+
+        def __init__(self):
+            keyring.backend.KeyringBackend.__init__(self)
+            _MemoryKeyring.__init__(self)
+    previous = keyring.get_keyring()
+    keyring.set_keyring(Backend())
+    try:
+        yield
+    finally:
+        keyring.set_keyring(previous)
+
+
 @pytest.fixture(scope='session')
 def qapp():
     from PySide6.QtWidgets import QApplication

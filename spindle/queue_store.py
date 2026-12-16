@@ -43,6 +43,7 @@ Concurrency guarantee (several windows, workers or processes on one file):
   for the same provider share claims and tokens, not pauses.
 """
 import json
+import logging
 from contextlib import closing
 import shutil
 import sqlite3
@@ -53,6 +54,8 @@ from pathlib import Path
 from threading import RLock
 from .models import Request, Track
 from .providers.contracts import ProviderId
+
+_log = logging.getLogger(__name__)
 
 
 def utcnow():
@@ -395,7 +398,7 @@ class QueueStore:
                 outcome['error'] = f'compacting: {type(exc).__name__}'
             for attempt in range(max(1, checkpoint_attempts)):
                 try:
-                    busy, _log, _done = self.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                    busy, _frames, _done = self.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
                 except sqlite3.Error as exc:
                     outcome['error'] = outcome['error'] or f'checkpoint: {type(exc).__name__}'
                     break
@@ -961,9 +964,23 @@ class QueueStore:
                                     params).fetchone()
             return self.change(row['id'], 'removed') if row else False
 
-    def close(self):
+    def close(self) -> bool:
+        """Write the log back into the database file (wal_checkpoint TRUNCATE, result checked) and
+        close. Returns True when the log was emptied; False is logged, never hidden: the next start
+        replays the log, so nothing is lost either way."""
         with self.lock:
+            emptied = False
+            try:
+                busy, _frames, _done = self.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                emptied = not busy
+            except sqlite3.Error:
+                pass
             self.conn.close()
+            self.last_close_checkpoint = emptied
+            if not emptied:
+                _log.warning('The request database log could not be written back at close; it is replayed at '
+                             'the next start.')
+            return emptied
 
 
 def restore_backup(db: Path | str, backup: Path | str, **options) -> Path:

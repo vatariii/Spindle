@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import threading
 import time
@@ -82,6 +83,25 @@ _STATE_WORDS = {
 }
 _STATUS_WORDS = {'pending': 'waiting in line', 'verifying': 'being checked', 'queued': 'in the player',
                  'played': 'played', 'removed': 'removed'}
+
+
+# Inspect Apple Music keeps its newest reports only. Only files it named itself are ever removed:
+# anything else in the folder (a copy the owner renamed, kept or put there) is left alone.
+INSPECT_KEEP = 20
+_INSPECTION_NAME = re.compile(r'apple-music-controls-\d{8}-\d{6}-\d{6}\.json')
+
+
+def keep_newest_inspections(folder: Path, keep: int = INSPECT_KEEP) -> int:
+    """Delete all but the newest ``keep`` reports Inspect Apple Music saved; returns how many went."""
+    ours = sorted(p for p in Path(folder).iterdir() if p.is_file() and _INSPECTION_NAME.fullmatch(p.name))
+    removed = 0
+    for old in ours[:-keep] if keep > 0 else ours:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 TWITCH_CLIENT_ID_NEEDED = 'Twitch needs your Client ID first: paste it above, then click Connect Twitch.'
@@ -250,6 +270,9 @@ class SpindleWindow(QMainWindow):
             self._retention.start()
         self.refresh_queue()
         self.update_track(None)
+        self._twitch_id_seen = (self.settings.twitch_client_id or '').strip()
+        if start_services:
+            self._retry_undeleted_twitch_logins()
         if start_services and self.music is not None:
             self.music.compact_if_pending()      # an earlier Spotify deletion's file clean-up, if unfinished
         if start_services:
@@ -1054,6 +1077,7 @@ class SpindleWindow(QMainWindow):
                 tmp = path.with_suffix('.tmp')
                 tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding='utf-8')
                 tmp.replace(path)
+                keep_newest_inspections(folder)
                 self.bus.diagnostics_finished.emit(str(path))
             except Exception as exc:
                 self.bus.diagnostics_finished.emit(
@@ -1527,6 +1551,7 @@ class SpindleWindow(QMainWindow):
 
     def apply_core_settings(self):
         """What open_settings did after the dialog was accepted (shared with the Settings page)."""
+        self._twitch_client_id_applied()
         self.native_queue.allow_focus_handoff = self.settings.effective_focus_handoff
         self.native_queue.protect_foreground = self.settings.protect_foreground
         self.native_queue.background_alpha = self.settings.effective_background_alpha
@@ -1572,6 +1597,47 @@ class SpindleWindow(QMainWindow):
                                    'open Connections in your Twitch account settings.'):
             return False
         return self._disconnect_twitch()
+
+    def _twitch_client_id_applied(self) -> None:
+        """The Twitch Client ID changed (or was removed): leave chat if connected with the old one, and
+        delete the login saved for it. If Credential Manager refuses, it is said, never used again
+        (logins are looked up by Client ID) and deleted at the next start."""
+        new = (self.settings.twitch_client_id or '').strip()
+        old = getattr(self, '_twitch_id_seen', new)
+        self._twitch_id_seen = new
+        if old == new or not old:
+            return
+        from .twitch import forget_saved_login
+        client, self.twitch = self.twitch, None
+        if client is not None:
+            client.stop()
+            self.twitch_state = 'offline'
+            self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
+            self._update_signals()
+        if forget_saved_login(old):
+            self.log('The Twitch Client ID changed. The login saved for the previous one was deleted from this PC.')
+            return
+        pending = [v for v in getattr(self.settings, 'twitch_undeleted_logins', []) if isinstance(v, str)]
+        if old not in pending:
+            self.settings.twitch_undeleted_logins = pending + [old]
+            try:
+                self.settings.save()
+            except OSError:
+                pass
+        self.log('The Twitch Client ID changed, but the login saved for the previous one could not be deleted. '
+                 'It is never used with the new Client ID; Spindle tries again when it starts, or remove '
+                 '"Spindle Twitch" in Windows Credential Manager.')
+
+    def _retry_undeleted_twitch_logins(self) -> None:
+        from .twitch import forget_saved_login
+        pending = [v for v in getattr(self.settings, 'twitch_undeleted_logins', []) if isinstance(v, str) and v]
+        left = [v for v in pending if v != (self.settings.twitch_client_id or '').strip() and not forget_saved_login(v)]
+        if left != pending:
+            self.settings.twitch_undeleted_logins = left
+            try:
+                self.settings.save()
+            except OSError:
+                pass
 
     def _disconnect_twitch(self) -> bool:
         from .twitch import forget_saved_login

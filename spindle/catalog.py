@@ -8,6 +8,8 @@ import unicodedata
 from difflib import SequenceMatcher
 from urllib.parse import urlparse, parse_qs, urlencode
 from urllib.request import urlopen, Request as UrlRequest
+
+from . import __version__
 from .models import Track
 
 
@@ -245,6 +247,11 @@ def title_evidence(query: str, track: Track) -> bool:
     return not re.search(r'[a-z]', title) and title in q
 
 
+# The catalog's answers are read only up to this size; real ones are a few dozen kB.
+MAX_CATALOG_BYTES = 1024 * 1024
+USER_AGENT = f'Spindle/{__version__} (Apple Music request manager)'
+
+
 class Catalog:
     def __init__(self, country='US', fetch=None):
         self.country = country
@@ -252,12 +259,20 @@ class Catalog:
 
     @staticmethod
     def _fetch(url: str) -> dict:
-        req = UrlRequest(url, headers={'User-Agent': 'Spindle/0.1 (Apple Music request manager)'})
+        req = UrlRequest(url, headers={'User-Agent': USER_AGENT})
         try:
             with urlopen(req, timeout=10) as r:
-                return json.loads(r.read().decode('utf-8'))
+                # Read at most MAX_CATALOG_BYTES (plus one, to tell a larger answer): a search is a few
+                # dozen kB, so anything past the limit is not a catalog answer and is not parsed.
+                body = r.read(MAX_CATALOG_BYTES + 1)
         except Exception as exc:
             raise CatalogUnavailable('Apple catalog search is unavailable. Try again shortly.') from exc
+        if len(body) > MAX_CATALOG_BYTES:
+            raise CatalogUnavailable('Apple catalog sent an unexpectedly large answer. Try again shortly.')
+        try:
+            return json.loads(body.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise CatalogUnavailable('Apple catalog sent an answer Spindle could not read. Try again shortly.') from exc
 
     def search(self, query: str) -> list[Track]:
         query = query.strip()

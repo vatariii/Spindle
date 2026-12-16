@@ -72,6 +72,11 @@ class RequestsTransport:
         self._requests = requests
         self.session = session or requests.Session()
         self.session.trust_env = False          # no proxies from the environment
+        try:
+            from ... import __version__
+            self.session.headers['User-Agent'] = f'Spindle/{__version__} (Spotify song requests)'
+        except Exception:
+            pass
         self.timeout = (connect_timeout, read_timeout)
         self.closed = False
 
