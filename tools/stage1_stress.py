@@ -263,8 +263,9 @@ def run(args, out: Path) -> int:
             if time.perf_counter() - stamp > 0.25 and stamp != seen and len(hitches) < 5:
                 seen = stamp
                 frame = sys._current_frames().get(main_id)
-                hitches.append({'after_s': round(stamp - t_start, 2),
-                                'stack': traceback.format_stack(frame, limit=14) if frame else []})
+                stack = traceback.format_stack(frame, limit=14) if frame else []
+                hitches.append({'after_s': round(stamp - t_start, 2),       # paths relative to the repository
+                                'stack': [line.replace(str(ROOT) + os.sep, '') for line in stack]})
     t_chat = threading.Thread(target=chat, name='stress chat')
     t_deliver = threading.Thread(target=deliver, name='stress delivery')
     t_watch = threading.Thread(target=watch, name='stress watchdog', daemon=True)
