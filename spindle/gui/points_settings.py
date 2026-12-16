@@ -57,6 +57,7 @@ class ChannelPointsSection:
         self.ctx = ctx
         self.settings = ctx.settings
         self._busy = False
+        self._loading = False
         self._bridge = _Bridge()
         self._bridge.done.connect(self._finished)
         group.add(Row('How Channel Points requests work', EXPLAIN, None))
@@ -109,6 +110,7 @@ class ChannelPointsSection:
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list.setFont(fonts.font('small'))
         self.list.setMaximumHeight(140)
+        self.list.setWordWrap(True)                 # a long line wraps rather than being cut off
         self.list.itemActivated.connect(self._choose)
         self.list.itemClicked.connect(self._choose)
         self.list.hide()
@@ -132,10 +134,14 @@ class ChannelPointsSection:
 
     def refresh(self):
         s = self.settings
-        for switch, value in ((self.enabled, s.channel_points_enabled), (self.auto_refund, s.channel_points_auto_refund)):
-            switch.blockSignals(True)
-            switch.setChecked(bool(value))
-            switch.blockSignals(False)
+        # Not blockSignals: a Switch draws its knob from its own toggled signal.
+        self._loading = True
+        try:
+            for switch, value in ((self.enabled, s.channel_points_enabled),
+                                  (self.auto_refund, s.channel_points_auto_refund)):
+                switch.setChecked(bool(value))
+        finally:
+            self._loading = False
         points = self._points()
         state = points.availability() if points is not None else None
         on = bool(s.channel_points_enabled)
@@ -178,11 +184,15 @@ class ChannelPointsSection:
         return True
 
     def _toggle_enabled(self, on):
+        if self._loading:
+            return
         self.settings.channel_points_enabled = bool(on)
         self._save()
         self.refresh()
 
     def _toggle_refund(self, on):
+        if self._loading:
+            return
         self.settings.channel_points_auto_refund = bool(on)
         self._save()
         self.refresh()
@@ -257,6 +267,7 @@ class ChannelPointsSection:
             self.list.clear()
             for reward in result:
                 item = QListWidgetItem(reward_line(reward))
+                item.setToolTip(reward_line(reward))
                 item.setData(Qt.ItemDataRole.UserRole, reward)
                 self.list.addItem(item)
             self.list.setVisible(bool(result))

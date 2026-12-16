@@ -26,6 +26,7 @@ def test_controls_say_what_they_do_and_pause_intake_without_stopping_sending(qap
     assert window.settings.requests_enabled is False
     assert window.settings.native_queue_enabled is True          # intake only
     assert studio.intake_state.text() == 'Requests paused' and studio.intake_button.text() == 'Open requests'
+    assert studio.intake_state.property('tone') == 'wait'      # paused never reads as healthy
     assert window.engine.handle('v1', 'fan', '!sr anything') == 'Song requests are currently closed.'
     assert window.settings_page.form.enabled.isChecked() is False   # Settings shows the same state
     studio.intake_button.click()
@@ -38,7 +39,9 @@ def test_pause_sending_keeps_intake_open(qapp, window):
     studio.sending_button.click()
     pump(qapp)
     assert window.settings.native_queue_enabled is False and window.settings.requests_enabled is True
-    assert studio.sending_button.text() == 'Resume sending to Apple Music'
+    assert studio.sending_button.text() == 'Resume sending'
+    assert studio.sending_button.accessibleName() == 'Resume sending to Apple Music'
+    assert studio.intake_state.property('tone') == 'ok'
     studio.sending_button.click()
     assert window.settings.native_queue_enabled is True
 

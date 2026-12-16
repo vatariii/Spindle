@@ -152,3 +152,15 @@ def test_clear_pending_says_what_happens_to_the_points_and_hands_them_back(qapp,
     rows = {r.redemption_id: r.points for r in window.points.ledger.select('1')}
     assert rows['red-1'].startswith('refund_')           # queued for Twitch; sent by the sync, not here
     assert rows['red-2'] == 'external'                   # Spindle never touches a reward it did not create
+
+
+def test_the_switches_show_the_saved_state_after_a_reload(qapp, window):
+    """A Switch draws its knob from its own toggled signal: loading must not silence it."""
+    window.show_page('settings')
+    section = window.settings_page.points_section
+    window.settings.channel_points_enabled = True
+    window.settings.channel_points_auto_refund = False
+    section.refresh()
+    pump(qapp, 0.4)
+    assert section.enabled.isChecked() and section.enabled._pos > 0.9
+    assert not section.auto_refund.isChecked() and section.auto_refund._pos < 0.1

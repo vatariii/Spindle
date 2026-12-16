@@ -854,8 +854,18 @@ class StudioPage(QWidget):
                                      tip='Open the folder with delivery attempt records and inspection reports.')
         diag.addWidget(self.inspect_button)
         diag.addWidget(self.records_button)
+        # The two buttons wrap onto two lines on all but wide windows. The box layout never asks a
+        # wrapping row for its height, so resizeEvent reserves it, or a short window clips a button.
+        self._diag_row, self._diag_flow = diag_row, diag
         delivery_col.addWidget(diag_row)
         lower.addLayout(delivery_col, 1)
+        # Chat and delivery share what the request list leaves: their own preferred height is
+        # ignored (each keeps 64 px and scrolls), so at 1100x700 the list keeps about three rows.
+        for pane in (self.chat, self.delivery_scroll):
+            policy = pane.sizePolicy()
+            policy.setVerticalPolicy(QSizePolicy.Policy.Ignored)
+            pane.setSizePolicy(policy)
+            pane.setMinimumHeight(64)
         left.addLayout(lower, 2)
         outer.addLayout(left, 1)
         self.inspector = Inspector(ctx)
@@ -876,6 +886,9 @@ class StudioPage(QWidget):
         roomy = self.height() >= self.RULES_MIN_HEIGHT
         self.rules_box.setVisible(roomy)
         self.foot.setVisible(roomy)
+        need = self._diag_flow.heightForWidth(max(1, self._diag_row.width()))
+        if need > 0 and need != self._diag_row.minimumHeight():
+            self._diag_row.setMinimumHeight(need)
 
     def _tab(self, key):
         self.current_tab = key
@@ -998,11 +1011,19 @@ class StudioPage(QWidget):
     def set_controls(self, intake_open: bool, sending_on: bool, waiting: int, player: str) -> None:
         """Show whether requests are taken and sent, and how many could be cleared."""
         self.intake_state.setText('Taking requests' if intake_open else 'Requests paused')
-        self.intake_state.setProperty('tone', 'ok' if intake_open else 'wait')
+        tone = 'ok' if intake_open else 'wait'
+        if self.intake_state.property('tone') != tone:
+            self.intake_state.setProperty('tone', tone)
+            self.intake_state.style().unpolish(self.intake_state)    # a changed property needs a repolish
+            self.intake_state.style().polish(self.intake_state)
         self.intake_button.setText('Pause requests' if intake_open else 'Open requests')
         self.intake_button.setAccessibleName(self.intake_button.text())
-        self.sending_button.setText('Pause sending' if sending_on else f'Resume sending to {player}')
-        self.sending_button.setAccessibleName(self.sending_button.text())
+        # Short words keep the controls on one line at the minimum width; the player is named in the
+        # accessible name and the tooltip.
+        self.sending_button.setText('Pause sending' if sending_on else 'Resume sending')
+        self.sending_button.setAccessibleName('Pause sending' if sending_on else f'Resume sending to {player}')
+        self.sending_button.setToolTip(f'Stop sending waiting requests to {player}. New requests are still taken.'
+                                       if sending_on else f'Send waiting requests to {player} again.')
         self.clear_button.setEnabled(waiting > 0)
         self.clear_button.setText(f'Clear {waiting} waiting…' if waiting else 'Clear waiting…')
         self.clear_button.setAccessibleName(self.clear_button.text())
