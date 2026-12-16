@@ -108,6 +108,8 @@ class PlaybackMonitor:
 
     # Spotify ------------------------------------------------------------------------------
     def _report(self, message: str) -> None:
+        if self._stopped:
+            return              # the window is closing: a read that was already out says nothing
         if message != self._problem:
             self._problem = message
             if message:
@@ -144,7 +146,7 @@ class PlaybackMonitor:
             return
         self._cover_wait = None
         with self._lock:
-            if session is not self.session or self.on_details is None:
+            if self._stopped or session is not self.session or self.on_details is None:
                 return
         self.on_details(dict(details, thumbnail=data, updated=details['updated']), session=session)
 
@@ -170,6 +172,8 @@ class PlaybackMonitor:
         except Exception as exc:
             self._report(f'Could not read Spotify playback ({type(exc).__name__}).')
             return SPOTIFY_IDLE_SECONDS
+        if self._stopped:
+            return 0.0
         if self._problem:
             self._problem = ''
             self.on_status('Spotify playback reading recovered.')
@@ -193,8 +197,8 @@ class PlaybackMonitor:
 
     def _publish(self, session, track, details) -> None:
         with self._lock:
-            if session is not self.session:
-                return          # switched while reading: this answer belongs to nobody now
+            if self._stopped or session is not self.session:
+                return          # closing, or switched while reading: this answer belongs to nobody now
             changed = track != self._last
             self._last = track
         if changed:

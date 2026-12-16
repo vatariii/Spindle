@@ -1333,8 +1333,9 @@ class SpindleWindow(QMainWindow):
         apple = self.provider_session.is_apple
         for b in self.inspect_buttons:
             b.setVisible(apple)
-        for page in (self.studio_page, self.activity_page, self.settings_page):
+        for page in (self.studio_page, self.activity_page):
             page.show_apple_diagnostics(apple)
+        self.settings_page.show_apple_diagnostics(apple, self.provider_session.profile.display_name)
         if apple:
             self.actions['Inspect Apple Music'] = self.save_diagnostics
         else:

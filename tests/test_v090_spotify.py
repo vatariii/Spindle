@@ -272,6 +272,26 @@ def test_playback_is_reported_with_spotify_s_cover_and_no_extra_reads(env):
     assert env.api.calls['/v1/me/player'] == reads + 1 and len(tracks) == 1     # unchanged song: no new report
 
 
+def test_a_read_still_out_when_the_window_closes_reports_nothing(env, monkeypatch):
+    said = []
+    monitor = PlaybackMonitor(lambda *a, **k: said.append('track'), lambda s: said.append(s),
+                              lambda *a, **k: said.append('details'), apple=_SilentApple())
+    monitor.session = env.session
+    provider = env.session.provider
+    real = provider.playback
+
+    def closing_read():
+        monitor.stop()                       # the window closes while this read is out
+        return real()
+    monkeypatch.setattr(provider, 'playback', closing_read)
+    monitor.poll_once(env.session)
+    env.api.fail_next('server_error')
+    monitor._stopped = True
+    monkeypatch.setattr(provider, 'playback', real)
+    monitor.poll_once(env.session)
+    assert said == []
+
+
 def test_playback_is_not_read_while_spotify_asked_spindle_to_wait(env):
     monitor = PlaybackMonitor(lambda *a, **k: None, lambda s: None, apple=_SilentApple())
     monitor.session = env.session
@@ -392,6 +412,7 @@ def spotify_window(qapp, tmp_path, monkeypatch):
     w.show()
     pump(qapp)
     yield w, made, (lambda: pump(qapp))
+    w.monitor.stop()                         # as the real window does when it closes
     close_window(w)
     w.music.close()
     w.store.close()
@@ -430,6 +451,34 @@ def test_settings_takes_a_client_id_signs_in_switches_and_deletes(spotify_window
     assert w.now_page.numbers[0][1].text() == 'songs delivered and confirmed'
 
 
+def test_delivery_settings_speak_of_the_service_in_use(spotify_window):
+    w, made, pump = spotify_window
+    page, music = w.settings_page, w.music
+    native = page.form_rows['native']
+    apple_only = [page.form_rows[k] for k in ('protect', 'handoff', 'alpha')]
+    assert native.title_label.text() == 'Automatically add Twitch requests to Apple Music Up Next'
+    assert not any(getattr(r, 'suppressed', False) for r in apple_only)
+
+    music.set_client_id('0123456789abcdef0123456789abcdef')
+    made['account']._sign_in(__import__('threading').Event())
+    assert music.switch_to('spotify')[0]
+    pump()
+    assert native.title_label.text() == 'Automatically add Twitch requests to Spotify'
+    assert 'Spotify queue' in native.description_label.text()
+    assert page.form.native_queue_enabled.accessibleName() == 'Automatically add Twitch requests to Spotify'
+    assert all(r.suppressed and r.isHidden() for r in apple_only)
+    page.search.setText('game-safe')                     # a search does not bring Apple Music rows back
+    assert all(r.isHidden() for r in apple_only)
+    page.search.setText('')
+
+    assert music.switch_to('apple_music')[0]
+    pump()
+    assert native.title_label.text() == 'Automatically add Twitch requests to Apple Music Up Next'
+    assert not any(r.suppressed for r in apple_only)
+    page.search.setText('game-safe')
+    assert not page.form_rows['protect'].isHidden()
+
+
 def test_switching_waits_while_a_request_is_unresolved(spotify_window):
     w, made, pump = spotify_window
     music = w.music
@@ -465,6 +514,7 @@ def test_the_window_remembers_spotify_across_restarts(qapp, tmp_path, monkeypatc
         w.settings_page.refresh_music()
         assert w.settings_page.music_section.state.text().startswith('Connected to Spotify')
     finally:
+        w.monitor.stop()                         # as the real window does when it closes
         close_window(w)
         w.music.close()
         w.store.close()
@@ -591,6 +641,7 @@ def test_disconnect_twitch_leaves_chat_and_deletes_only_the_twitch_login(qapp, t
         monkeypatch.setattr(w, 'confirm', lambda *a, **k: False)
         assert w.disconnect_twitch() is False                # Cancel changes nothing
     finally:
+        w.monitor.stop()                         # as the real window does when it closes
         close_window(w)
         w.music.close()
         w.store.close()

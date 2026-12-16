@@ -33,10 +33,12 @@ class Row(QWidget):
         col = vbox(spacing=3)
         t = text(title, 'body_strong', wrap=True)
         col.addWidget(t)
+        self.title_label, self.description_label, self._fixed = t, None, fixed
         if description:
             d = text(description, 'small', 'muted', wrap=True)
             d.setMaximumWidth(560)
             col.addWidget(d)
+            self.description_label = d
         line.addLayout(col, 1)
         if control is not None:
             line.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
@@ -44,6 +46,24 @@ class Row(QWidget):
                 control.setAccessibleName(title)
         elif fixed:
             line.addWidget(text(fixed, 'small', 'faint'), 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def reword(self, title: str, description: str) -> None:
+        """Say the same setting in another service's words (search follows the new words)."""
+        self.title_label.setText(title)
+        if self.description_label is not None:
+            self.description_label.setText(description)
+        self.search_text = (title + ' ' + description + ' ' + self._fixed).lower()
+
+
+# The delivery rows that act on Apple Music only, and the main switch's words per service.
+APPLE_ONLY_DELIVERY = ('protect', 'handoff', 'alpha')
+NATIVE_WORDS = {
+    True: ('Automatically add Twitch requests to Apple Music Up Next',
+           'No approval step: requests go to Apple Music in the order they arrive.'),
+    False: ('Automatically add Twitch requests to {name}',
+            'No approval step: requests are added to your {name} queue in the order they arrive. Apple Music\'s '
+            'own delivery options return when requests go to Apple Music again.'),
+}
 
 
 class Group(QWidget):
@@ -161,8 +181,11 @@ class SettingsPage(QWidget):
             self.groups[key] = group
             self.body.addWidget(group)
         self.body.addStretch(1)
-        for group_key, _key, title, description, widget in self.form.rows():
-            self.groups[group_key].add(Row(title, description, widget))
+        self.form_rows = {}
+        for group_key, key, title, description, widget in self.form.rows():
+            row = Row(title, description, widget)
+            self.form_rows[key] = row
+            self.groups[group_key].add(row)
 
         # Twitch extras.
         twitch = self.groups['twitch']
@@ -362,10 +385,21 @@ class SettingsPage(QWidget):
         self.flush()
         super().hideEvent(event)
 
-    def show_apple_diagnostics(self, shown: bool):
+    def show_apple_diagnostics(self, shown: bool, name: str = 'Apple Music'):
         self.inspect_row.suppressed = not shown
         self.inspect_row.setVisible(shown)
         self.provider_row.setVisible(not shown and self.provider_box.count() > 0)
+        # Delivery speaks of the service in use; Apple Music's own options wait while it is not.
+        title, description = NATIVE_WORDS[shown]
+        native = self.form_rows.get('native')
+        if native is not None:
+            native.reword(title.format(name=name), description.format(name=name))
+            self.form.native_queue_enabled.setAccessibleName(title.format(name=name))
+        for key in APPLE_ONLY_DELIVERY:
+            row = self.form_rows.get(key)
+            if row is not None:
+                row.suppressed = not shown
+        self._filter(self.search.text() if hasattr(self, 'search') else '')
 
     def set_provider_panel(self, panel):
         self.provider_box.addWidget(panel)
