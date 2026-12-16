@@ -314,6 +314,11 @@ class QueueStore:
                 "WHERE status IN ('played','removed') "
                 "AND (before_snapshot<>'' OR observation<>'' OR attempt_token<>'') "
                 "AND COALESCE(NULLIF(updated_at,''), created_at) < ?", (cutoff,))
+            # The copy of Playing Next taken before an add lists other songs the streamer had
+            # queued. It only matters while the request is being checked, so it goes at once.
+            self.conn.execute(
+                "UPDATE song_requests SET before_snapshot='' "
+                "WHERE status NOT IN ('pending','verifying') AND before_snapshot<>''")
             self.conn.commit()
 
     @staticmethod
@@ -692,7 +697,7 @@ class QueueStore:
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET status='queued', delivery_phase='verified', delivery_outcome='confirmed', "
-                "updated_at=? WHERE id=? AND status IN ('pending','verifying')",
+                "before_snapshot='', updated_at=? WHERE id=? AND status IN ('pending','verifying')",
                 (utcnow().isoformat(), request_id),
             )
             self.conn.commit()

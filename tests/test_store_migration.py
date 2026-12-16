@@ -246,7 +246,8 @@ def test_finished_requests_lose_their_delivery_evidence_after_thirty_days(tmp_pa
     store.close()
     store = QueueStore(db, providers=DEV)
     assert store.delivery_state(old_id)['before_snapshot'] is None
-    assert store.delivery_state(new_id)['before_snapshot'] == {'queue': ['someone else’s song']}
+    # 0.9.0: the copy of Playing Next goes as soon as a request is finished, not after 30 days.
+    assert store.delivery_state(new_id)['before_snapshot'] is None
     assert store.delivery_state(live_id)['before_snapshot'] is not None       # live requests keep it
     store.close()
 
