@@ -1,5 +1,11 @@
 # Spindle 0.9.0: scope, interface and delta plan
 
+**Status update, 15 December 2026 (later):** the owner chose **Option B** (section 0) and asked for
+the implementation in one pass. It is built on this branch and waiting for the owner's live checks
+and approval. What was done against each item, including the one departure from section 5.3 (no
+schema step), is in [../release-v0.9.0/QUALIFICATION.md](../release-v0.9.0/QUALIFICATION.md). The
+text below is the plan as written before building.
+
 Status on **15 December 2026**: planning only. Nothing in sections 1 to 4 is built yet. Section 5
 lists the provider-neutral fixes already made, which help Apple Music users whatever happens with
 Spotify.
@@ -41,7 +47,9 @@ own app for themselves. Spindle ships no Spotify Client ID and runs no server.
 revoke. There is also reputational risk for Spindle, and the GitHub release could be named in a
 complaint.
 
-**The owner chooses one** (recorded here when decided):
+**The owner chooses one** (recorded here when decided). **Decided 15 December 2026: B**, with the
+unresolved policy and distribution risks accepted. The AI-tool gate below was not confirmed, so no
+Spotify documentation or data went into the tool (see QUALIFICATION.md).
 
 | | Choice | Effect |
 | --- | --- | --- |

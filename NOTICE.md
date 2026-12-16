@@ -31,3 +31,18 @@ Album covers and animated covers belong to their rights holders. Spindle only
 displays the artwork of the song already playing in the streamer's own Apple
 Music app, the same way the Windows media controls do, and keeps cached copies
 on the streamer's own computer.
+
+## Spotify
+
+Spotify is a trademark of Spotify AB. Spindle is not made, approved,
+sponsored or endorsed by Spotify. Spindle's Spotify support uses Spotify's
+public Web API through a developer app that each streamer creates and owns;
+Spindle has no Spotify app of its own. Song information and covers shown
+from Spotify belong to Spotify or its licensors and are shown with
+attribution, kept in memory only. See
+[docs/SPOTIFY_PRIVACY_AND_TERMS.md](docs/SPOTIFY_PRIVACY_AND_TERMS.md).
+
+Spindle's Spotify integration is independent code. It took architectural
+ideas (a user-owned developer app with PKCE sign-in) from reviewing
+Songify, which is GPL-licensed; no Songify source code was copied or
+translated.

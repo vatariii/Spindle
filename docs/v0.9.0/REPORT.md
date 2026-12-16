@@ -3,6 +3,16 @@
 Date: **15 December 2026**. Branch `feature/v0.9.0-spotify`, from `main` at `d6eb3dd` (Spindle
 0.8.0, tag `v0.8.0`, both rechecked against GitHub before starting).
 
+## Update: implementation (same day)
+
+The owner chose **Option B** in [PLAN.md section 0](PLAN.md#0-the-owners-decision-before-building)
+and asked for the full Spotify integration in one pass. It is built on this branch: sign-in with the
+streamer's own Spotify app, search, chat requests, queue delivery, playback, switching, Credential
+Manager storage, Disconnect and delete, and the interface. Tests, CI and a 150-minute simulated soak
+pass. Nothing has run against real Spotify yet; that and approval are the owner's. Results,
+decisions and open items: [../release-v0.9.0/QUALIFICATION.md](../release-v0.9.0/QUALIFICATION.md).
+The sections below describe the state before building and are kept as written.
+
 ## Update: Songify-style direction (same day)
 
 The owner asked to return to the Songify-style direction. Songify v2.1.1 was reviewed as an
