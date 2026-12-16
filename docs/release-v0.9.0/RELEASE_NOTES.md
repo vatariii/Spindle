@@ -85,4 +85,10 @@ The results are recorded in [QUALIFICATION.md](QUALIFICATION.md).
 - **Spotify search is Spotify's.** Results, availability in your country and the explicit flag come from Spotify. Spindle refuses a song Spotify marks as unavailable.
 - Everything listed for Apple Music in 0.8.0 still applies.
 
+## Checksums
+
+```text
+21df18fc2a49789e12718ea6c5a9b05b9efb9df03263ff48157d5535cd9468db  Spindle-v0.9.0-Windows-x64.zip
+```
+
 Created by Carlos · A Vatari project

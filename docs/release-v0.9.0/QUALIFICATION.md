@@ -5,8 +5,8 @@ First pass 15 December 2026; final correction pass 16 December 2026. Branch
 **Spotify through the streamer's own Spotify developer app**, alongside Apple Music, which stays
 the default and works as in 0.8.0.
 
-**Verdict: ready for the owner's final review. Not approved for publishing.** Nothing has been
-merged, tagged or published.
+**Verdict: approved by the owner for publishing on 16 December 2026.** The published build is the
+final package from `50b5b54` (see [Release record](#release-record)).
 
 - **Final candidate code:** `50b5b54`. The final package `Spindle-v0.9.0-Windows-x64.zip` is
   built from it (see [Candidate package](#candidate-package)). The rc1 package is stale.
@@ -390,3 +390,21 @@ beside it) and must not be published.
   3. The schema decision (guard instead of a schema step), the 5-day retention, and the privacy and
      terms draft.
   4. Approval to publish. Until then nothing is merged, tagged or released.
+
+## Release record
+
+Approved by the owner on 16 December 2026 ("Approve publishing"), after the final correction pass
+and this report. The owner's approval covers items 1, 3 and 4 above. Item 2, a review of the Spotify
+code against Spotify's current documentation, was not reported as done; it stays with the owner.
+
+- **Released code:** `50b5b54`. Later commits change only documentation: this report, the release
+  notes' checksum and their copy in `docs/releases/v0.9.0.md`.
+- **Tests:** 1125 passed locally. CI **success** on `50b5b54` and on `ab07ccd`.
+- **Package:** the final package described in [Candidate package](#candidate-package), unchanged:
+
+  | Artifact | Path | Size | SHA-256 |
+  | :-- | :-- | --: | :-- |
+  | Zip | `releases\v0.9.0\Spindle-v0.9.0-Windows-x64.zip` | 79,307,073 bytes | `21df18fc2a49789e12718ea6c5a9b05b9efb9df03263ff48157d5535cd9468db` |
+
+- The release notes carry the zip's checksum and are copied to `docs/releases/v0.9.0.md`.
+- The rc1 package stays stale and is not published.
