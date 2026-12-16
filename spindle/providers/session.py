@@ -27,6 +27,7 @@ from typing import Optional
 
 from .apple import APPLE_MUSIC_CAPABILITIES
 from .contracts import APPLE_MUSIC, SPOTIFY, SYNTHETIC, Capability, ProviderId, Rating
+from .playback_feed import PlaybackFeed, weak_poke
 
 _SESSIONS = itertools.count(1)
 _LINKISH = re.compile(r'^(?:[a-z][a-z0-9+.-]*://|[a-z][a-z0-9_]*:[a-z]+:)', re.IGNORECASE)
@@ -94,6 +95,12 @@ class ProviderSession:
     pause_reason: str = ''
     allowed: bool = field(default=False, repr=False)    # set only by synthetic() and spotify() after their checks
     account: Optional[object] = field(default=None, repr=False)     # Spotify: the streamer's SpotifyAccount
+    # Spotify: the client's own Retry-After pause (spotify.limits.Pause), shared by every call through
+    # that client (search, add to queue, playback, queue, token, covers). A wait any of them learned
+    # is this session's wait too, so nothing new is dispatched until it ends.
+    limiter: Optional[object] = field(default=None, repr=False, compare=False)
+    # The one playback reader's observations, shared by the window and the delivery worker.
+    feed: PlaybackFeed = field(default_factory=PlaybackFeed, repr=False, compare=False)
 
     @property
     def is_apple(self) -> bool:
@@ -129,8 +136,13 @@ class ProviderSession:
         from .spotify.catalog import SpotifyCatalog
         if not isinstance(account, SpotifyAccount):
             raise ProviderActivationRefused('Spotify needs the streamer\'s own Spotify app (Settings).')
-        return cls(SPOTIFY_PROFILE, SpotifyCatalog(account.provider, account.covers), account.provider,
-                   allowed=True, account=account)
+        session = cls(SPOTIFY_PROFILE, SpotifyCatalog(account.provider, account.covers), account.provider,
+                      allowed=True, account=account, limiter=getattr(account.client, 'pause', None))
+        # A sign-in finishing, or a disconnect, wakes the playback reader at once.
+        add_listener = getattr(account, 'add_listener', None)
+        if callable(add_listener):
+            add_listener(weak_poke(session.feed))
+        return session
 
     @classmethod
     def synthetic(cls, profile: ProviderProfile, catalog, provider, *, allow_synthetic: bool = False
@@ -160,8 +172,33 @@ class ProviderSession:
                 self.paused_until, self.pause_reason = until, reason
 
     def paused_for(self, clock=time.monotonic) -> float:
+        """Seconds until anything new may be sent to this provider: the longer of this session's own
+        pause and the provider client's shared one (a 429 from any call, search included)."""
         with self.lock:
-            return max(0.0, self.paused_until - clock())
+            own = self.paused_until - clock()
+        return max(0.0, own, self._shared_pause())
+
+    def _shared_pause(self) -> float:
+        limiter = self.limiter
+        if limiter is None:
+            return 0.0
+        try:
+            return max(0.0, float(limiter.remaining()))
+        except Exception:
+            return 0.0
+
+    def current_pause_reason(self, clock=time.monotonic) -> str:
+        """Why this session is paused now ('' when it is not)."""
+        with self.lock:
+            own = self.paused_until - clock()
+            reason = self.pause_reason
+        if own > 0 and reason:
+            return reason
+        if self._shared_pause() > 0:
+            if getattr(self.limiter, 'quota', False):
+                return f'{self.profile.display_name}\'s quota for this developer account is used up.'
+            return f'{self.profile.display_name} asked Spindle to slow down.'
+        return reason if own > 0 else ''
 
 
 def ensure_usable(session: 'ProviderSession') -> 'ProviderSession':

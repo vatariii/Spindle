@@ -75,6 +75,7 @@ class SpotifyAccount:
         self._lock = threading.Lock()
         self._cancel: Optional[threading.Event] = None
         self._thread: Optional[threading.Thread] = None
+        self._listeners: list = []
         self.last_message = ''
 
     # State ---------------------------------------------------------------------------------
@@ -100,11 +101,24 @@ class SpotifyAccount:
             return 'pending'
         return 'connected' if self.auth.signed_in else 'signed_out'
 
+    def add_listener(self, listener: Callable[[], None]) -> None:
+        """Also call ``listener`` (no arguments, any thread) whenever the sign-in state changes. The
+        playback reader uses it to wake at once instead of waiting out its idle pace."""
+        with self._lock:
+            self._listeners.append(listener)
+
     def _changed(self) -> None:
         try:
             self.on_change()
         except Exception:
             pass
+        with self._lock:
+            listeners = list(self._listeners)
+        for listener in listeners:
+            try:
+                listener()
+            except Exception:
+                pass
 
     # Sign-in -------------------------------------------------------------------------------
     def sign_in(self) -> bool:

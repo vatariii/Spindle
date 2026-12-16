@@ -82,7 +82,15 @@ class AutoQueueService:
         self._generation = 0
         self._attempt_lock = threading.Lock()
         self._sample = None             # append providers: the last playback read (occurrence.Sample)
-        self._next_watch = 0.0
+        self._next_watch = 0.0          # fallback reads only (no playback monitor attached)
+        # Playback observations from the session's feed (spindle.providers.playback_feed): the last
+        # one applied, so a duplicate, an out-of-order or a stale one is never taken as evidence.
+        self._feed_seq = 0
+        self._feed_at = float('-inf')
+        self._feed_generation = 0
+        self._feed_mode = False         # True while observations come from the monitor, not our own reads
+        self.stale_observations = 0     # observations dropped as stale, duplicate or out of order
+        self.fallback_reads = 0         # playback reads the worker made itself (no monitor attached)
         self._observed = {}             # request id -> track id seen playing (matching track observed)
         self._manual_checks = []        # request ids the streamer asked to check once, in order
         self._last_check_at = {}        # request id -> clock() of its last read-only check
@@ -118,6 +126,7 @@ class AutoQueueService:
         self.failure_count = {}
         self.permanent_failures = {}
         self._last_error = {}
+        self._listen(self.session)
 
     def start(self):
         if self.thread is None:
@@ -653,7 +662,11 @@ class AutoQueueService:
         """Swap the session under the attempt lock. Every per-request memory is cleared and the
         generation moves on, so a result that arrives late from the previous provider can never
         touch the new provider's requests."""
+        previous = self.session
         self.session = session if session is not None and not session.is_apple else None
+        if previous is not self.session:
+            self._unlisten(previous)
+        self._listen(self.session)
         self._generation += 1
         for table in (self.next_retry, self.failure_count, self.permanent_failures, self._last_error,
                       self._placed_while, self._next_check, self._no_song_since,
@@ -665,6 +678,7 @@ class AutoQueueService:
         self._next_sweep = 0.0
         self._health = _fresh_health()
         self._troubled = False
+        self._reset_feed(self.session)
 
     def request_check(self, request_id: int) -> None:
         """The streamer asked for one read-only check of an uncertain request ("Check queue").
@@ -674,9 +688,40 @@ class AutoQueueService:
             self._manual_checks.append(request_id)
         self.wake_event.set()
 
+    # Playback observations ----------------------------------------------------------------------
+    def _feed_woke(self) -> None:
+        self.wake_event.set()
+
+    def _listen(self, session) -> None:
+        feed = getattr(session, 'feed', None) if session is not None else None
+        if feed is not None:
+            feed.listen(self._feed_woke)
+            self._reset_feed(session)
+
+    def _unlisten(self, session) -> None:
+        feed = getattr(session, 'feed', None) if session is not None else None
+        if feed is not None:
+            feed.unlisten(self._feed_woke)
+            feed.set_demand(False)
+
+    def _reset_feed(self, session) -> None:
+        """Only observations published from now on are used (one published earlier was read for a
+        session or a moment this worker has left behind)."""
+        feed = getattr(session, 'feed', None) if session is not None else None
+        self._feed_seq = feed.last_seq if feed is not None else 0
+        self._feed_at = float('-inf')
+        self._feed_generation = 0
+        self._feed_mode = False
+
     # Append-only providers --------------------------------------------------------------------
     def _paused(self, session) -> bool:
-        return self.clock() < session.paused_until
+        return session.paused_for(self.clock) > 0
+
+    def _pause_ends(self, session, now: float) -> float:
+        """When (on the worker clock, from ``now``) the provider's wait, its own or the shared one,
+        ends; 0 when there is none."""
+        left = session.paused_for(self.clock)
+        return now + left if left > 0 else 0.0
 
     def _append_step(self, session):
         provider = session.name
@@ -684,11 +729,15 @@ class AutoQueueService:
             # A check the streamer asked for goes first (it reports a pause instead of reading).
             self._append_check(session, self._manual_checks.pop(0), automatic=False)
             return
-        if not self._paused(session):
-            # Accepted songs can start playing while an uncertain one is being looked into.
-            self._watch_playback(session)
+        # Accepted songs can start playing while an uncertain one is being looked into.
+        self._watch_playback(session)
         verifying = self.store.verifying(provider)
+        feed = getattr(session, 'feed', None)
         if verifying:
+            if feed is not None:
+                # A request in flight or being checked keeps the monitor at its faster pace (one the
+                # streamer must resolve does not: nothing happens to it until they do).
+                feed.set_demand(any(r.delivery_phase != 'quarantined' for r in verifying))
             request = verifying[0]
             if self._other_sign_in(session, request) and request.delivery_phase == 'add_in_flight':
                 # Sent through an earlier sign-in: this sign-in's queue says nothing about it, so it is
@@ -707,12 +756,14 @@ class AutoQueueService:
             self._append_reconcile(session, request)
             return
         pending = self.store.deliverable(provider)
+        if feed is not None:
+            feed.set_demand(bool(pending))  # a rising demand wakes the monitor at once
         if not pending:
             self._wait(2)
             return
         request = pending[0]        # FIFO: never bypass an earlier request
         now = self.clock()
-        deadline = max(self.next_retry.get(request.id, 0), session.paused_until)
+        deadline = max(self.next_retry.get(request.id, 0), self._pause_ends(session, now))
         if now < deadline:
             self._wait(min(deadline - now, 3))
             return
@@ -789,7 +840,8 @@ class AutoQueueService:
         if session is not None:
             out['paused_for'] = round(session.paused_for(self.clock), 1)
             if out['paused_for'] > 0:
-                out['pause_reason'] = session.pause_reason
+                reason = getattr(session, 'current_pause_reason', None)
+                out['pause_reason'] = reason(self.clock) if callable(reason) else session.pause_reason
         return out
 
     def _append_deliver(self, session, request):
@@ -941,7 +993,7 @@ class AutoQueueService:
             return
         now = self.clock()
         due = max(self.next_retry.get(rid, 0), self._last_check_at.get(rid, -1e18) + MIN_CHECK_GAP_SECONDS,
-                  session.paused_until)
+                  self._pause_ends(session, now))
         if now < due:
             self._wait(min(due - now, 3))
             return
@@ -1009,8 +1061,13 @@ class AutoQueueService:
         self._wait(1)
 
     def _watch_playback(self, session):
-        """Evidence about accepted requests from what is playing. Polls only while accepted
-        requests exist, at most every PLAYBACK_WATCH_SECONDS, with the one playback read.
+        """Evidence about accepted requests from what is playing.
+
+        The window's playback monitor is the one reader of the provider's playback: while it is
+        attached to this session's feed, the worker only applies the observations it published
+        (:meth:`_take_observations`) and never reads playback itself. Without a monitor (headless
+        tests, developer tools) the worker falls back to its own read, at most every
+        PLAYBACK_WATCH_SECONDS and only while accepted requests exist (:meth:`_fallback_read`).
 
         Seeing the requested track start playing does not prove the copy Spindle sent is the one
         playing (the listener or another app may have queued the same song). So it is recorded
@@ -1023,8 +1080,22 @@ class AutoQueueService:
         start timed near the end looks exactly the same, so it is never proof of a new play. A
         repeat-one replay, a pause or a gap too long to tell is recorded as ambiguous."""
         provider = session.provider
+        if Capability.PLAYBACK_SNAPSHOT not in provider.capabilities:
+            return
+        feed = getattr(session, 'feed', None)
+        if feed is not None and feed.has_publisher:
+            self._take_observations(session, feed)
+            return
+        if self._feed_mode:
+            self._feed_mode = False
+            self._sample = None         # the monitor's reads and ours are never compared with each other
+        if not self._paused(session):
+            self._fallback_read(session)
+
+    def _fallback_read(self, session):
+        provider = session.provider
         now = self.clock()
-        if now < self._next_watch or Capability.PLAYBACK_SNAPSHOT not in provider.capabilities:
+        if now < self._next_watch:
             return
         # What this sign-in's player plays is evidence only about requests sent through it.
         accepted = [r for r in self.store.queued(session.name) if not self._other_sign_in(session, r)]
@@ -1032,6 +1103,7 @@ class AutoQueueService:
             return
         self._next_watch = now + PLAYBACK_WATCH_SECONDS
         generation = self._generation
+        self.fallback_reads += 1
         try:
             snap = provider.playback()
         except RateLimited as exc:
@@ -1042,13 +1114,62 @@ class AutoQueueService:
             return
         if generation != self._generation:
             return      # a late answer from a provider that is no longer active
+        self._apply_playback(session, snap, self.clock(), accepted)
+
+    def _take_observations(self, session, feed):
+        """Apply the monitor's observations published since the last one taken, oldest first. A
+        stale, duplicate or out-of-order one is dropped; when some were never seen (the feed no
+        longer keeps them), the next one is not compared across the gap."""
+        if not self._feed_mode:
+            self._feed_mode = True
+            self._sample = None
+        observations, missing = feed.take(self._feed_seq)
+        if not observations:
+            if missing:
+                self._feed_seq = feed.last_seq
+                self._sample = None
+            return
+        if missing:
+            self._sample = None         # observations were missed: no comparison across the gap
+        for observation in observations:
+            self._feed_seq = max(self._feed_seq, observation.seq)
+            if not self._fresh(session, observation):
+                self.stale_observations += 1
+                continue
+            # Read again for each observation: the one before may have recorded or retired a request.
+            accepted = [r for r in self.store.queued(session.name) if not self._other_sign_in(session, r)]
+            self._apply_playback(session, observation.snapshot, observation.observed_at, accepted)
+            if self.session is not session:
+                return
+
+    def _fresh(self, session, observation) -> bool:
+        """An observation counts only if it was read for this very session and sign-in, in the
+        newest follow generation seen, and later than the last one applied."""
+        if observation.session is not session:
+            return False                # another session (switched meanwhile)
+        current = session.sign_in_id() if hasattr(session, 'sign_in_id') else ''
+        if (observation.sign_in_id or '') != (current or ''):
+            return False                # another sign-in (signed out or in again meanwhile)
+        if observation.generation < self._feed_generation:
+            return False                # an older follow generation than one already applied
+        if observation.observed_at <= self._feed_at:
+            return False                # out of order, or the same read twice
+        self._feed_generation = observation.generation
+        self._feed_at = observation.observed_at
+        return True
+
+    def _apply_playback(self, session, snap, at, accepted):
+        """One playback read (the monitor's or the worker's own, read at ``at`` on the reader's
+        monotonic clock) applied to the accepted requests of this sign-in."""
         self._succeeded('playback_read')
         device = getattr(snap, 'device', None) if snap is not None else None
         self._set_device('none' if device is None else 'restricted' if device.restricted else 'active')
         if snap is None or snap.item is None:
             return      # nothing loaded: not a song change, and the last read stays the comparison
-        sample = Sample.of(snap, self.clock())
+        sample = Sample.of(snap, at)
         previous, self._sample = self._sample, sample
+        if not accepted:
+            return      # nothing to look for; the read still serves as the next comparison
         # Only a song that is actually playing counts; a pause is not a song change.
         if not sample.playing:
             return
