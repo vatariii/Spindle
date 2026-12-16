@@ -25,7 +25,7 @@ VIEW_ROLE = Qt.ItemDataRole.UserRole + 1
 # Apple Music wording, for callers that have no request at hand. Per-request wording (another
 # provider's name, what removing does) comes from data.action_text.
 ACTION_LABELS = {
-    'open': ('open', 'Open in Apple Music'),
+    'open': ('open', 'Open in the player'),
     'wake': ('retry', 'Wake delivery (never sends it twice)'),
     'check': ('search', 'Check Playing Next (read only, never sends it again)'),
     'played': ('check', 'Mark played'),
@@ -52,6 +52,14 @@ def request_menu(parent, v, emit):
     return menu
 STATUS_TONE = {'next': 'ok', 'look': 'bad', 'checking': 'wait', 'placing': 'wait', 'off': 'faint',
                'line': 'muted', 'played': 'muted', 'removed': 'faint', 'held': 'faint'}
+
+
+def status_tone(v) -> str:
+    """The colour role of a request's status. A request another service only accepted (Spotify) is
+    not shown in the confirmed green: accepted is not proof it is in the queue."""
+    if v.key == 'next' and getattr(v, 'provider', 'apple_music') != 'apple_music':
+        return 'muted'
+    return STATUS_TONE.get(v.key, 'muted')
 
 
 def spoken(v) -> str:
@@ -226,7 +234,7 @@ class ThreadDelegate(QStyledItemDelegate):
             y += fm.height() + 2
             p.setFont(fonts.font('small'))
             from .widgets import tone_color
-            p.setPen(tone_color(tk, STATUS_TONE.get(v.key, 'muted')))
+            p.setPen(tone_color(tk, status_tone(v)))
             status_rect = QRectF(left, y, rect.right() - 14 - left, fm.lineSpacing() * 2 + 2)
             p.drawText(status_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), v.label)
         p.setOpacity(1.0)

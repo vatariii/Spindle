@@ -59,7 +59,7 @@ class Bus(QObject):
     queue_changed = Signal()
     chat = Signal(str)
     device_code = Signal(str, str)
-    local_result = Signal(str)
+    local_result = Signal(object, str)     # (the engine's reply, the text that was submitted)
     diagnostics_finished = Signal(str)
 
 
@@ -667,19 +667,22 @@ class SpindleWindow(QMainWindow):
         artist = track.artist or ''
         att = self.attribution_now
         who = att.who if att.kind == 'viewer' else ('you' if att.kind == 'you' else '')
+        # Spotify's song details and cover are credited wherever they are shown.
+        source = ' · Spotify' if getattr(track, 'provider', 'apple_music') == 'spotify' else ''
         if font is not None:
             plain = QFontMetrics(font)
             strong = QFont(font)
             strong.setWeight(QFont.Weight.DemiBold)
             bold = QFontMetrics(strong)
-            room = int(width)
+            room = int(width) - (plain.horizontalAdvance(source) if source else 0)
             if who:
                 who = bold.elidedText(who, Qt.TextElideMode.ElideRight, int(width * 0.6))
                 room -= plain.horizontalAdvance(' for ') + bold.horizontalAdvance(who) + 2
             artist = plain.elidedText(artist, Qt.TextElideMode.ElideRight, max(room, 0))
         extra = (f' for <span style="color:{accent}; font-weight:600">{html.escape(who)}</span>'
                  if who else '')
-        return f'<span style="color:{muted}">{html.escape(artist)}</span>{extra}'
+        credit = f'<span style="color:{muted}">{html.escape(source)}</span>' if source else ''
+        return f'<span style="color:{muted}">{html.escape(artist)}</span>{extra}{credit}'
 
     def thumb_pixmap(self, v, side):
         from PySide6.QtCore import QRectF
@@ -1097,7 +1100,8 @@ class SpindleWindow(QMainWindow):
         self.auto_queue.wake(request_id)
 
     def open_url(self, url):
-        if url.startswith('https://music.apple.com/') or url.startswith('https://itunes.apple.com/'):
+        # Only an Apple Music page or a canonical Spotify track page; nothing else is ever opened.
+        if views.is_safe_link(url):
             QDesktopServices.openUrl(QUrl(url))
 
     def _request_action(self, request_id: int, name: str, shown=None):
@@ -1112,7 +1116,7 @@ class SpindleWindow(QMainWindow):
         if name == 'open':
             v = next((x for x in self._views + self._past if x.id == request_id), None)
             if v is not None:
-                self.open_url(v.url)
+                self.open_url(views.safe_link(v.provider, v.track_id, v.url))
         elif name == 'wake' or (name == 'check' and apple_row):
             self.send_to_apple_music(request_id)
         elif name == 'check':
@@ -1449,13 +1453,31 @@ class SpindleWindow(QMainWindow):
             return
         self.add_local()
 
+    LOCAL_FEEDBACK_MS = 9000
+
+    def _show_local_feedback(self, message, *, hide_after=True):
+        """The line under the request box. One timer for every message, restarted each time, so an
+        earlier message's timer never hides a newer one."""
+        timer = getattr(self, '_local_feedback_timer', None)
+        if timer is None:
+            timer = self._local_feedback_timer = QTimer(self, singleShot=True)
+            timer.timeout.connect(lambda: self.local_feedback.setVisible(False))
+        timer.stop()
+        self.local_feedback.setVisible(True)
+        self.local_feedback.setText(message)
+        if hide_after:
+            timer.start(self.LOCAL_FEEDBACK_MS)
+
     def add_local(self):
         text = self.query.text().strip()
-        if not text: return
+        if not text:
+            return
+        if getattr(self, '_local_busy', False):
+            return          # one request from the box at a time; Enter while searching does nothing
+        self._local_busy = True
         self.add_button.setEnabled(False)
-        self.local_feedback.setVisible(True)
-        self.local_feedback.setText('Searching Apple’s catalog…' if self.provider_session.is_apple
-                                    else f'Searching {self.player_name()}…')
+        self._show_local_feedback('Searching Apple’s catalog…' if self.provider_session.is_apple
+                                  else f'Searching {self.player_name()}…', hide_after=False)
 
         def work():
             try:
@@ -1465,16 +1487,20 @@ class SpindleWindow(QMainWindow):
                 )
             except Exception as exc:
                 result = f'Could not complete request: {exc}'
-            self.bus.local_result.emit(result or 'Could not process that request.')
+            self.bus.local_result.emit(result or 'Could not process that request.', text)
         threading.Thread(target=work, daemon=True).start()
 
-    def local_done(self, response):
+    def local_done(self, response, submitted=''):
+        """A request from the box finished. Saved: the box is cleared, but only if it still holds what
+        was submitted (text typed meanwhile is kept). Refused or failed: the text stays to fix and retry."""
+        self._local_busy = False
         self.add_button.setEnabled(True)
-        self.local_feedback.setVisible(True)
-        self.local_feedback.setText(response)
-        self.log(response)
-        if 'pending' in response.lower(): self.query.clear()
-        QTimer.singleShot(9000, lambda: self.local_feedback.setVisible(False))
+        message = str(response)
+        self._show_local_feedback(message)
+        self.log(message)
+        saved = getattr(response, 'request_id', None) is not None
+        if saved and self.query.text().strip() == submitted:
+            self.query.clear()
 
     def open_settings(self):
         dialog = self.style_dialog(SettingsDialog(self.settings, self))

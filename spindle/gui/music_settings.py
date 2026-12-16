@@ -39,6 +39,13 @@ PRIVACY = ('What Spindle keeps from Spotify: your sign-in, in Windows Credential
            'messages already posted in chat.')
 
 
+def _safely(check) -> bool:
+    try:
+        return bool(check())
+    except Exception:
+        return False
+
+
 class MusicSection(QWidget):
     """The 'Music service' group's contents: the choice, and the Spotify setup panel."""
 
@@ -112,6 +119,19 @@ class MusicSection(QWidget):
 
     # ------------------------------------------------------------------ state
 
+    def _state_key(self, music, state):
+        return (music.active, state.connection, state.client_id, state.set_up)
+
+    def _hold_note(self, sentence: str, still_applies=None):
+        """Show a sentence (a refused switch's reason) that later refreshes keep until the music
+        service's state changes, ``still_applies()`` turns false, or the streamer does something
+        else here."""
+        music = getattr(self.ctx, 'music', None)
+        self._held = ((sentence, self._state_key(music, music.state()), still_applies)
+                      if music is not None and sentence else None)
+        self.note.setText(sentence)
+        self.note.setVisible(bool(sentence))
+
     def refresh(self):
         music = getattr(self.ctx, 'music', None)
         if music is None:
@@ -127,8 +147,13 @@ class MusicSection(QWidget):
         self.client_id.setEnabled(not state.active)
         self.save_button.setEnabled(not state.active)
         self.state.setText(state.headline + (' Requests go to Spotify.' if state.active else ''))
-        self.note.setText(state.message)
-        self.note.setVisible(bool(state.message))
+        held = getattr(self, '_held', None)
+        if held is not None and (held[1] != self._state_key(music, state)
+                                 or (held[2] is not None and not _safely(held[2]))):
+            held = self._held = None          # the state changed: the held reason no longer applies
+        message = held[0] if held is not None else state.message
+        self.note.setText(message)
+        self.note.setVisible(bool(message))
         pending = state.connection == 'pending'
         self.sign_in_button.setVisible(state.set_up and state.connection == 'signed_out')
         self.cancel_button.setVisible(pending)
@@ -154,13 +179,25 @@ class MusicSection(QWidget):
             self.choice.set(music.active)
             return
         ok, sentence = music.switch_to(value)
+        self._held = None
+        self.refresh()
         self.choice.set(music.active)
-        self.note.setText(sentence)
-        self.note.setVisible(True)
-        if not ok:
-            self.refresh()
+        if ok:
+            self.note.setText(sentence)
+            self.note.setVisible(bool(sentence))
+        else:
+            self._hold_note(sentence, lambda: self._still_refused(value))   # stays until something changes
+
+    def _still_refused(self, value: str) -> bool:
+        music = self.ctx.music
+        target = music.target(value)
+        runtime = getattr(self.ctx, 'runtime', None)
+        if target is None or runtime is None:
+            return True
+        return bool(runtime.summary(target).blocked)
 
     def _save_client_id(self):
+        self._held = None
         sentence = self.ctx.music.set_client_id(self.client_id.text())
         self.client_id.clearFocus()
         self.refresh()
@@ -169,6 +206,7 @@ class MusicSection(QWidget):
             self.note.setVisible(True)
 
     def _sign_in(self):
+        self._held = None
         sentence = self.ctx.music.sign_in()
         self.refresh()
         if sentence:
@@ -188,9 +226,9 @@ class MusicSection(QWidget):
                                        'Client ID is kept so you can sign in again.'):
             return
         sentence = self.ctx.music.disconnect_and_delete()
+        self._held = None
         self.refresh()
-        self.note.setText(sentence)
-        self.note.setVisible(True)
+        self._hold_note(sentence)              # e.g. a sign-in Credential Manager refused to delete
 
     def _copy_redirect(self):
         QGuiApplication.clipboard().setText(self.redirect.text())

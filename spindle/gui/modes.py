@@ -608,6 +608,9 @@ class ListenWindow(QWidget):
         else:
             self.title.setText(track.title)
             self._artist_full, self._album_full = track.artist or '', track.album or ''
+            if getattr(track, 'provider', 'apple_music') == 'spotify':    # credit Spotify's details and cover
+                self._album_full = (f'{self._album_full} · from Spotify' if self._album_full
+                                    else 'Song and cover from Spotify')
             att = ctx.current_attribution()
             serif = fonts.font('attribution', 22)
             handle = fonts.font('handle', 21)

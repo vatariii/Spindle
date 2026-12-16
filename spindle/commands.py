@@ -29,6 +29,17 @@ CATALOG_PAUSE_SECONDS = 15
 LISTING_KEEP_SECONDS = 30 * 60
 
 
+class Reply(str):
+    """A chat reply that also says, without parsing its text, whether a request was saved
+    (``request_id``). Behaves as the plain text everywhere else."""
+    request_id = None
+
+    def __new__(cls, text: str, request_id=None):
+        reply = super().__new__(cls, text)
+        reply.request_id = request_id
+        return reply
+
+
 def _a(name: str) -> str:
     """'an Apple Music', 'a Synthetic test provider'."""
     return ('an ' if name[:1].upper() in 'AEIOU' else 'a ') + name
@@ -197,29 +208,29 @@ class CommandEngine:
                     self.on_request_accepted(request_id)
                     if not apple:
                         # "Accepted" is kept for what the service itself says about an add.
-                        return (f'♫ Request #{request_id} received: {track.title} — {track.artist}. '
-                                f'Spindle will send it to {player} automatically.')
-                    return (
+                        return Reply(f'♫ Request #{request_id} received: {track.title} — {track.artist}. '
+                                     f'Spindle will send it to {player} automatically.', request_id)
+                    return Reply(
                         f'♫ Request #{request_id} accepted: {track.title} — {track.artist}. '
-                        f'Spindle will add it to {player} automatically.'
-                    )
+                        f'Spindle will add it to {player} automatically.', request_id)
                 if not apple:
-                    return (f'♫ Request saved in Spindle: {track.title} — {track.artist}. Not yet sent to {player}. '
-                            'Automatic delivery is off.')
+                    return Reply(f'♫ Request saved in Spindle: {track.title} — {track.artist}. Not yet sent to '
+                                 f'{player}. Automatic delivery is off.', request_id)
                 if self.settings.native_queue_enabled and self.native_queue is not None:
                     delivery = self.native_queue.enqueue(track, first_request=not bool(self.store.queued()))
                     if delivery.verified:
                         self.store.mark_queued(request_id)
                         self.on_change()
                         self.on_status(f'Apple Music Up Next confirmed: {track.title} — {track.artist}')
-                        return f'♫ Added to Apple Music Up Next: {track.title} — {track.artist} (requested by @{user_name})'
+                        return Reply(f'♫ Added to Apple Music Up Next: {track.title} — {track.artist} '
+                                     f'(requested by @{user_name})', request_id)
                     self.on_status(f'Native queue could not be verified: {delivery.reason}')
-                    return f'♫ Request saved in Spindle: {track.title} — {track.artist}. Could not verify Apple Music Up Next.'
-                return (
+                    return Reply(f'♫ Request saved in Spindle: {track.title} — {track.artist}. Could not verify '
+                                 'Apple Music Up Next.', request_id)
+                return Reply(
                     f'♫ Request saved in Spindle: {track.title} — {track.artist}. '
                     'Not yet in Apple Music Up Next. '
-                    'Automatic queueing is disabled or unavailable.'
-                )
+                    'Automatic queueing is disabled or unavailable.', request_id)
             except (CatalogError, QueueError) as exc:
                 return str(exc)
 

@@ -143,7 +143,8 @@ class AboutDialog(QDialog):
         head.addWidget(Mark(64))
         names = vbox(spacing=2)
         names.addWidget(WordmarkLabel(28))
-        names.addWidget(text(f'Apple Music for Twitch · version {__version__}', 'small', 'muted'))
+        names.addWidget(text(f'Twitch song requests for Apple Music and Spotify · version {__version__}',
+                             'small', 'muted', wrap=True))
         head.addLayout(names, 1)
         col.addLayout(head)
         col.addSpacing(6)
@@ -156,6 +157,9 @@ class AboutDialog(QDialog):
                            '(SIL Open Font License 1.1). No font files are included.', 'small', 'muted', wrap=True))
         col.addWidget(text("Album covers belong to their rights holders. Spindle shows the cover of the song playing in "
                            "your own Apple Music, like the Windows media controls do.", 'small', 'muted', wrap=True))
+        col.addWidget(text('With Spotify in use, song details and covers come from Spotify and are shown as delivered, '
+                           'with credit, through the Spotify developer app you create and own. Spindle is not made, '
+                           'approved or endorsed by Spotify.', 'small', 'muted', wrap=True))
         actions = hbox()
         actions.addStretch(1)
         close = button('Close', 'primary')

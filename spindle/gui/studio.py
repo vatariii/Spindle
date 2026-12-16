@@ -13,20 +13,47 @@ from .atmosphere import qcolor
 from .covers import CoverView, placeholder, rounded
 from .data import action_text, duration_text, player_of
 from .theme import TEXT
-from .thread import ACTION_LABELS, STATUS_TONE, VIEW_ROLE, RequestModel, request_menu, spoken
-from .widgets import Panel, Progress, Segmented, SignalLine, button, flow_row, hbox, rule, text, tone_color, vbox
+from .thread import ACTION_LABELS, VIEW_ROLE, RequestModel, request_menu, spoken, status_tone
+from .widgets import (Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox, rule, text,
+                      tone_color, vbox)
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
 
 
+# Narrowest each column may get before the window is too small for the table at all.
+MIN_WIDTH = {'#': 34, 'Song': 140, 'Requested by': 96, 'Length': 0, 'Status': 150}
+ROOMY_SONG = 200        # below this, Length gives way first
+SNUG_SONG = 180         # below this, Requested by and Status shrink (never under MIN_WIDTH)
+
+
 def _columns(width):
-    fixed = sum(w for _, w in COLUMNS if w > 0)
-    song = max(160, width - fixed - 24)
+    """Column (name, x, width) for a table ``width`` wide. Status always stays on screen: Length is
+    dropped first, then Requested by and Status shrink toward their minimum widths. A dropped
+    column has width 0 and is neither drawn nor given a heading."""
+    avail = max(0, width - 24)
+    widths = {name: w for name, w in COLUMNS}
+    fixed = sum(w for w in widths.values() if w > 0)
+    if avail - fixed < ROOMY_SONG:
+        fixed -= widths['Length']
+        widths['Length'] = 0
+    song = avail - fixed
+    if song < SNUG_SONG:
+        flexible = ('Requested by', 'Status')
+        room = max(0, avail - SNUG_SONG - widths['#'])            # what the two can share
+        floor = sum(MIN_WIDTH[n] for n in flexible)
+        preferred = sum(widths[n] for n in flexible)
+        if room <= floor:
+            for n in flexible:
+                widths[n] = MIN_WIDTH[n]
+        else:
+            for n in flexible:
+                widths[n] = max(MIN_WIDTH[n], int(widths[n] * room / preferred))
+        song = max(MIN_WIDTH['Song'], avail - widths['#'] - sum(widths[n] for n in flexible))
     x = 12
     out = []
     for name, w in COLUMNS:
-        w = song if w < 0 else w
+        w = song if w < 0 else widths[name]
         out.append((name, x, w))
         x += w
     return out
@@ -43,6 +70,8 @@ class TableHeader(QWidget):
         p.setFont(fonts.font('caption', 13))
         p.setPen(qcolor(self.tokens().muted))
         for name, x, w in _columns(self.width()):
+            if w <= 0:
+                continue
             p.drawText(QRectF(x, 0, w, self.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
         p.setPen(QPen(qcolor(TEXT, 0.08), 1))
         p.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
@@ -112,15 +141,18 @@ class RowDelegate(QStyledItemDelegate):
         p.drawText(QRectF(x, r.top(), w - 8, r.height()), Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(v.who or '—', Qt.TextElideMode.ElideRight, int(w - 8)))
         x, w = cols['Length']
-        p.setFont(fonts.font('number_small', 14))
-        p.setPen(qcolor(tk.muted))
-        p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, duration_text(v.duration_ms))
+        if w > 0:
+            p.setFont(fonts.font('number_small', 14))
+            p.setPen(qcolor(tk.muted))
+            p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, duration_text(v.duration_ms))
         x, w = cols['Status']
-        tone = tone_color(tk, STATUS_TONE.get(v.key, 'muted'))
+        tone = tone_color(tk, status_tone(v))
         label = v.label
         if v.key == 'line' and 'goes in when ' in label:
             label = 'Waits for ' + label.split('goes in when ', 1)[1].replace(' starts playing', ' to start')
         icon = STATUS_ICON.get(v.key)
+        if v.key == 'next' and getattr(v, 'provider', 'apple_music') != 'apple_music':
+            icon = 'delivery'           # sent and accepted, never the confirmed check
         offset = 0
         if icon:
             icons.paint(p, icon, QRectF(x, mid - 7, 14, 14), tone, 1.5)
@@ -130,6 +162,78 @@ class RowDelegate(QStyledItemDelegate):
         p.drawText(QRectF(x + offset, r.top(), w - offset - 8, r.height()), Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, int(w - offset - 8)))
         p.restore()
+
+
+def two_lines(fm: QFontMetrics, value: str, width: int) -> str:
+    """``value`` wrapped at word boundaries into at most two lines of ``width`` pixels, the second
+    elided with an ellipsis if the text is longer."""
+    width = max(20, int(width))
+    words = value.split()
+    first, i = '', 0
+    while i < len(words) and fm.horizontalAdvance((first + ' ' + words[i]).strip()) <= width:
+        first = (first + ' ' + words[i]).strip()
+        i += 1
+    if i == 0:
+        return fm.elidedText(value, Qt.TextElideMode.ElideRight, width)
+    rest = ' '.join(words[i:])
+    return first if not rest else first + '\n' + fm.elidedText(rest, Qt.TextElideMode.ElideRight, width)
+
+
+class TwoLineLabel(QLabel):
+    """Plain text in at most two lines; the full text is the tooltip and the accessible name."""
+
+    def __init__(self, role='small'):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setFont(fonts.font(role))
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._full = ''
+
+    def set_full(self, value: str):
+        if value == self._full:
+            return
+        self._full = value
+        self.setToolTip(value)
+        self.setAccessibleName(value)
+        self._fit()
+
+    def full(self) -> str:
+        return self._full
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self):
+        fitted = two_lines(self.fontMetrics(), self._full, self.width())
+        if fitted != self.text():
+            self.setText(fitted)
+
+
+class StepRow(QWidget):
+    """One delivery step: a tone dot, the message in at most two lines, and the time."""
+
+    def __init__(self):
+        super().__init__()
+        line = hbox(self, spacing=10)
+        self.dot = QLabel('●')
+        self.dot.setFont(fonts.font('caption'))
+        line.addWidget(self.dot, 0, Qt.AlignmentFlag.AlignTop)
+        self.message = TwoLineLabel('small')
+        line.addWidget(self.message, 1)
+        self.when = text('', 'number_small', 'faint')
+        line.addWidget(self.when, 0, Qt.AlignmentFlag.AlignTop)
+        self._tone = None
+
+    def set_step(self, when, message, kind):
+        tone = 'bad' if kind == 'attention' else 'ok' if kind == 'confirmed' else 'muted'
+        if tone != self._tone:
+            self._tone = tone
+            self.dot.setProperty('tone', tone)
+            self.dot.style().unpolish(self.dot)
+            self.dot.style().polish(self.dot)
+        self.message.set_full(message)
+        self.when.setText(when)
 
 
 class RequestTable(QListView):
@@ -700,14 +804,30 @@ class StudioPage(QWidget):
         self.mode = text('', 'caption', 'faint')
         dh.addWidget(self.mode)
         delivery_col.addLayout(dh)
+        # Steps and rules scroll inside the column, so a short window never makes them overlap.
+        flow = QWidget()
+        flow_col = vbox(flow, spacing=0)
         self.steps_box = vbox(spacing=4)
-        delivery_col.addLayout(self.steps_box)
-        delivery_col.addSpacing(6)
+        flow_col.addLayout(self.steps_box)
+        flow_col.addSpacing(6)
         # The request rules repeat Settings; on a short window they give way so nothing overlaps.
         self.rules_box = QWidget()
         self.rules = vbox(self.rules_box, spacing=3)
-        delivery_col.addWidget(self.rules_box)
-        delivery_col.addStretch(1)
+        flow_col.addWidget(self.rules_box)
+        flow_col.addStretch(1)
+        self.delivery_scroll = QScrollArea()
+        self.delivery_scroll.setWidget(flow)
+        self.delivery_scroll.setWidgetResizable(True)
+        self.delivery_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        clear_scroll(self.delivery_scroll)
+        delivery_col.addWidget(self.delivery_scroll, 1)
+        self.step_rows = []
+        self.steps_empty = text('Delivery steps for the latest request appear here.', 'small', 'muted', wrap=True)
+        self.steps_box.addWidget(self.steps_empty)
+        for _ in range(5):                       # made once and reused: no widgets rebuilt per event
+            row = StepRow()
+            self.step_rows.append(row)
+            self.steps_box.addWidget(row)
         self.provider_box = vbox(spacing=0)       # provider diagnostics (only while another provider is active)
         delivery_col.addLayout(self.provider_box)
         diag_row, diag = flow_row(spacing=8)
@@ -835,34 +955,23 @@ class StudioPage(QWidget):
     def _refresh_delivery(self):
         ctx = self.ctx
         self.mode.setText(ctx.delivery_mode_text())
-        while self.steps_box.count():
-            item = self.steps_box.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
-        steps = ctx.delivery_steps()[:5]
-        if not steps:
-            self.steps_box.addWidget(text('Delivery steps for the latest request appear here.', 'small', 'muted', wrap=True))
-        for when, message, kind in steps:
-            row = QWidget()
-            line = hbox(row, spacing=10)
-            dot = QLabel('●')
-            dot.setFont(fonts.font('caption'))
-            dot.setProperty('tone', 'bad' if kind == 'attention' else 'ok' if kind == 'confirmed' else 'muted')
-            line.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
-            msg = text(message, 'small', None, wrap=True)
-            line.addWidget(msg, 1)
-            t = text(when, 'number_small', 'faint')
-            line.addWidget(t, 0, Qt.AlignmentFlag.AlignTop)
-            self.steps_box.addWidget(row)
+        steps = ctx.delivery_steps()[:len(self.step_rows)]
+        self.steps_empty.setVisible(not steps)
+        for i, row in enumerate(self.step_rows):
+            if i < len(steps):
+                row.set_step(*steps[i])
+            row.setVisible(i < len(steps))
+        rules = list(ctx.rules_summary())
+        if rules == getattr(self, '_rules_shown', None):
+            return                                # unchanged: keep the rows that are there
+        self._rules_shown = rules
         while self.rules.count():
             item = self.rules.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.setParent(None)
                 widget.deleteLater()
-        for name, value in ctx.rules_summary():
+        for name, value in rules:
             row = QWidget()
             line = hbox(row)
             line.addWidget(text(name, 'small', 'muted'))

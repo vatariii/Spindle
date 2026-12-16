@@ -61,6 +61,30 @@ def _seen_again(request) -> bool:
     return MATCHING in evidence and '"occurrence": "restart' in evidence
 ACTION_ORDER = ('open', 'wake', 'check', 'played', 'retry', 'resolve', 'remove')
 _APPLE_URLS = ('https://music.apple.com/', 'https://itunes.apple.com/')
+SPOTIFY_TRACK_ID = re.compile(r'[0-9A-Za-z]{22}')
+SPOTIFY_TRACK_LINK = re.compile(r'https://open\.spotify\.com/track/[0-9A-Za-z]{22}')
+
+
+def spotify_track_link(track_id) -> str:
+    """The canonical Spotify page of one track, built from its stored ID and nothing else, or ''.
+    A stored URL is never opened as given: only a 22-character base-62 track ID makes a link."""
+    track_id = str(track_id or '')
+    return f'https://open.spotify.com/track/{track_id}' if SPOTIFY_TRACK_ID.fullmatch(track_id) else ''
+
+
+def safe_link(provider, track_id, url) -> str:
+    """The one link a request may open: its Apple Music page, or the Spotify track page built from
+    its ID. Anything else (another site, a malformed ID) gives ''."""
+    provider = provider or APPLE
+    if provider == APPLE:
+        return url if isinstance(url, str) and url.startswith(_APPLE_URLS) else ''
+    if provider == 'spotify':
+        return spotify_track_link(track_id)
+    return ''
+
+
+def is_safe_link(url) -> bool:
+    return isinstance(url, str) and (url.startswith(_APPLE_URLS) or bool(SPOTIFY_TRACK_LINK.fullmatch(url)))
 
 
 def _artwork_id(request) -> str:
@@ -89,7 +113,7 @@ def action_text(v, name: str) -> tuple[str, str, str]:
     apple = provider == APPLE
     player = display_name(provider)
     if name == 'open':
-        return 'open', 'Open in Apple Music', 'Open in Apple Music'
+        return 'open', f'Open in {player}', f'Open this song in {player}'
     if name == 'wake':
         if not apple and getattr(v, 'phase', '') == 'set_aside':
             return 'retry', 'Wake delivery', (f'Put it back in line, to be sent with the {player} sign-in in use '
@@ -235,8 +259,8 @@ UNRESOLVED_KEYS = ('look', 'checking')
 def past_view(request) -> RequestView:
     """A played or removed request, for history lists."""
     key, label = _past_label(request)
-    actions = ('open',) if request.url.startswith(_APPLE_URLS) else ()
     provider = getattr(request, 'provider', APPLE)
+    actions = ('open',) if safe_link(provider, request.track_id, request.url) else ()
     return RequestView(request.id, request.title, request.artist, request.album, who_of(request), key, label,
                        label, request.last_reason or '', local_time(request.created_at), request.url,
                        request.track_id, actions, request.duration_ms or 0, request.viewer_name,
@@ -327,7 +351,7 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
                                                           held)
             if key in ('look', 'checking'):
                 detail = detail or r.last_reason
-            actions = _actions(r, held=held, open_link=False)
+            actions = _actions(r, held=held, open_link=bool(safe_link(provider, r.track_id, r.url)))
             views.append(RequestView(r.id, r.title, r.artist, r.album, who_of(r), key, label, short, detail,
                                      local_time(r.created_at), r.url, r.track_id, actions,
                                      r.duration_ms or 0, r.viewer_name, r.status, r.delivery_phase, position,

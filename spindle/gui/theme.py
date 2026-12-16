@@ -4,7 +4,7 @@ Pure functions (no Qt needed) so the colour rules are testable:
 
 * extract(pixels) clusters the current cover's pixels and picks a field,
   glow, accent, base and ring colour. Grey or missing covers fall back to
-  the neutral Vatari palette.
+  the neutral Lead-in palette (obsidian, velvet and copper).
 * tokens_for(extracted, intensity) turns that into tokens and enforces
   contrast against the brightest background the window can actually show
   (blurred cover layer, field glow and veil composited over the base).
@@ -29,6 +29,13 @@ BAD = (241, 144, 127)
 APRICOT = (242, 181, 140)
 LAVENDER = (185, 165, 239)
 MIDNIGHT = (17, 14, 24)
+# Lead-in brand (spindle/gui/brand.py): the neutral look when there is no album colour to follow
+# (Spotify, whose covers never colour the window, and grey or missing covers).
+OBSIDIAN = (20, 19, 24)          # #141318
+COPPER = (224, 174, 141)         # #E0AE8D
+DEEP_COPPER = (185, 113, 79)     # #B9714F
+VELVET = (58, 30, 40)            # #3A1E28
+IVORY = (244, 239, 230)          # #F4EFE6
 
 
 # ------------------------------------------------------------ colour maths
@@ -250,10 +257,10 @@ def palette(pixels, max_colors: int = 6) -> tuple:
     return tuple(chosen)
 
 
-NEUTRAL = Extracted(base=MIDNIGHT, field=(64, 46, 96), glow=APRICOT, accent=APRICOT, ring=LAVENDER,
-                    mean=(40, 32, 58), mean_lightness=0.18, neutral=True,
+NEUTRAL = Extracted(base=OBSIDIAN, field=VELVET, glow=COPPER, accent=COPPER, ring=DEEP_COPPER,
+                    mean=(38, 28, 32), mean_lightness=0.16, neutral=True,
                     swatches=tuple(_swatch(oklab(c), w) for c, w in
-                                   (((44, 32, 70), 0.5), (APRICOT, 0.2), (LAVENDER, 0.2), ((96, 60, 120), 0.1))))
+                                   ((VELVET, 0.5), (COPPER, 0.2), (DEEP_COPPER, 0.2), ((92, 54, 58), 0.1))))
 
 
 def _kmeans(points, k=5, rounds=8):
