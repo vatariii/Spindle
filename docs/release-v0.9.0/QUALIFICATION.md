@@ -7,8 +7,8 @@ Music, which stays the default and works as in 0.8.0.
 **Verdict: not yet approved. Waiting for the owner's live checks and approval.** Nothing has been
 merged, tagged or published.
 
-- **Candidate code:** `255610c` (the last commit that changes code or tests; later commits change
-  documents only). The candidate package is built from it (see [Candidate package](#candidate-package)).
+- **Candidate code:** `255610c` (the last commit that changes the app; later commits change
+  documents and one test helper only). The candidate package is built from it (see [Candidate package](#candidate-package)).
 - **Passed:** the automated tests (1100), GitHub Actions on the pushed branch, and a 150-minute
   simulated soak of the real window, worker and playback monitor against a simulated Spotify (see
   [Soak](#soak)).
@@ -101,7 +101,7 @@ python -m pytest -q -p no:cacheprovider
 1100 passed in 127.29s
 ```
 
-GitHub Actions ("Tests and Windows preview") ran on the pushed branch: **passed** on `255610c` (unit tests and module compile; development branches are not packaged by CI).
+GitHub Actions ("Tests and Windows preview") ran on the pushed branch: **passed** on `255610c` (unit tests and module compile; development branches are not packaged by CI). The next run, on the documents-only commit `a8f8b2e`, **failed one test**; see below. It passed again after the fix to the test helper.
 
 `tests/test_v090_spotify.py` adds 35 tests: sign-in pieces and hosts, each add outcome and whether
 anything can have landed, links, explicit filtering, chat-to-queue end to end, an answer lost after
@@ -129,6 +129,17 @@ a test window went away reported into a deleted window. The real window stops th
 but a read already in flight could still report. The monitor now says nothing once stopped
 (`255610c`). A test reproduces it and fails without the fix. The test fixtures now stop the monitor
 as the real window does, and the full run is clean.
+
+### A test that failed once on CI
+
+On `a8f8b2e` (documents only, same code), CI failed one existing diagnostics test,
+`test_a_pause_raised_from_a_read_reaches_the_panel_without_a_status_line_or_navigation`. It passes
+locally. The cause is in the test helper, not the app. A pause reaches the panel in two passes of
+the event loop: the worker's signal arrives, then a zero-delay timer redraws. The helper `pump`
+stopped after 50 ms, so if one pass took longer than that on a slow runner, the second never ran.
+Forcing `pump` to one pass reproduces the CI failure exactly. `pump` now runs at least five passes
+as well as 50 ms. With every pass slowed to 60 ms, the old helper fails and the new one passes. The
+app's code is unchanged: in the real window the panel simply updates one pass later.
 
 ## Soak
 
@@ -195,7 +206,7 @@ delivery and confirmation code is otherwise unchanged from 0.8.0.
 
 `Spindle-v0.9.0-rc1-Windows-x64.zip`, built with `tools/build_candidate.py --version 0.9.0rc1` from
 `f3776c1`. That commit has the same code as `255610c`; only documents differ, including the
-`NOTICE.md` the build copies. It is kept outside the repository with the other release builds.
+`NOTICE.md` the build copies. The later test-helper fix changes `tests/` only, which is not packaged. It is kept outside the repository with the other release builds.
 
 ```
 949db24fbcca9049b8cc93acdc7aab512fb622629ad50eb5c1df155d7c089a56  Spindle-v0.9.0-rc1-Windows-x64.zip
@@ -210,7 +221,8 @@ delivery and confirmation code is otherwise unchanged from 0.8.0.
   (schema 2, integrity check ok) in that folder only. It connected nothing: the empty profile has no
   Twitch app and no Spotify app. This is the only time the package ran; it was not used for requests.
 
-If any code changes after `255610c`, this package is stale and must be rebuilt.
+If anything under `spindle/`, `app.py`, `tools/build_candidate.py`, `tools/spindle.manifest.xml` or
+`NOTICE.md` changes after `f3776c1`, this package is stale and must be rebuilt.
 
 ## Known limitations and open items
 

@@ -25,11 +25,16 @@ APPLE_SONG = Track('Saltwater Hymn', 'Mira Okafor', 'Low Tide Choir', 222000, '1
 NOT_FOR_APPLE_USERS = ('preview', 'mock', 'spotify', 'synthetic', 'simulated', 'fake')
 
 
-def pump(app, seconds=0.05):
+def pump(app, seconds=0.05, passes=5):
+    """Run the event loop for at least `seconds` and at least `passes` passes. A signal queued from
+    another thread can start a zero-delay timer that only fires on the next pass. On a slow machine
+    one pass can outlast `seconds`, so time alone isn't enough."""
     end = time.monotonic() + seconds
+    done = 0
     while True:
         app.processEvents()
-        if time.monotonic() >= end:
+        done += 1
+        if done >= passes and time.monotonic() >= end:
             return
         time.sleep(0.005)
 
