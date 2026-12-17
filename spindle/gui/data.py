@@ -479,6 +479,18 @@ class Stats:
     requesters: int = 0
     top_artists: list = field(default_factory=list)
     top_requesters: list = field(default_factory=list)
+    # Told apart rather than added together (Stage 2): Spindle's own playback outcome, a matching
+    # track seen (not proof), accepted and never seen, and the streamer's own decisions.
+    seen_played: int = 0        # Spindle saw it play after placing it (its own outcome)
+    observed: int = 0           # a matching track was seen playing; not proof this copy played
+    expired: int = 0            # accepted, never seen playing, no longer tracked
+    owner_played: int = 0       # marked played by the streamer: a decision, not evidence
+    resolved: int = 0           # marked resolved by the streamer (counted in removed too)
+    provider: str = ''          # the provider these counts are for ('' = every provider, older callers)
+    available: bool = True      # False when the history could not be read: unknown, not zero
+
+
+_UNREADABLE = object()
 
 
 class History:
@@ -497,6 +509,7 @@ class History:
         self._recent = {}
         self._stats = {}
         self._active = None
+        self._points = None
 
     def _connect(self):
         conn = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=2)
@@ -513,6 +526,7 @@ class History:
             self._recent.clear()
             self._stats.clear()
             self._active = None
+            self._points = None
         return self._conn
 
     def close(self):
@@ -526,6 +540,7 @@ class History:
         self._recent.clear()
         self._stats.clear()
         self._active = None
+        self._points = None
 
     def active(self):
         """The requests in line, being checked or in Apple Music, oldest first: the same rows, order
@@ -565,16 +580,26 @@ class History:
             return []
         return list(self._recent[key])
 
-    def stats(self, window: str, since: datetime | None) -> Stats:
-        result = Stats(window)
+    def stats(self, window: str, since: datetime | None, provider: str | None = None) -> Stats:
+        """Counts for one time window, from the stored rows only. With ``provider`` the counts are
+        that provider's alone, so Apple Music and Spotify numbers are never added together. When
+        the database cannot be read, ``available`` is False: the numbers are unknown, not zero."""
+        result = Stats(window, provider=provider or '')
         if not self.path.exists():
             return result
-        where, params = ('', ())
+        clauses, params = [], []
         if since is not None:
-            where, params = ('WHERE created_at >= ?', (since.astimezone(timezone.utc).isoformat(),))
+            clauses.append('created_at >= ?')
+            params.append(since.astimezone(timezone.utc).isoformat())
+        if provider:
+            clauses.append('provider = ?')
+            params.append(provider)
+        params = tuple(params)
+        where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        cache_key = (window, provider or '')
         try:
             conn = self._current()
-            kept = self._stats.get(window)
+            kept = self._stats.get(cache_key)
             if kept is not None and kept[0] == params:
                 return replace(kept[1], top_artists=list(kept[1].top_artists),
                                top_requesters=list(kept[1].top_requesters))
@@ -584,15 +609,18 @@ class History:
                 "AND delivery_phase NOT IN ('observed_retired','expired_unobserved'))) AS confirmed, "
                 "SUM(provider!='apple_music' AND delivery_outcome='accepted') AS accepted, "
                 "SUM(status='played' AND delivery_phase NOT IN ('observed_retired','expired_unobserved')) AS played, "
+                "SUM(status='played' AND delivery_phase NOT IN "
+                "('observed_retired','expired_unobserved','owner_played')) AS seen_played, "
+                "SUM(delivery_phase='observed_retired') AS observed, "
+                "SUM(delivery_phase='expired_unobserved') AS expired, "
+                "SUM(delivery_phase='owner_played') AS owner_played, "
+                "SUM(delivery_phase='owner_resolved') AS resolved, "
                 "SUM(status='removed') AS removed, "
                 f"COUNT(DISTINCT CASE WHEN viewer_id != '{LOCAL_VIEWER}' THEN viewer_id END) AS requesters "
                 f'FROM song_requests {where}', params).fetchone()
-            result.received = row['received'] or 0
-            result.confirmed = row['confirmed'] or 0
-            result.accepted = row['accepted'] or 0
-            result.played = row['played'] or 0
-            result.removed = row['removed'] or 0
-            result.requesters = row['requesters'] or 0
+            for name in ('received', 'confirmed', 'accepted', 'played', 'seen_played', 'observed', 'expired',
+                         'owner_played', 'resolved', 'removed', 'requesters'):
+                setattr(result, name, row[name] or 0)
             result.top_artists = [(r['artist'], r['n']) for r in conn.execute(
                 f'SELECT artist, COUNT(*) AS n FROM song_requests {where} GROUP BY artist '
                 'ORDER BY n DESC, artist LIMIT 5', params)]
@@ -600,13 +628,237 @@ class History:
             result.top_requesters = [(r['viewer_name'], r['n']) for r in conn.execute(
                 f'SELECT viewer_name, COUNT(*) AS n FROM song_requests {viewer_filter} '
                 'GROUP BY viewer_id ORDER BY n DESC, viewer_name LIMIT 5', params)]
-            self._stats[window] = (params, replace(result, top_artists=list(result.top_artists),
-                                                   top_requesters=list(result.top_requesters)))
+            self._stats[cache_key] = (params, replace(result, top_artists=list(result.top_artists),
+                                                      top_requesters=list(result.top_requesters)))
         except sqlite3.Error:
             self.close()
+            return Stats(window, provider=provider or '', available=False)
         return result
+
+    def providers_with_history(self, since: datetime | None = None) -> list[str]:
+        """The providers that have requests in this window, Apple Music first. [] if unreadable."""
+        if not self.path.exists():
+            return []
+        where, params = ('', ())
+        if since is not None:
+            where, params = ('WHERE created_at >= ?', (since.astimezone(timezone.utc).isoformat(),))
+        key = ('providers', params)
+        try:
+            conn = self._current()
+            if key not in self._recent:
+                rows = conn.execute(f'SELECT DISTINCT provider FROM song_requests {where}', params).fetchall()
+                self._recent[key] = sorted((r[0] or APPLE for r in rows), key=lambda p: (p != APPLE, p))
+        except sqlite3.Error:
+            self.close()
+            return []
+        return list(self._recent[key])
+
+    def points_request_ids(self, request_ids=None):
+        """The ids of requests that came from a Channel Points redemption, read from the ledger
+        (read only), or None when the ledger cannot be read (no such table yet, or an error): then
+        Channel Points is not offered as a source at all, rather than shown as empty."""
+        if not self.path.exists():
+            return None
+        try:
+            conn = self._current()
+            if self._points is None:
+                try:
+                    rows = conn.execute('SELECT request_id FROM reward_redemptions '
+                                        'WHERE request_id IS NOT NULL').fetchall()
+                    self._points = frozenset(int(r[0]) for r in rows)
+                except sqlite3.OperationalError:
+                    self._points = _UNREADABLE     # no ledger table: asked again once the database changes
+        except sqlite3.Error:
+            self.close()
+            return None
+        if self._points is _UNREADABLE:
+            return None
+        if request_ids is None:
+            return self._points
+        return self._points.intersection(request_ids)
 
 
 def windows(session_start: datetime):
     now = datetime.now(timezone.utc)
     return [('This session', session_start), ('Last 7 days', now - timedelta(days=7)), ('All time', None)]
+
+
+# ------------------------------------------------------------ Studio filters and list updates
+
+def diff_rows(old_keys, new_keys):
+    """How to turn the rows keyed ``old_keys`` into ``new_keys`` with removals and insertions only.
+
+    Returns (removed, inserted): ``removed`` are row numbers in the old list, highest first (so
+    each removal leaves the next one's number valid); ``inserted`` are row numbers in the new list,
+    lowest first. Returns None when the rows that stay changed their order (or a key repeats): the
+    caller then resets, which only a reorder needs."""
+    old_keys, new_keys = list(old_keys), list(new_keys)
+    old_set, new_set = set(old_keys), set(new_keys)
+    if len(old_set) != len(old_keys) or len(new_set) != len(new_keys):
+        return None
+    if [k for k in old_keys if k in new_set] != [k for k in new_keys if k in old_set]:
+        return None
+    removed = [row for row in range(len(old_keys) - 1, -1, -1) if old_keys[row] not in new_set]
+    inserted = [row for row, k in enumerate(new_keys) if k not in old_set]
+    return removed, inserted
+
+
+def runs(rows):
+    """Row numbers grouped into consecutive (first, last) blocks, lowest first, so a model can
+    announce each block once."""
+    out = []
+    for row in sorted(rows):
+        if out and row == out[-1][1] + 1:
+            out[-1] = (out[-1][0], row)
+        else:
+            out.append((row, row))
+    return out
+
+
+# Where a live request came from. Chat and the request box are told apart by the stored viewer
+# (the request box stores the local viewer); Channel Points by the ledger's own link to the request.
+SOURCES = (('all', 'All sources'), ('chat', 'Twitch chat'), ('local', 'Added by you'),
+           ('points', 'Channel Points'))
+# What a live request is doing, from its view key (the store's status and phase).
+STATUS_GROUPS = (('all', 'Any status'), ('waiting', 'Waiting'), ('sending', 'Being sent'),
+                 ('in_player', 'In the player'))
+_STATUS_OF = {'line': 'waiting', 'off': 'waiting', 'placing': 'sending', 'checking': 'sending', 'next': 'in_player'}
+
+
+def source_of(v, points_ids=None) -> str:
+    """'points', 'local' or 'chat' for one request view."""
+    if points_ids and v.id in points_ids:
+        return 'points'
+    return 'local' if getattr(v, 'who', '') == 'you' else 'chat'
+
+
+def status_group(v) -> str:
+    return _STATUS_OF.get(getattr(v, 'key', ''), '')
+
+
+def status_group_label(key: str, player: str) -> str:
+    if key == 'in_player':
+        return f'In {player}'
+    return dict(STATUS_GROUPS).get(key, key)
+
+
+def filter_requests(views_, source: str = 'all', status: str = 'all', points_ids=None) -> list:
+    """The views that match a source and a status group ('all' keeps everything). A Channel Points
+    filter with no readable ledger matches nothing rather than guessing."""
+    out = []
+    for v in views_:
+        if source and source != 'all':
+            if source == 'points' and points_ids is None:
+                continue
+            if source_of(v, points_ids) != source:
+                continue
+        if status and status != 'all' and status_group(v) != status:
+            continue
+        out.append(v)
+    return out
+
+
+_SOURCE_WORDS = {'chat': 'from Twitch chat', 'local': 'added by you', 'points': 'from Channel Points'}
+_TAB_WORDS = {'next': 'in Up next', 'look': 'that need a look', 'held': 'held', 'played': 'played',
+              'removed': 'removed'}
+
+
+def studio_empty_text(tab: str, *, source: str = 'all', status: str = 'all', query: str = '',
+                      tab_has_rows: bool = False, filtered_has_rows: bool | None = None,
+                      player: str = 'Apple Music', intake_open: bool = True, sending_on: bool = True) -> str:
+    """What an empty request list says: why it is empty and what would fill it. ``tab_has_rows``:
+    the tab has requests before any filter; ``filtered_has_rows``: some are left after the source and
+    status filters (before the search)."""
+    if filtered_has_rows is None:
+        filtered_has_rows = tab_has_rows
+    if query and filtered_has_rows:
+        return f'No requests match “{query}”.'
+    if tab_has_rows and (source != 'all' or status != 'all'):
+        parts = []
+        if status != 'all':
+            parts.append(status_group_label(status, player).lower())
+        if source != 'all':
+            parts.append(_SOURCE_WORDS.get(source, ''))
+        return f'No requests {" and ".join(p for p in parts if p)} {_TAB_WORDS.get(tab, "")}. ' \
+               'Choose Filter, then Show everything, to see the rest.'
+    if tab == 'next':
+        if not intake_open:
+            return 'Nothing waiting, and requests are paused: viewers are told requests are closed. ' \
+                   'Choose Open requests to take them again.'
+        if not sending_on:
+            return 'Nothing waiting. Sending is paused, so new requests will wait here until you resume sending.'
+        return 'No requests waiting. Viewers can use !sr in chat, or request a song from Now.'
+    return {'look': 'Nothing needs a look. Requests Spindle could not place, or could not confirm, appear here.',
+            'held': 'No requests are held for another provider.',
+            'played': 'Played requests appear here.',
+            'removed': 'Requests removed from Spindle appear here.'}.get(tab, '')
+
+
+# ------------------------------------------------------------ Activity
+
+# What kind of event an activity line is, told apart the way the request states are: a request
+# arriving, Spindle's confirmed placement, an add a service only accepted, a matching song seen,
+# the streamer's own decision, and problems.
+ACTIVITY_KINDS = {
+    'request': 'Request', 'confirmed': 'Confirmed', 'accepted': 'Accepted', 'playing': 'Seen playing',
+    'owner': 'Your decision', 'attention': 'Needs you', 'twitch': 'Twitch', 'settings': 'Settings',
+    'info': 'Note',
+}
+ACTIVITY_FILTERS = (('all', 'Everything'), ('requests', 'Requests'), ('delivery', 'Delivery'),
+                    ('owner', 'Your decisions'), ('attention', 'Needs attention'))
+_OWNER_WORDS = (' marked played', ' marked removed', ' marked resolved', 'cleared ', 'goes back in line at your request',
+                'was not sent again', 'requests are paused', 'requests are open again', 'sending is paused',
+                'sending resumed')
+
+
+def activity_kind(message: str, kind: str) -> str:
+    """The kind shown for an activity line: the stored kind, except that the streamer's own
+    decisions (marked played, removed, resolved, cleared, intake paused) are told apart from
+    what Spindle saw happen."""
+    lower = (message or '').lower()
+    if kind in ('info', 'settings', 'confirmed') and any(w in lower for w in _OWNER_WORDS):
+        return 'owner'
+    return kind if kind in ACTIVITY_KINDS else 'info'
+
+
+def activity_matches(mode: str, kind: str) -> bool:
+    if mode == 'requests':
+        return kind == 'request'
+    if mode == 'delivery':
+        return kind in ('confirmed', 'accepted', 'playing')
+    if mode == 'owner':
+        return kind == 'owner'
+    if mode == 'attention':
+        return kind == 'attention'
+    return True
+
+
+# ------------------------------------------------------------ Stats
+
+def stats_groups(stats: Stats, player: str, provider: str) -> list:
+    """The Stats page's numbers, grouped by what they mean, for one provider: a list of
+    (group title, [(key, value or None, caption)]). None means the number is not available (the
+    history could not be read, or the provider cannot report it), never zero."""
+    ok = stats.available
+
+    def val(n):
+        return n if ok else None
+    apple = (provider or APPLE) == APPLE
+    requests = ('Requests', [('received', val(stats.received), "taken into Spindle's line"),
+                             ('requesters', val(stats.requesters), 'viewers requested songs')])
+    if apple:
+        delivery = ('Delivery', [('confirmed', val(stats.confirmed), 'confirmed in Apple Music')])
+        playback = ('Playback', [('seen_played', val(stats.seen_played), 'seen playing by Spindle')])
+    else:
+        delivery = ('Delivery', [('accepted', val(stats.accepted), f'accepted by {player} (not proof)'),
+                                 ('confirmed', None, f'confirmed: not available with {player}')])
+        playback = ('Playback', [('observed', val(stats.observed), 'matching song seen (not proof)'),
+                                 ('expired', val(stats.expired), 'never seen, no longer tracked')])
+    decisions = ('Your decisions', [('owner_played', val(stats.owner_played), 'marked played by you'),
+                                    ('removed', val(stats.removed), 'removed in Spindle')])
+    return [requests, delivery, playback, decisions]
+
+
+def number_text(value) -> str:
+    """A count, or an em dash for a number that is not available (never shown as 0)."""
+    return '—' if value is None else str(value)

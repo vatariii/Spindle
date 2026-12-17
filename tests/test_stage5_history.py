@@ -99,7 +99,9 @@ def test_the_studio_tabs_count_like_stats_and_name_seen_and_expired_beside_the_n
     win.refresh_queue()
     win.show_studio_tab('played')
     pump(qapp)
-    stats = win.stats_for('All time')
+    # Stage 2: Stats counts per provider; the Studio's history lists every provider's rows (each
+    # labelled with its own), so its tab numbers follow the same rules over all providers.
+    stats = win.history.stats('All time', None)
     counts = views.history_counts(win.past_views())
     assert counts['played'] == stats.played == 2          # Spindle's outcome + marked played by you
     assert counts['removed'] == stats.removed == 1        # marked resolved

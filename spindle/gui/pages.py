@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt
 from PySide6.QtGui import QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QAbstractItemView, QListView, QStyledItemDelegate, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QGridLayout, QListView, QStyledItemDelegate, QWidget
 
-from . import fonts, icons
+from . import data as requests_data, fonts, icons
 from .atmosphere import qcolor
 from .now import ACTIVITY_ICONS, friendly
 from .theme import TEXT
@@ -14,9 +14,17 @@ from .widgets import Panel, Segmented, button, hbox, rule, text, tone_color, vbo
 ROLE = Qt.ItemDataRole.UserRole + 7
 
 
-APPLE_FOOTNOTE = ('“Confirmed” means Spindle read the song in Apple Music’s Playing Next after placing it. '
-                  '“Played” includes requests you marked played. Requests you add yourself are not counted as '
-                  'viewers.')
+APPLE_FOOTNOTE = ('“Confirmed” means Spindle read the song in Apple Music’s Playing Next after placing it; '
+                  '“seen playing” means Spindle then saw it play. “Marked played by you” is your decision, not '
+                  'something Spindle saw. Requests refused in chat are not stored, so they are not counted. '
+                  'Requests you add yourself are not counted as viewers.')
+
+
+def other_footnote(name: str) -> str:
+    return (f'Counts for {name} only. {name} only accepts adds, so its requests are never counted as confirmed, '
+            'and a matching song seen playing is not proof the request played. “Marked played by you” is your '
+            'decision. Requests refused in chat are not stored, so they are not counted. Requests you add '
+            'yourself are not counted as viewers.')
 
 
 class ActivityModel(QAbstractListModel):
@@ -24,10 +32,31 @@ class ActivityModel(QAbstractListModel):
         super().__init__(parent)
         self.entries = []
 
+        self.resets = 0
+
     def set_entries(self, entries):
-        self.beginResetModel()
-        self.entries = list(entries)
-        self.endResetModel()
+        """New lines are inserted at the top and old ones dropped at the end, in place: the list
+        is not reset (and its scroll position kept) as activity comes in."""
+        entries = list(entries)
+        plan = requests_data.diff_rows([id(e) for e in self.entries], [id(e) for e in entries])
+        if plan is None:
+            self.beginResetModel()
+            self.entries = entries
+            self.endResetModel()
+            self.resets += 1
+            return
+        removed, inserted = plan
+        work = list(self.entries)
+        self.entries = work
+        for first, last in reversed(requests_data.runs(removed)):
+            self.beginRemoveRows(QModelIndex(), first, last)
+            del work[first:last + 1]
+            self.endRemoveRows()
+        for first, last in requests_data.runs(inserted):
+            self.beginInsertRows(QModelIndex(), first, last)
+            work[first:first] = entries[first:last + 1]
+            self.endInsertRows()
+        self.entries = entries
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.entries)
@@ -39,40 +68,61 @@ class ActivityModel(QAbstractListModel):
         if role == ROLE:
             return self.entries[index.row()]
         if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole):
-            return f'{when} {message}'
+            shown = requests_data.activity_kind(message, kind)
+            return f'{when}, {requests_data.ACTIVITY_KINDS[shown]}: {friendly(message)}'
         return None
 
 
+KIND_TONE = {'attention': 'bad', 'confirmed': 'ok', 'owner': 'accent'}
+KIND_ICON = dict(ACTIVITY_ICONS, owner='resolve')
+
+
 class ActivityDelegate(QStyledItemDelegate):
+    """Time, an icon and the kind in words (never colour alone), then the backend's own sentence."""
+
+    KIND_WIDTH = 104
+
     def __init__(self, view, tokens):
         super().__init__(view)
         self.view, self.tokens = view, tokens
         self.fm = QFontMetrics(fonts.font('body'))
 
+    def _text_left(self):
+        return 84 + self.KIND_WIDTH
+
     def sizeHint(self, option, index):
         when, message, kind = index.data(ROLE)
         message = friendly(message)
-        width = max(200, self.view.viewport().width() - 90)
+        width = max(200, self.view.viewport().width() - self._text_left() - 6)
         lines = min(4, max(1, -(-self.fm.horizontalAdvance(message) // width)))
         return QSize(width, lines * self.fm.lineSpacing() + 18)
 
     def paint(self, p, option, index):
         when, message, kind = index.data(ROLE)
         message = friendly(message)
+        kind = requests_data.activity_kind(message, kind)
         tk = self.tokens()
         r = QRectF(option.rect)
+        line = self.fm.lineSpacing()
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setFont(fonts.font('number_small'))
         p.setPen(qcolor(tk.muted))
-        p.drawText(QRectF(r.left(), r.top() + 8, 50, self.fm.lineSpacing()),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, when)
-        color = tone_color(tk, {'attention': 'bad', 'confirmed': 'ok'}.get(kind, 'muted'))
-        icons.paint(p, ACTIVITY_ICONS.get(kind, 'activity'),
-                    QRectF(r.left() + 56, r.top() + 8 + (self.fm.lineSpacing() - 15) / 2, 15, 15), color, 1.4)
+        p.drawText(QRectF(r.left(), r.top() + 8, 50, line), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   when)
+        color = tone_color(tk, KIND_TONE.get(kind, 'muted'))
+        icons.paint(p, KIND_ICON.get(kind, 'activity'), QRectF(r.left() + 56, r.top() + 8 + (line - 15) / 2, 15, 15),
+                    color, 1.4)
+        p.setFont(fonts.font('caption'))
+        p.setPen(color if kind in KIND_TONE else qcolor(tk.muted))
+        label = requests_data.ACTIVITY_KINDS[kind]
+        p.drawText(QRectF(r.left() + 80, r.top() + 8, self.KIND_WIDTH - 8, line),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, self.KIND_WIDTH - 8))
+        left = r.left() + self._text_left()
         p.setFont(fonts.font('body'))
         p.setPen(qcolor(TEXT, 0.94))
-        p.drawText(QRectF(r.left() + 84, r.top() + 8, r.width() - 90, r.height() - 10),
+        p.drawText(QRectF(left, r.top() + 8, r.width() - self._text_left() - 6, r.height() - 10),
                    int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), message)
         p.setPen(QPen(qcolor(TEXT, 0.06), 1))
         p.drawLine(r.bottomLeft(), r.bottomRight())
@@ -80,7 +130,7 @@ class ActivityDelegate(QStyledItemDelegate):
 
 
 class ActivityPage(QWidget):
-    FILTERS = (('all', 'Everything'), ('requests', 'Requests'), ('attention', 'Needs attention'))
+    FILTERS = requests_data.ACTIVITY_FILTERS
 
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
@@ -88,8 +138,8 @@ class ActivityPage(QWidget):
         outer = hbox(self, (40, 30, 36, 28), 32)
         left = vbox(spacing=10)
         left.addWidget(text('Activity', 'page'))
-        left.addWidget(text('What Spindle has done since it opened. Kept on this PC only; nothing is uploaded.',
-                            'small', 'muted', wrap=True))
+        left.addWidget(text('What Spindle has done since it opened, newest first. Each line says what kind of '
+                            'event it was. Kept on this PC only; nothing is uploaded.', 'small', 'muted', wrap=True))
         left.addSpacing(8)
         self.filter = Segmented(self.FILTERS, 'all', 'Show')
         self.filter.changed.connect(lambda _v: self.refresh())
@@ -130,8 +180,24 @@ class ActivityPage(QWidget):
         col.addWidget(rule())
         col.addSpacing(10)
         col.addWidget(text('Tonight so far', 'body_strong'))
-        self.recap = text('', 'small', 'muted', wrap=True)
+        # The session's numbers, each named for what it means; the same counts as Stats.
+        self.recap = QWidget()
+        grid = QGridLayout(self.recap)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(4)
+        grid.setColumnStretch(0, 1)
+        self.recap_rows = {}
+        for i, key in enumerate(('received', 'requesters', 'delivered', 'played', 'owner_played', 'removed')):
+            name = text('', 'small', 'muted', wrap=True)
+            value = text('', 'number_small', None)
+            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(name, i, 0)
+            grid.addWidget(value, i, 1)
+            self.recap_rows[key] = (name, value)
         col.addWidget(self.recap)
+        self.recap_note = text('', 'caption', 'faint', wrap=True)
+        col.addWidget(self.recap_note)
         col.addStretch(1)
         outer.addWidget(side)
 
@@ -142,17 +208,46 @@ class ActivityPage(QWidget):
     def set_provider_panel(self, panel):
         self.provider_box.addWidget(panel)
 
+    EMPTY = {'all': 'Nothing yet. Requests, deliveries and anything that needs you will be listed here.',
+             'requests': 'No requests have arrived since Spindle opened.',
+             'delivery': 'Nothing has been placed, accepted or seen playing since Spindle opened.',
+             'owner': 'You have not marked, removed or cleared any request since Spindle opened.',
+             'attention': 'Nothing has needed you since Spindle opened.'}
+
     def refresh(self):
         entries = self.ctx.activity_entries()
-        mode = self.filter.value()
-        if mode == 'requests':
-            entries = [e for e in entries if e[2] in ('request', 'confirmed', 'accepted', 'playing')]
-        elif mode == 'attention':
-            entries = [e for e in entries if e[2] == 'attention']
+        mode = self.filter.value() or 'all'
+        if mode != 'all':
+            entries = [e for e in entries
+                       if requests_data.activity_matches(mode, requests_data.activity_kind(e[1], e[2]))]
         self.model.set_entries(entries)
         self.list.setVisible(bool(entries))
+        self.empty.setText(self.EMPTY.get(mode, self.EMPTY['all']))
         self.empty.setVisible(not entries)
-        self.recap.setText(self.ctx.recap_text())
+        self._recap()
+
+    def _recap(self):
+        name = getattr(self.ctx, 'player_name', lambda: 'Apple Music')()
+        read = getattr(self.ctx, 'stats_for', None)
+        stats = read('This session') if callable(read) else None
+        apple = name == 'Apple Music'
+        rows = {
+            'received': ("Taken into Spindle's line", 'received'),
+            'requesters': ('Viewers who requested', 'requesters'),
+            'delivered': (('Confirmed in Apple Music', 'confirmed') if apple else
+                          (f'Accepted by {name} (not proof)', 'accepted')),
+            'played': (('Seen playing by Spindle', 'seen_played') if apple else
+                       ('Matching song seen (not proof)', 'observed')),
+            'owner_played': ('Marked played by you', 'owner_played'),
+            'removed': ('Removed in Spindle', 'removed'),
+        }
+        known = stats is not None and stats.available
+        for key, (label, field_) in rows.items():
+            name_label, value = self.recap_rows[key]
+            name_label.setText(label)
+            value.setText(requests_data.number_text(getattr(stats, field_) if known else None))
+        self.recap_note.setText(f'{name} only, this session.' if known else
+                                'The request history could not be read just now: the numbers are unknown, not zero.')
 
 
 class Bars(QWidget):
@@ -210,6 +305,16 @@ class Bars(QWidget):
 
 
 class StatsPage(QWidget):
+    """Counts from the request history, grouped by what they mean (requests, delivery, playback,
+    your decisions) and kept per provider: Apple Music and another provider are never added
+    together. A number that cannot be known is a dash, never 0."""
+
+    KEYS = ('received', 'requesters', 'confirmed', 'accepted', 'seen_played', 'observed', 'expired',
+            'owner_played', 'removed')
+    # Each number keeps its place: the group it belongs to and its order there.
+    PLACES = (('received', 'requesters'), ('accepted', 'confirmed'), ('seen_played', 'observed', 'expired'),
+              ('owner_played', 'removed'))
+
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
         self.ctx = ctx
@@ -218,31 +323,56 @@ class StatsPage(QWidget):
         head = hbox()
         title = vbox(spacing=4)
         title.addWidget(text('Stats', 'page'))
-        title.addWidget(text("Counted from Spindle's request history on this PC.", 'small', 'muted'))
+        self.subtitle = text("Counted from Spindle's request history on this PC.", 'small', 'muted')
+        title.addWidget(self.subtitle)
         head.addLayout(title)
         head.addStretch(1)
+        # Which provider's counts: offered only when more than one has requests in the window.
+        self.provider_holder = QWidget()
+        self.provider_row = hbox(self.provider_holder, spacing=0)
+        self.provider_choice = None
+        self._providers = ()
+        self.provider = ''
+        head.addWidget(self.provider_holder, 0, Qt.AlignmentFlag.AlignBottom)
+        head.addSpacing(12)
         self.window_choice = Segmented((('This session', 'This session'), ('Last 7 days', 'Last 7 days'),
                                         ('All time', 'All time')), 'This session', 'Time window')
         self.window_choice.changed.connect(lambda _v: self.refresh())
         head.addWidget(self.window_choice, 0, Qt.AlignmentFlag.AlignBottom)
         outer.addLayout(head)
-        outer.addSpacing(18)
-        numbers = hbox(spacing=0)
+        outer.addSpacing(14)
+        groups = hbox(spacing=28)
         self.values = {}
         self.captions = {}
-        for key, caption in (('received', 'requests received'), ('confirmed', 'confirmed in Apple Music'),
-                             ('played', 'played'), ('removed', 'removed in Spindle'),
-                             ('requesters', 'viewers requested songs')):
-            cell = vbox(spacing=2)
+        self.cells = {}
+        self.group_titles = []
+        self.group_boxes = []
+        for _ in range(4):
+            box = QWidget()
+            col = vbox(box, spacing=6)
+            heading = text('', 'body_strong')
+            col.addWidget(heading)
+            self.group_titles.append(heading)
+            self.group_boxes.append(col)
+            groups.addWidget(box, 1, Qt.AlignmentFlag.AlignTop)
+        for key in (k for place in self.PLACES for k in place):
+            cell = QWidget()
+            cell_col = vbox(cell, spacing=0)
             value = text('0', 'number', None)
-            value.setFont(fonts.font('number', 44, 400))
-            cell.addWidget(value)
-            self.captions[key] = text(caption, 'small', 'muted')
-            cell.addWidget(self.captions[key])
-            numbers.addLayout(cell, 1)
-            self.values[key] = value
-        outer.addLayout(numbers)
-        outer.addSpacing(14)
+            value.setFont(fonts.font('number', 38, 400))
+            caption = text('', 'small', 'muted', wrap=True)
+            cell_col.addWidget(value)
+            cell_col.addWidget(caption)
+            self.values[key], self.captions[key], self.cells[key] = value, caption, cell
+            group = next(i for i, place in enumerate(self.PLACES) if key in place)
+            self.group_boxes[group].addWidget(cell)
+        for col in self.group_boxes:
+            col.addStretch(1)
+        outer.addLayout(groups)
+        self.state_note = text('', 'small', 'wait', wrap=True)
+        self.state_note.hide()
+        outer.addWidget(self.state_note)
+        outer.addSpacing(10)
         outer.addWidget(rule())
         outer.addSpacing(14)
         lists = hbox(spacing=48)
@@ -254,19 +384,71 @@ class StatsPage(QWidget):
         self.footnote = text(APPLE_FOOTNOTE, 'caption', 'faint', wrap=True)
         outer.addWidget(self.footnote)
 
+    def _player(self, provider):
+        from ..providers.session import display_name
+        return display_name(provider) if provider else 'Apple Music'
+
+    def _sync_providers(self, window):
+        """The provider choice: shown only when the window holds requests of more than one provider.
+        It starts on the active provider, and follows it when that changes."""
+        active = getattr(self.ctx, 'active_provider', lambda: 'apple_music')()
+        read = getattr(self.ctx, 'providers_with_history', None)
+        providers = tuple(read(window)) if callable(read) else ()
+        if active not in providers:
+            providers = tuple(sorted(set(providers) | {active}, key=lambda p: (p != 'apple_music', p)))
+        if providers != self._providers:
+            self._providers = providers
+            if self.provider_choice is not None:
+                self.provider_choice.setParent(None)
+                self.provider_choice.deleteLater()
+            self.provider_choice = Segmented([(p, self._player(p)) for p in providers], active, 'Provider')
+            self.provider_choice.changed.connect(lambda _v: self.refresh())
+            self.provider_row.addWidget(self.provider_choice)
+        if getattr(self, '_active_seen', None) != active:
+            self._active_seen = active          # a provider switch shows the new provider's counts
+            self.provider_choice.set(active)
+        self.provider_holder.setVisible(len(providers) > 1)
+        return self.provider_choice.value() or active
+
     def refresh(self):
-        # Only Apple Music can confirm a placement. With another provider active the number still
-        # counts earlier Apple Music confirmations, and the wording says so.
-        name = getattr(self.ctx, 'player_name', lambda: 'Apple Music')()
-        apple = name == 'Apple Music'
-        self.captions['confirmed'].setText('confirmed in Apple Music' if apple else 'confirmed in Apple Music (earlier)')
-        self.footnote.setText(APPLE_FOOTNOTE if apple else (
-            f'“Confirmed” applies to Apple Music only: Spindle read the song in its Playing Next after placing it. '
-            f'{name} only accepts adds, so its requests are never counted as confirmed, and a matching song '
-            'seen playing is not counted as played. “Played” includes requests you marked played. '
-            'Requests you add yourself are not counted as viewers.'))
-        stats = self.ctx.stats_for(self.window_choice.value())
-        for key, widget in self.values.items():
-            widget.setText(str(getattr(stats, key)))
+        window = self.window_choice.value()
+        provider = self._sync_providers(window)
+        self.provider = provider
+        name = self._player(provider)
+        apple = provider == 'apple_music'
+        stats = self.ctx.stats_for(window, provider) if _takes_provider(self.ctx.stats_for) else \
+            self.ctx.stats_for(window)
+        groups = requests_data.stats_groups(stats, name, provider)
+        shown = set()
+        for (title, cells), heading, col in zip(groups, self.group_titles, self.group_boxes):
+            heading.setText(title)
+            for key, value, caption in cells:
+                shown.add(key)
+                self.values[key].setText(requests_data.number_text(value))
+                self.values[key].setAccessibleName(f'{caption}: {"not available" if value is None else value}')
+                self.captions[key].setText(caption)
+        for key, cell in self.cells.items():
+            cell.setVisible(key in shown)
+        self.subtitle.setText(f"Counted from Spindle's request history on this PC, for {name}.")
+        self.footnote.setText(APPLE_FOOTNOTE if apple else other_footnote(name))
+        if not stats.available:
+            self.state_note.setText('Spindle could not read its request history just now. The numbers are '
+                                    'unknown, not zero; they come back on their own.')
+            self.state_note.show()
+            self.artists.empty = self.requesters.empty = 'The history could not be read just now.'
+            self.artists.set_items([])
+            self.requesters.set_items([])
+            return
+        self.state_note.hide()
+        self.artists.empty = 'No requests in this time window.'
+        self.requesters.empty = 'No viewer requests in this time window.'
         self.artists.set_items(stats.top_artists)
         self.requesters.set_items([('@' + n if n else 'Unknown', c) for n, c in stats.top_requesters])
+
+
+def _takes_provider(read) -> bool:
+    import inspect
+    try:
+        return len(inspect.signature(read).parameters) >= 2
+    except (TypeError, ValueError):
+        return False

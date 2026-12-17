@@ -92,12 +92,50 @@ def relative(iso: str, now: datetime | None = None) -> str:
     return f'{seconds // 3600} h ago'
 
 
+# A connected provider that has answered nothing for this long is shown as stale, with what to do.
+STALE_SECONDS = 600
+# Problems that ask something of the streamer, while they are recent (one sentence each).
+PROBLEM_REMEDIES = {
+    'uncertain': 'The last add got no answer and may have gone in. Spindle will not send it again on its own: '
+                 'check it in Studio, Needs a look.',
+    'refused': 'The last request was refused. It is in Studio, Needs a look; other requests still go in.',
+    'unavailable': 'The last song is not available there. It is in Studio, Needs a look; other requests still go in.',
+    'not_submitted': 'The last request was refused before anything was sent. It is in Studio, Needs a look.',
+    'provider_mismatch': 'A request for another provider was held back. Nothing was sent.',
+    'exception': 'Something went wrong while sending. Spindle stopped that request instead of risking a '
+                 'duplicate: check it in Studio, Needs a look.',
+}
+RECENT_SECONDS = 600
+
+
+def _age(iso: str, now: datetime | None = None):
+    """Seconds since an ISO time, or None when there is none or it does not parse."""
+    if not iso:
+        return None
+    try:
+        moment = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return max(0.0, ((now or datetime.now(timezone.utc)) - moment).total_seconds())
+
+
 def _plain(reason: str) -> str:
     """A pause reason as one short line, or nothing if it does not look like plain words."""
     reason = ' '.join(str(reason or '').split())
     if not reason or len(reason) > 80 or any(c in reason for c in '{}<>[]=') or '://' in reason:
         return ''
     return reason
+
+
+def relative_age(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f'{seconds} s'
+    if seconds < 3600:
+        return f'{seconds // 60} min'
+    return f'{seconds // 3600} h'
 
 
 @dataclass(frozen=True)
@@ -150,13 +188,24 @@ def describe(session, health: dict | None, *, connection: str, native_enabled: b
         remedy = 'Play on a device that takes remote requests, then Spindle tries again.'
     elif not native_enabled:
         remedy = 'Automatic requests are off in Settings. Turn them on to send requests.'
+    elif problem in PROBLEM_REMEDIES and (_age(health.get('last_problem_at', ''), now) or 0) < RECENT_SECONDS \
+            and health.get('last_problem_at'):
+        remedy = PROBLEM_REMEDIES[problem]
     elif problem in ('read_failed', 'connect_failed', 'timeout', 'server_error'):
         remedy = 'Nothing to do for now. Spindle tries again on its own and never sends a request twice.'
     else:
         remedy = 'Nothing to do. Requests go in one at a time.'
     can_deliver = not blocker
     connected_words = CONNECTION_WORDS.get(connection, 'Not reported')
-    if can_deliver:
+    # Stale: connected and nothing in the way, but no answer for a long time.
+    answers = [a for a in (_age(v, now) for v in (health.get('last_success') or {}).values()) if a is not None]
+    stale = can_deliver and connection == 'connected' and bool(answers) and min(answers) >= STALE_SECONDS
+    if stale:
+        remedy = (f'No answer from {name} for {relative_age(min(answers))}. Spindle keeps trying on its own and '
+                  f'never sends a request twice; if this stays, reconnect {name} in Settings.')
+    if stale:
+        headline, tone = f'{connected_words} · last answer {relative_age(min(answers))} ago', 'wait'
+    elif can_deliver:
         headline, tone = f'{connected_words} · can deliver now', 'ok'
     elif connection == 'connected':
         headline, tone = f'Connected, but cannot deliver now: {blocker}', 'wait'
@@ -191,6 +240,7 @@ class ProviderHealthPanel(QWidget):
     provider is active. ``compact`` is one line for tight places (the Studio)."""
 
     refresh_requested = Signal()
+    LABEL_WIDTH = 100
 
     def __init__(self, tokens, compact: bool = False, parent=None):
         super().__init__(parent)
@@ -213,6 +263,8 @@ class ProviderHealthPanel(QWidget):
             for i, label in enumerate(('Connection', 'Deliver now', 'Placement', 'Last worked', 'Device', 'Waiting',
                                        'Last problem')):
                 key = text(label, 'small', 'muted')
+                # Names never squeezed by long values: at least LABEL_WIDTH, or their own width.
+                key.setMinimumWidth(max(self.LABEL_WIDTH, key.sizeHint().width()))
                 value = text('', 'small', None, wrap=True)
                 grid.addWidget(key, i, 0, Qt.AlignmentFlag.AlignTop)
                 grid.addWidget(value, i, 1)

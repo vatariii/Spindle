@@ -151,7 +151,9 @@ def test_length_gives_way_first_and_comes_back_when_wide():
     narrow = {name: w for name, _x, w in studio._columns(572)}
     wide = {name: w for name, _x, w in studio._columns(1200)}
     assert narrow['Length'] == 0 and wide['Length'] == 64
-    assert wide['Status'] == 230 and wide['Requested by'] == 150     # unchanged where there is room
+    # unchanged where there is room (Stage 2: Status is at least wide enough for every short status
+    # in the font in use, which only the wide offscreen fallback font pushes past 230)
+    assert wide['Status'] == max(230, studio._status_floor()) and wide['Requested by'] == 150
 
 
 def test_two_lines_never_more(qapp):
