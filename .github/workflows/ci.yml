@@ -2,7 +2,7 @@ name: Tests and Windows preview
 
 on:
   push:
-    branches: [main, feature/spotify-foundation, feature/v0.9.0-spotify, feature/v1.0.0-stage1]
+    branches: [main, feature/spotify-foundation, feature/v0.9.0-spotify, feature/v1.0.0-stage1, feature/v1.0.0-stage2]
   pull_request:
   workflow_dispatch:
 

@@ -12,7 +12,7 @@ ASSETS = ROOT / 'spindle' / 'assets' / 'brand'
 
 def test_version_is_the_release_candidate():
     from spindle import __version__
-    assert __version__ == '1.0.0.dev1'
+    assert __version__ == '1.0.0.dev2'
 
 
 def test_mark_and_small_master_stay_on_the_96_unit_grid(qapp):
