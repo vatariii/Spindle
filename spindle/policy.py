@@ -33,6 +33,7 @@ import re
 import threading
 import time
 import unicodedata
+from copy import copy
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -130,6 +131,7 @@ class Blocklist:
         self._rules: list[Rule] = []
         self.load_problem = ''
         self.listeners = []           # called with no arguments after every change
+        self.revision = 0             # goes up by one with every saved change (for views that redraw)
         self._load()
 
     # ------------------------------------------------------------------ storage
@@ -175,6 +177,12 @@ class Blocklist:
         with self._lock:
             return [Rule(**asdict(r)) for r in self._rules if kind is None or r.kind == kind]
 
+    def snapshot(self) -> tuple[int, list[Rule]]:
+        """(revision, copies of every rule) read together, for a view that draws the whole list.
+        Cheaper than rules(): each copy is shallow (a rule holds only strings)."""
+        with self._lock:
+            return self.revision, [copy(r) for r in self._rules]
+
     def counts(self) -> dict:
         with self._lock:
             return {kind: sum(r.kind == kind for r in self._rules) for kind in KINDS}
@@ -207,6 +215,7 @@ class Blocklist:
             if viewer_name and rule.label != viewer_name:
                 # Seen under a new name: the rule follows the ID, and shows the name in use now.
                 rule.label = str(viewer_name)[:MAX_LABEL_CHARS]
+                self.revision += 1
                 try:
                     self._save()
                 except OSError:
@@ -281,6 +290,7 @@ class Blocklist:
             except OSError as exc:
                 self._rules.remove(rule)
                 raise BlocklistError(f'The blocklist could not be saved: {exc}') from None
+            self.revision += 1
         self._changed()
         return Rule(**asdict(rule)), True
 
@@ -289,11 +299,56 @@ class Blocklist:
             rule = next((r for r in self._rules if r.kind == kind and r.key == key), None)
             if rule is None:
                 return None
+            index = self._rules.index(rule)
             self._rules.remove(rule)
             try:
                 self._save()
             except OSError as exc:
-                self._rules.append(rule)
+                self._rules.insert(index, rule)
                 raise BlocklistError(f'The blocklist could not be saved: {exc}') from None
+            self.revision += 1
         self._changed()
         return rule
+
+    def edit(self, kind: str, key: str, *, label: str | None = None, reason: str | None = None,
+             title: str = '', artist: str = '') -> Rule:
+        """Change one rule in a single write: its reason, and for an artist or song what it names.
+
+        The rule is replaced where it stands, so there is never a moment (or a file on disk) without
+        it. What a rule matches is worked out exactly as :meth:`add` does. A song rule given a new
+        title or artist no longer carries the song ID it was added with (that ID is another song).
+        A viewer rule's name always follows their Twitch account, so only its reason changes. A
+        change that would duplicate another rule is refused and nothing changes."""
+        with self._lock:
+            old = next((r for r in self._rules if r.kind == kind and r.key == key), None)
+            if old is None:
+                raise BlocklistError('That rule is no longer on the blocklist.')
+            new = copy(old)
+            if reason is not None:
+                new.reason = ' '.join(str(reason or '').split())[:MAX_REASON_CHARS]
+            if kind == 'artist' and label is not None:
+                new.label = ' '.join(str(label or '').split())[:MAX_LABEL_CHARS]
+                new.key = normalize(new.label)
+                if not new.key:
+                    raise BlocklistError('Type an artist name.')
+            elif kind == 'song' and (title or artist):
+                new_key = song_key(title, artist)
+                if not new_key:
+                    raise BlocklistError('A song needs its title and artist.')
+                new.label = ' '.join(f'{title} — {artist}'.split())[:MAX_LABEL_CHARS]
+                if new_key != old.key:
+                    new.key, new.provider, new.track_id = new_key, '', ''
+            if new.key != old.key and any(r.kind == kind and r.key == new.key for r in self._rules):
+                raise BlocklistError(f'{new.phrase()[:1].upper()}{new.phrase()[1:]} is already blocked.')
+            if new == old:
+                return copy(old)
+            index = self._rules.index(old)
+            self._rules[index] = new
+            try:
+                self._save()
+            except OSError as exc:
+                self._rules[index] = old
+                raise BlocklistError(f'The blocklist could not be saved: {exc}') from None
+            self.revision += 1
+        self._changed()
+        return copy(new)

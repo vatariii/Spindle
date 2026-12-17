@@ -63,8 +63,21 @@ class MusicSection(QWidget):
         panel = Panel()
         col = vbox(panel, (18, 16, 18, 16), 10)
         col.addWidget(text('Spotify, with your own Spotify app', 'body_strong'))
-        col.addWidget(text(DISCLOSURE, 'small', 'muted', wrap=True))
-        col.addWidget(text(STEPS, 'small', None, wrap=True))
+        # Where things stand comes first, above anything to fill in: the connection, then the last
+        # thing worth saying (a refused switch, a disconnect that could not finish), kept until it
+        # no longer applies.
+        self.state = text('', 'body', None, wrap=True)
+        self.state.setAccessibleName('Spotify connection')
+        col.addWidget(self.state)
+        self.note = text('', 'small', 'muted', wrap=True, selectable=True)
+        self.note.setAccessibleName('Spotify message')
+        col.addWidget(self.note)
+
+        # How to set it up: needed once, so it folds away while it does not matter.
+        steps = QWidget()
+        scol = vbox(steps, (0, 0, 0, 0), 10)
+        scol.addWidget(text(DISCLOSURE, 'small', 'muted', wrap=True))
+        scol.addWidget(text(STEPS, 'small', None, wrap=True))
         links = hbox(spacing=10)
         self.dashboard_button = button('Open the developer dashboard', icon='open')
         self.dashboard_button.clicked.connect(self._open_dashboard)
@@ -75,9 +88,15 @@ class MusicSection(QWidget):
         self.redirect.setAccessibleName('Redirect URI to add in your Spotify app')
         links.addWidget(self.redirect, 1)
         self.copy_button = button('Copy', icon='copy')
+        self.copy_button.setAccessibleName('Copy the redirect URI')
         self.copy_button.clicked.connect(self._copy_redirect)
         links.addWidget(self.copy_button)
-        col.addLayout(links)
+        scol.addLayout(links)
+        from .settings_page import Disclosure
+        self.steps = Disclosure('How to set up your Spotify app', steps, expanded=False)
+        col.addWidget(self.steps)
+        self.endorsement = text('Spindle is not made, approved or endorsed by Spotify.', 'caption', 'faint', wrap=True)
+        col.addWidget(self.endorsement)
 
         idrow = hbox(spacing=10)
         self.client_id = QLineEdit()
@@ -92,11 +111,6 @@ class MusicSection(QWidget):
         idrow.addWidget(self.save_button)
         col.addLayout(idrow)
 
-        self.state = text('', 'body', None, wrap=True)
-        self.state.setAccessibleName('Spotify connection')
-        col.addWidget(self.state)
-        self.note = text('', 'small', 'muted', wrap=True, selectable=True)
-        col.addWidget(self.note)
         actions = hbox(spacing=10)
         self.sign_in_button = button('Sign in to Spotify', 'primary')
         self.sign_in_button.clicked.connect(self._sign_in)
@@ -112,9 +126,12 @@ class MusicSection(QWidget):
             actions.addWidget(b)
         actions.addStretch(1)
         col.addLayout(actions)
-        col.addWidget(text(PRIVACY, 'caption', 'faint', wrap=True))
+        privacy = text(PRIVACY, 'caption', 'faint', wrap=True)
+        self.privacy = Disclosure('What Spindle keeps from Spotify', privacy, expanded=False)
+        col.addWidget(self.privacy)
         group.extra.addWidget(panel)
         self.panel = panel
+        self._fold_for = None             # the state the instructions were last folded for
         self.refresh()
 
     # ------------------------------------------------------------------ state
@@ -154,11 +171,27 @@ class MusicSection(QWidget):
         message = held[0] if held is not None else state.message
         self.note.setText(message)
         self.note.setVisible(bool(message))
+        self._fold(music, state)
         pending = state.connection == 'pending'
         self.sign_in_button.setVisible(state.set_up and state.connection == 'signed_out')
         self.cancel_button.setVisible(pending)
         self.disconnect_button.setVisible(state.set_up)
         self.revoke_button.setVisible(state.set_up)
+
+    def _fold(self, music, state):
+        """Open the setup instructions only while they matter: Spotify chosen but not connected.
+        While Apple Music is in use (or Spotify works) they fold away; the streamer can always open
+        them, and their own choice stands until the music service or the connection changes."""
+        key = (music.active, state.set_up, state.connection)
+        if key == self._fold_for:
+            return
+        self._fold_for = key
+        self.steps.user_choice = None
+        self.steps.set_expanded(state.active and state.connection != 'connected')
+
+    def open_setup(self):
+        """Show the setup instructions (the streamer asked for Spotify before it was set up)."""
+        self.steps.set_expanded(True)
 
     # ------------------------------------------------------------------ actions
 
@@ -170,6 +203,7 @@ class MusicSection(QWidget):
             self.choice.set(music.active)
             self.note.setText('Set up Spotify first: add your app\'s Client ID below and sign in.')
             self.note.setVisible(True)
+            self.open_setup()
             return
         summary = music.switch_summary(value)
         name = dict(SERVICES)[value]
