@@ -24,7 +24,8 @@ GROUPS = (('twitch', 'Twitch', 'twitch', 'Connect Spindle to your channel.'),
           ('points', 'Channel Points', 'twitch', 'Song requests viewers redeem with channel points. Off by default.'),
           ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
           ('appearance', 'Appearance and artwork', 'appearance', 'How Spindle looks and how the current cover behaves.'),
-          ('diagnostics', 'Diagnostics and about', 'folder', 'Reports for troubleshooting, and credits.'))
+          ('diagnostics', 'Support', 'folder', 'A support bundle you can share, reports for troubleshooting, '
+                                               'and credits. Nothing is sent anywhere.'))
 
 
 class Row(QWidget):
@@ -291,7 +292,7 @@ class SettingsPage(QWidget):
         pcol.addLayout(pinner, 1)
         appearance.extra.addWidget(privacy)
 
-        # Diagnostics and about.
+        # Support: the support bundle, Apple Music inspection, the diagnostics folder and About.
         diagnostics = self.groups['diagnostics']
         self.inspect_button = button('Inspect Apple Music', icon='inspect')
         self.inspect_button.setToolTip('Save a read-only, privacy-redacted report of Apple Music controls. '
@@ -304,6 +305,14 @@ class SettingsPage(QWidget):
         self.provider_box = vbox(self.provider_row, (18, 14, 18, 14), 0)
         self.provider_row.hide()
         diagnostics.rows_box.insertWidget(0, self.provider_row)
+        self.support_button = button('Save a support bundle…', icon='shield')
+        self.support_button.setAccessibleName('Save a support bundle')
+        self.support_button.setToolTip('See what it holds, then choose where to save it. Nothing is sent.')
+        self.support_row = diagnostics.add(Row(
+            'Support bundle', 'A small file with version, settings switches, connection states, counts and error '
+                              'codes, for when you ask for help. You see exactly what it holds and choose where it '
+                              'goes. No songs, viewers, IDs or sign-ins. Nothing is sent.', self.support_button,
+            fixed='support bundle zip share help crash'))
         self.folder_button = button('Open folder', icon='folder')
         diagnostics.add(Row('Diagnostics folder', 'Inspection reports and delivery attempt records stay on this PC.',
                             self.folder_button))
