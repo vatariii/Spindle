@@ -385,6 +385,7 @@ class SpindleWindow(QMainWindow):
         from .gui.onboarding import SetupGuide
         self.guide = SetupGuide(self)
         self.guide.refresh()
+        self.now_page.set_activity(self.entries)   # an empty evening says so instead of leaving a blank column
         # Windows' contrast theme, colours and animation setting: read again when Qt says the system
         # theme or palette changed (no polling, no global hook).
         from .gui.system import watch_appearance
