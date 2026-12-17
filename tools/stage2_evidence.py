@@ -248,6 +248,9 @@ def _preview_world(folder):
     world = sim.build_preview(folder)
     sim.apply_scenario(world, 'apple')
     win = world.window
+    win.settings.twitch_client_id = 'sample'        # invented, as tools/render_ui.py saves it
+    win.settings.save()
+    win.settings_page.reload()
     win.twitch_state = 'connected'                  # as a returning streamer's chat would be
     win.twitch_connected_at = time.monotonic() - 41 * 60
     for user, message in (('quietfox', '!sr amber tram sable rooms'), ('harbourlight', '!sr northbound kite season')):
@@ -682,13 +685,11 @@ def part_render_ui(args: list) -> None:
     os.environ['SPINDLE_HIGH_CONTRAST'] = '0'
     _memory_keyring()
     _no_network()
+    holder = os.environ.get('SPINDLE_EVIDENCE_TMP', '')
+    if holder:
+        tempfile.tempdir = holder       # render_ui.py's throwaway profile goes here; the parent deletes it
     sys.argv = [str(TOOLS / 'render_ui.py'), *args]
-    try:
-        runpy.run_path(str(TOOLS / 'render_ui.py'), run_name='__main__')
-    finally:
-        folder = Path(os.environ.get('LOCALAPPDATA', ''))
-        if folder.name.startswith('spindle-render-'):       # render_ui.py's own throwaway profile
-            _remove(folder)
+    runpy.run_path(str(TOOLS / 'render_ui.py'), run_name='__main__')
 
 
 CHILDREN = {'first-run': part_first_run, 'preview': part_preview, 'points': part_points, 'spotify': part_spotify,
@@ -726,7 +727,11 @@ def _after_render(out: Path) -> list:
     for folder, args in AFTER_RENDERS:
         target = out / 'after-render' / folder
         target.mkdir(parents=True, exist_ok=True)
-        _child(['--render-ui', '--', str(target), *args])
+        holder = Path(tempfile.mkdtemp(prefix='spindle-s2-render-'))
+        try:
+            _child(['--render-ui', '--', str(target), *args], {'SPINDLE_EVIDENCE_TMP': str(holder)})
+        finally:
+            _remove(holder)             # the child has exited, so its database handles are closed
         for path in sorted(target.glob('*.png')):
             image = QImage(str(path))
             if image.height() and not path.stem.endswith('-labelled'):
