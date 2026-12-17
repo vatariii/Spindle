@@ -19,7 +19,13 @@ CHOICES = {
     'listen_atmosphere': ('off', 'static', 'subtle', 'cinematic', 'fluid'),
     'listen_layout': ('editorial', 'centered'),
     'reduce_motion': ('system', 'on', 'off'),
+    # The setup guide on Now: '' not decided yet (decided once, at the first start that has no
+    # answer), 'open' shown, 'dismissed' hidden by the owner, 'finished' every step was done.
+    'setup_guide': ('', 'open', 'dismissed', 'finished'),
 }
+# What the setup guide remembers between starts. Only facts Spindle saw happen, or the owner's own
+# choice to skip: a step that depends on a live connection is never remembered as done.
+SETUP_PROGRESS_KEYS = ('test_request_seen', 'twitch_skipped')
 
 
 @dataclass
@@ -36,6 +42,8 @@ class UiPrefs:
     motion_cache_mb: int = 1024
     mini_on_top: bool = True
     micro_on_top: bool = True
+    setup_guide: str = ''
+    setup_progress: dict = field(default_factory=dict)
     geometry: dict = field(default_factory=dict)   # window name -> [x, y, w, h, screen name]
 
     @classmethod
@@ -64,6 +72,8 @@ class UiPrefs:
                 continue
             setattr(prefs, name, value)
         prefs.motion_cache_mb = max(128, min(int(prefs.motion_cache_mb), 8192))
+        prefs.setup_progress = {k: v for k, v in prefs.setup_progress.items()
+                                if k in SETUP_PROGRESS_KEYS and isinstance(v, bool)}
         return prefs
 
     def save(self, directory: Path | None = None):

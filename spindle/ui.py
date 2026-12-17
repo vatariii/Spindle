@@ -246,6 +246,7 @@ class SpindleWindow(QMainWindow):
             'Mini player': self.open_mini, 'Micro player': self.open_micro, 'Connect Twitch': self.connect_twitch,
             'Inspect Apple Music': self.save_diagnostics, 'Needs a look': lambda: self.show_studio_tab('look'),
             'Save a support bundle': self.save_support_bundle,
+            'Setup guide': self.show_setup_guide, 'About Spindle': self._about,
         }
         self.build_ui()
         if self.preview_label:
@@ -328,6 +329,10 @@ class SpindleWindow(QMainWindow):
         self.local_feedback = self.now_page.feedback
         self.connect_button = self.settings_page.connect_button
         self.query.returnPressed.connect(self._command_entered)
+        # Every change to the request box counts, so a request that finishes clears the box only if
+        # nothing was typed since it was sent (F-02).
+        self._query_revision = 0
+        self.query.textChanged.connect(self._query_edited)
         self.query.textChanged.connect(lambda t: self.add_button.setVisible(bool(t.strip())
                                                                              and t.strip() not in self.actions))
         self.add_button.clicked.connect(self.add_local)
@@ -360,6 +365,10 @@ class SpindleWindow(QMainWindow):
             self.preview_badge.show()
         self._restyle()
         self._build_tray()
+        # The setup guide and Now's notes (F-13): read from the window's own state, never assumed.
+        from .gui.onboarding import SetupGuide
+        self.guide = SetupGuide(self)
+        self.guide.refresh()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -371,9 +380,13 @@ class SpindleWindow(QMainWindow):
             badge.raise_()
 
     def _about(self):
-        dialog = self.style_dialog(AboutDialog(self))
+        dialog = self.style_dialog(AboutDialog(self, on_guide=self.show_setup_guide))
         dialog.exec()
         dialog.deleteLater()
+
+    def show_setup_guide(self):
+        """Open the setup guide on Now again; what was already done stays done."""
+        self.guide.reopen()
 
     def _build_tray(self):
         self.tray = None
@@ -1546,13 +1559,22 @@ class SpindleWindow(QMainWindow):
         if hide_after:
             timer.start(self.LOCAL_FEEDBACK_MS)
 
+    def _query_edited(self, _text=''):
+        self._query_revision = getattr(self, '_query_revision', 0) + 1
+
     def add_local(self):
-        text = self.query.text().strip()
-        if not text:
+        raw = self.query.text().strip()
+        if not raw:
             return
         if getattr(self, '_local_busy', False):
             return          # one request from the box at a time; Enter while searching does nothing
+        from .gui.now import local_request_text
+        text, problem = local_request_text(raw)
+        if problem:          # a pasted chat command the box cannot run: nothing is sent, the text stays
+            self._show_local_feedback(problem)
+            return
         self._local_busy = True
+        self._local_revision = getattr(self, '_query_revision', 0)
         self.add_button.setEnabled(False)
         self._show_local_feedback('Searching Apple’s catalog…' if self.provider_session.is_apple
                                   else f'Searching {self.player_name()}…', hide_after=False)
@@ -1565,38 +1587,51 @@ class SpindleWindow(QMainWindow):
                 )
             except Exception as exc:
                 result = f'Could not complete request: {exc}'
-            self.bus.local_result.emit(result or 'Could not process that request.', text)
+            self.bus.local_result.emit(result or 'Could not process that request.', raw)
         threading.Thread(target=work, daemon=True).start()
 
     def local_done(self, response, submitted=''):
-        """A request from the box finished. Saved: the box is cleared, but only if it still holds what
-        was submitted (text typed meanwhile is kept). Refused or failed: the text stays to fix and retry."""
+        """A request from the box finished. Saved: the box is cleared, but only if nothing was typed in
+        it since it was sent (text typed meanwhile is kept, even if it reads the same). Refused or
+        failed: the text stays to fix and retry."""
         self._local_busy = False
         self.add_button.setEnabled(True)
         message = str(response)
         self._show_local_feedback(message)
         self.log(message)
         saved = getattr(response, 'request_id', None) is not None
-        if saved and self.query.text().strip() == submitted:
+        untouched = getattr(self, '_query_revision', 0) == getattr(self, '_local_revision', None)
+        if saved and untouched and self.query.text().strip() == submitted:
             self.query.clear()
+        self._local_revision = None
+
+    def open_settings_section(self, key: str):
+        """The Settings page at one group (for example 'twitch' or 'music'); the page's first group if
+        it has no group by that name."""
+        self.show_page('settings')
+        page = self.settings_page
+        groups = getattr(page, 'groups', {})
+        if key in groups:
+            page.scroll_to(key)
+
+    def open_twitch_settings(self, note: str = ''):
+        """The Twitch Client ID field on the Settings page, with the cursor in it."""
+        self.open_settings_section('twitch')
+        if note:
+            self.settings_page.twitch_state.setText(note)       # beside Connect Twitch
+        self.settings_page.form.client.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def ask_for_twitch_client_id(self):
         """Connecting needs a Client ID: take the owner to the field for it on the Settings page,
         instead of a modal that could be closed with nothing done."""
-        self.show_page('settings')
-        self.settings_page.scroll_to('twitch')
-        self.settings_page.twitch_state.setText(TWITCH_CLIENT_ID_NEEDED)   # beside Connect Twitch
-        self.settings_page.form.client.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.open_twitch_settings(TWITCH_CLIENT_ID_NEEDED)
         self.log(TWITCH_CLIENT_ID_NEEDED)
 
     def open_settings(self):
-        """The older modal Settings, kept for callers outside the window. The window itself uses
-        the Settings page."""
-        dialog = self.style_dialog(SettingsDialog(self.settings, self))
-        accepted = dialog.exec()
-        dialog.deleteLater()
-        if accepted:
-            self.apply_core_settings()
+        """Older callers asked for a modal Settings dialog here. Settings has one home now, the Settings
+        page, with every field the dialog had: this opens it. SettingsDialog stays importable for
+        scripts that build it themselves."""
+        self.open_settings_section('twitch')
 
     # ------------------------------------------------------------------ request controls (Studio)
 
@@ -1706,6 +1741,9 @@ class SpindleWindow(QMainWindow):
         self.connect_button.setText('Connecting…'); self.connect_button.setEnabled(False)
         self.twitch_state = 'connecting'
         self._update_signals()
+        guide = getattr(self, 'guide', None)
+        if guide is not None:
+            guide.refresh_soon()
         from .channel_points import scope_for
         points = self.points if self.settings.channel_points_enabled else None
         allow, self._allow_points = self._allow_points, False
