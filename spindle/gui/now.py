@@ -296,6 +296,7 @@ class Hero(QWidget):
         self.title = TitleLabel('hero', 56, 32)
         self.artist = text('', 'artist', wrap=True)
         self.album = text('', 'album', 'muted')
+        self._album_full = ''
         self.attribution = Attribution(tokens, player=getattr(ctx, 'player_name', None))
         self.progress = Progress(tokens)
         col.addWidget(self.title)
@@ -317,6 +318,7 @@ class Hero(QWidget):
         bx = side + gap
         block_w, block_h = max(160, w - bx), int(side * 0.92)
         self.block.setGeometry(bx, (h - side) // 2 + int(side * 0.04), block_w, block_h)
+        self._fit_album(block_w)
         # In a small window the title gets the height the other lines leave, so it shrinks or ends
         # with an ellipsis instead of being squeezed and clipped.
         others = sum(x.heightForWidth(block_w) if x.hasHeightForWidth() else x.sizeHint().height()
@@ -324,6 +326,20 @@ class Hero(QWidget):
         self.title.room = max(self.title.HEIGHT_FLOOR, block_h - others - 8 * 6 - 24)
         self.title.fit()
         self.ctx.field_geometry_changed()
+
+    def set_album(self, value: str):
+        self._album_full = value or ''
+        self._fit_album(self.block.width())
+
+    def _fit_album(self, width: int):
+        """One line: a long album name ends with an ellipsis instead of being cut mid-letter; the full
+        name stays in the tooltip and the accessible name."""
+        full = self._album_full
+        shown = self.album.fontMetrics().elidedText(full, Qt.TextElideMode.ElideRight, max(0, int(width)))
+        if shown != self.album.text():
+            self.album.setText(shown)
+        self.album.setToolTip(full if shown != full else '')
+        self.album.setAccessibleName(full)
 
     def cover_center_in(self, widget) -> QPointF:
         rect = self.cover.geometry()
@@ -842,7 +858,7 @@ class NowPage(QWidget):
             self.hero.title.setText('Nothing playing')
             player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'Apple Music'
             self.hero.artist.setText(f'Play something in {player} and it appears here.')
-            self.hero.album.setText('')
+            self.hero.set_album('')
             self.hero.attribution.setVisible(False)
             self.hero.progress.clear()
             self.hero.progress.setVisible(False)
@@ -853,7 +869,7 @@ class NowPage(QWidget):
         self.hero.progress.setVisible(True)
         self.hero.title.setText(track.title)
         self.hero.artist.setText(track.artist or 'Unknown artist')
-        self.hero.album.setText(track.album or '')
+        self.hero.set_album(track.album or '')
         # Only a request says who asked for it; the streamer's own music needs no line.
         self.hero.attribution.setVisible(attribution.kind != 'none')
         self.hero.attribution.set(attribution.kind, attribution.who, attribution.detail)
