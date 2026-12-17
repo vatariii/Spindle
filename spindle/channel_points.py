@@ -99,6 +99,7 @@ _CREATE = '''CREATE TABLE IF NOT EXISTS reward_redemptions (
     reason TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (broadcaster_id, reward_id, redemption_id)
 )'''
 _INDEXES = (
@@ -108,6 +109,18 @@ _INDEXES = (
 )
 # Outcomes of a request that prove nothing reached Apple Music (see QueueStore.release_refused).
 _NOT_PLACED_OUTCOMES = ('not_sent', 'rejected', 'unavailable')
+
+BATCH = 500                 # request ids per SELECT in for_requests (well under SQLite's limit)
+ATTENTION_PAGE = 20         # attention rows per page
+MAX_ATTENTION_PAGE = 200
+# What the streamer should know about (table r = reward_redemptions, s = song_requests).
+_ATTENTION_WHERE = (
+    "r.points IN ('manual_review','refund_held','fulfil_sending','refund_sending') "
+    "OR (r.points='external' AND r.intake='refused') "
+    "OR r.intake='received' "
+    "OR (r.request_id IS NOT NULL AND s.id IS NULL "
+    "AND r.points NOT IN ('fulfilled','refunded','left_to_streamer'))")
+STREAMER_CHOICE = 'The streamer chose to'     # how a decision of the streamer's starts its reason
 
 
 def _now() -> datetime:
@@ -236,6 +249,7 @@ class Redemption:
     reason: str = ''
     created_at: str = ''
     updated_at: str = ''
+    version: int = 0            # bumped by every change: what the interface showed is compared with it
 
     @property
     def key(self) -> tuple:
@@ -273,14 +287,39 @@ class RedemptionLedger:
 
     def __init__(self, store: QueueStore):
         self.store = store
+        self._listeners = []
         with store.lock:
             if store.conn.in_transaction:
                 store.conn.rollback()
             store.conn.execute(_CREATE)
+            columns = {row[1] for row in store.conn.execute('PRAGMA table_info(reward_redemptions)')}
+            if 'version' not in columns:
+                # A table made by an earlier 1.0 preview: one added column, every row keeps its data.
+                store.conn.execute('ALTER TABLE reward_redemptions ADD COLUMN version INTEGER NOT NULL DEFAULT 0')
             for statement in _INDEXES:
                 store.conn.execute(statement)
             store.conn.commit()
         self.prune()
+
+    # Change notices -----------------------------------------------------------------------
+    def add_listener(self, listener) -> None:
+        """``listener()`` is called (on whatever thread made the change) after the ledger changed.
+        It must be quick and must not read the ledger itself: the interface only schedules a reload."""
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def remove_listener(self, listener) -> None:
+        try:
+            self._listeners.remove(listener)
+        except ValueError:
+            pass
+
+    def changed(self) -> None:
+        for listener in list(self._listeners):
+            try:
+                listener()
+            except Exception:       # a closed window's listener; the change itself is saved
+                _log.debug('Channel Points listener failed', exc_info=True)
 
     # Reading ------------------------------------------------------------------------------
     @staticmethod
@@ -311,6 +350,43 @@ class RedemptionLedger:
         refund them (external) and the request was refused."""
         return self.select(f"points IN {POINTS_ASK} OR (points='external' AND intake='refused')")
 
+    def for_requests(self, request_ids) -> dict:
+        """The redemption tied to each of these requests (request id -> Redemption), for a whole
+        list at once: one SELECT for up to ``BATCH`` ids, never one per request. Reads only."""
+        ids = sorted({int(i) for i in request_ids if i is not None})
+        found = {}
+        for start in range(0, len(ids), BATCH):
+            chunk = ids[start:start + BATCH]
+            marks = ','.join('?' * len(chunk))
+            with self.store.lock:
+                rows = self.store.conn.execute(
+                    f'SELECT * FROM reward_redemptions WHERE request_id IN ({marks})', chunk).fetchall()
+            for row in rows:
+                item = self._row(row)
+                found[item.request_id] = item
+        return found
+
+    def attention(self, *, limit: int = ATTENTION_PAGE, offset: int = 0) -> tuple:
+        """One page of the redemptions the streamer should know about, with or without a request:
+        a decision is needed (manual review, a held refund), a write to Twitch is unclear and being
+        checked, an external reward's request was refused, the request is gone from Spindle, or the
+        redemption was recorded and not yet taken into the queue. Returns ([(Redemption, request
+        present: bool | None)], total). One SELECT; reads only."""
+        limit = max(1, min(int(limit), MAX_ATTENTION_PAGE))
+        offset = max(0, int(offset))
+        with self.store.lock:
+            rows = self.store.conn.execute(
+                f'SELECT r.*, s.id AS request_found, COUNT(*) OVER () AS total '
+                f'FROM reward_redemptions r LEFT JOIN song_requests s ON s.id = r.request_id '
+                f'WHERE {_ATTENTION_WHERE} ORDER BY r.created_at, r.redemption_id LIMIT ? OFFSET ?',
+                (limit, offset)).fetchall()
+        total = int(rows[0]['total']) if rows else 0
+        items = []
+        for row in rows:
+            present = None if row['request_id'] is None else row['request_found'] is not None
+            items.append((self._row(row), present))
+        return items, total
+
     # Intake -------------------------------------------------------------------------------
     def receive(self, item: Redemption) -> bool:
         """Record a redemption as it arrives, before anything else is done for it. False when it
@@ -326,7 +402,10 @@ class RedemptionLedger:
                  int(item.cost or 0), item.redeemed_at, 'received', item.points, item.twitch_status,
                  item.reason[:500], now, now))
             self.store.conn.commit()
-            return cur.rowcount > 0
+            added = cur.rowcount > 0
+        if added:
+            self.changed()
+        return added
 
     def admission_hook(self, key):
         """For QueueStore.admission_hook: inside the request's own transaction, tie the request to
@@ -339,7 +418,7 @@ class RedemptionLedger:
             if provider is None or provider[0] != 'apple_music':
                 raise QueueError('Spindle only takes Channel Points requests for Apple Music.')
             cur = conn.execute(
-                "UPDATE reward_redemptions SET intake='admitted', request_id=?, updated_at=? "
+                "UPDATE reward_redemptions SET intake='admitted', request_id=?, updated_at=?, version=version+1 "
                 "WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? AND intake='received'",
                 (request_id, _iso(_now()), *key))
             if cur.rowcount != 1:
@@ -350,18 +429,21 @@ class RedemptionLedger:
         """The request was not admitted: nothing was ever sent for it."""
         with self.store.lock:
             cur = self.store.conn.execute(
-                "UPDATE reward_redemptions SET intake='refused', reason=?, updated_at=? "
+                "UPDATE reward_redemptions SET intake='refused', reason=?, updated_at=?, version=version+1 "
                 "WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? AND intake='received'",
                 (str(reason)[:500], _iso(_now()), *tuple(key)))
             self.store.conn.commit()
-            return cur.rowcount > 0
+            done = cur.rowcount > 0
+        if done:
+            self.changed()
+        return done
 
     def begin_intake(self, key) -> int:
         """Count an admission attempt, committed before it starts, so one that crashes Spindle
         itself is counted too. Returns the attempts so far."""
         with self.store.lock:
             self.store.conn.execute(
-                "UPDATE reward_redemptions SET intake_tries=intake_tries+1, updated_at=? "
+                "UPDATE reward_redemptions SET intake_tries=intake_tries+1, updated_at=?, version=version+1 "
                 "WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? AND intake='received'",
                 (_iso(_now()), *tuple(key)))
             self.store.conn.commit()
@@ -371,10 +453,11 @@ class RedemptionLedger:
     def note(self, key, reason: str) -> None:
         with self.store.lock:
             self.store.conn.execute(
-                "UPDATE reward_redemptions SET reason=?, updated_at=? "
+                "UPDATE reward_redemptions SET reason=?, updated_at=?, version=version+1 "
                 "WHERE broadcaster_id=? AND reward_id=? AND redemption_id=?",
                 (str(reason)[:500], _iso(_now()), *tuple(key)))
             self.store.conn.commit()
+        self.changed()
 
     def unfinished_intake(self) -> list[Redemption]:
         return self.select("intake='received'")
@@ -395,13 +478,15 @@ class RedemptionLedger:
                 if target is None:
                     continue
                 cur = self.store.conn.execute(
-                    "UPDATE reward_redemptions SET points=?, reason=?, updated_at=? "
+                    "UPDATE reward_redemptions SET points=?, reason=?, updated_at=?, version=version+1 "
                     "WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? AND points='awaiting'",
                     (target, reason[:500], _iso(_now()), row['broadcaster_id'], row['reward_id'],
                      row['redemption_id']))
                 if cur.rowcount:
                     changed.append((row['broadcaster_id'], row['reward_id'], row['redemption_id']))
             self.store.conn.commit()
+        if changed:
+            self.changed()
         return changed
 
     @staticmethod
@@ -439,11 +524,14 @@ class RedemptionLedger:
         marks = ','.join('?' * len(expect))
         with self.store.lock:
             cur = self.store.conn.execute(
-                f'UPDATE reward_redemptions SET {sets}, updated_at=? '
+                f'UPDATE reward_redemptions SET {sets}, updated_at=?, version=version+1 '
                 f'WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? AND points IN ({marks})',
                 (*params, _iso(_now()), *tuple(key), *expect))
             self.store.conn.commit()
-            return cur.rowcount > 0
+            done = cur.rowcount > 0
+        if done:
+            self.changed()
+        return done
 
     def begin_write(self, key, intent: str) -> bool:
         """Committed before the write is sent: from here on, Spindle reads before it writes again."""
@@ -475,18 +563,42 @@ class RedemptionLedger:
         return self._cas(key, POINTS_OPEN + ('refund_held',), "points='manual_review', reason=?, next_attempt_at=''",
                          (reason[:500],))
 
-    def streamer_decides(self, key, decision: str) -> bool:
+    def decide(self, key, decision: str, *, expect_points: str, expect_version: int, broadcaster_id: str = '',
+               client_id: str = '', check_first: bool = False) -> bool:
         """The streamer's own choice for a redemption waiting for them: 'refund', 'fulfil' or
-        'leave' (Spindle stops tracking it; they handle it in Twitch). Only for a managed reward."""
-        row = self.get(key)
-        if row is None or not row.managed:
-            return False
-        if decision == 'leave':
-            return self._cas(key, POINTS_ASK, "points='left_to_streamer', reason='Left to the streamer.'")
-        if decision not in ('refund', 'fulfil'):
+        'leave' (Spindle stops tracking it; they handle it in Twitch). A compare-and-set in SQLite:
+        it applies only if the row is still exactly what the interface showed (points state and
+        version) and waiting for the streamer. 'refund' and 'fulfil' also need Spindle's own reward,
+        taken under this broadcaster and Client ID; they go into the outbox (``*_pending``, or
+        ``*_sending`` with ``check_first`` so Twitch is read before anything is written again after
+        an earlier write). Nothing here is evidence that a song was delivered."""
+        if decision not in ('refund', 'fulfil', 'leave'):
             raise ValueError(decision)
-        return self._cas(key, POINTS_ASK, "points=?, reason=?, writes=0, checks=0, next_attempt_at=''",
-                         (f'{decision}_pending', f'The streamer chose to {decision} it.'))
+        if expect_points not in POINTS_ASK:
+            return False
+        where = ('broadcaster_id=? AND reward_id=? AND redemption_id=? AND points=? AND version=? '
+                 'AND managed=1')
+        params = [*tuple(key), expect_points, int(expect_version)]
+        if decision == 'leave':
+            sets, values = "points='left_to_streamer', reason=?, next_attempt_at=''", [f'{STREAMER_CHOICE} leave it.']
+        else:
+            if not broadcaster_id or not client_id:
+                return False
+            where += " AND broadcaster_id=? AND (client_id='' OR client_id=?)"
+            params += [broadcaster_id, client_id]
+            stage = 'sending' if check_first else 'pending'
+            sets = "points=?, reason=?, writes=0, checks=0, next_attempt_at=''"
+            values = [f'{decision}_{stage}',
+                      f'{STREAMER_CHOICE} {"complete" if decision == "fulfil" else "refund"} it.']
+        with self.store.lock:
+            cur = self.store.conn.execute(
+                f'UPDATE reward_redemptions SET {sets}, updated_at=?, version=version+1 WHERE {where}',
+                (*values, _iso(_now()), *params))
+            self.store.conn.commit()
+            done = cur.rowcount == 1
+        if done:
+            self.changed()
+        return done
 
     def prune(self, now: datetime | None = None) -> int:
         cutoff = _iso((now or _now()) - timedelta(days=RETENTION_DAYS))
@@ -496,7 +608,175 @@ class RedemptionLedger:
                 f"DELETE FROM reward_redemptions WHERE points IN ({done}) AND intake<>'received' AND updated_at<?",
                 (cutoff,))
             self.store.conn.commit()
-            return cur.rowcount or 0
+            gone = cur.rowcount or 0
+        if gone:
+            self.changed()
+        return gone
+
+
+# ------------------------------------------------------------------------------------- what the interface shows
+
+# Twitch's own reward queue for the channel (popout). Opened only when the streamer clicks; never
+# fetched by Spindle. Without the login, Twitch's creator dashboard.
+_REWARD_QUEUE_URL = 'https://www.twitch.tv/popout/{login}/reward-queue'
+_DASHBOARD_URL = 'https://dashboard.twitch.tv/'
+
+
+def reward_queue_url(login: str = '') -> str:
+    login = ''.join(ch for ch in str(login or '') if ch.isalnum() or ch == '_').lower()
+    return _REWARD_QUEUE_URL.format(login=login) if login else _DASHBOARD_URL
+
+
+@dataclass(frozen=True)
+class Identity:
+    """Who Spindle acts as for Channel Points right now. The interface keeps the identity it showed
+    a redemption with; a decision is refused when it differs from the current one (another account,
+    another Client ID, another chosen reward, a new Twitch connection or a refused permission)."""
+    broadcaster_id: str = ''    # '' until Twitch connected with Channel Points on, in this run
+    client_id: str = ''
+    reward_id: str = ''
+    reward_managed: bool = False
+    can_manage: bool = False    # the manage permission is known to be granted, and Twitch has not refused it
+    session: int = 0            # one more for each Twitch connection that set Channel Points up
+
+
+@dataclass(frozen=True)
+class PointsStatus:
+    label: str                  # awaiting / completing / refunding / refunded / completed / held for you /
+                                # needs a look / external, read only / permission unavailable / left to you
+    sentence: str               # what is known, whose reward it is, what can happen to the points, why
+    actions: tuple = ()         # what the streamer may choose now: 'refund', 'fulfil', 'leave'
+    twitch_link: bool = False   # offer "Open Twitch reward queue" (opened only on a click)
+    tone: str = 'muted'         # ok / wait / bad / muted; the label always says it in words too
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The answer to a streamer's choice: ``ok`` and a sentence to show. ``changed`` is False when
+    nothing was written (refused, or the same choice was made already)."""
+    ok: bool
+    sentence: str
+    changed: bool = False
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+def _first_sentence(reason: str) -> str:
+    reason = (reason or '').strip()
+    for stop in ('. ', '.\n'):
+        if stop in reason:
+            reason = reason.split(stop, 1)[0]
+    return reason.rstrip('.').strip()
+
+
+_NAMES = ('Spindle', 'Apple', 'Twitch', 'Spotify')
+
+
+def _lower_first(value: str) -> str:
+    """Lower-case the first letter of a sentence put in brackets, never a name."""
+    if not value or value.split(' ', 1)[0].rstrip(",.:;'s") in _NAMES or value[:2].isupper():
+        return value
+    return value[:1].lower() + value[1:]
+
+
+def _write_blocker(row: Redemption, ident: Identity):
+    """Why Spindle cannot refund or complete this one now: (label or None, clause), or None."""
+    if not ident.broadcaster_id:
+        return None, ('Twitch is not connected with Channel Points on in this run, so it waits for that '
+                      '(or do it in your Twitch reward queue)')
+    if row.broadcaster_id != ident.broadcaster_id:
+        return 'permission unavailable', ('it came in on another Twitch account, so Spindle cannot change it while '
+                                          'you are signed in to this one')
+    if row.client_id and row.client_id != ident.client_id:
+        return 'permission unavailable', 'it came in under another Twitch Client ID, and only that app may change it'
+    if not ident.can_manage:
+        return 'permission unavailable', ('Spindle does not have the Twitch permission to manage Channel Points '
+                                          '(allow it in Settings)')
+    return None
+
+
+def points_status(row: Redemption, ident: Identity, *, request_present: bool | None = True) -> PointsStatus:
+    """The interface's reading of one authoritative ledger row: a short label, one sentence, and
+    the choices that are valid for it now. Pure: reads nothing, changes nothing."""
+    pts = f'{row.cost} points' if row.cost else 'the points'
+    reason = _first_sentence(row.reason)
+    chosen = row.reason.startswith(STREAMER_CHOICE)
+    if row.intake == 'received':
+        return PointsStatus('awaiting', 'Recorded from Twitch but not taken into the queue yet; Spindle takes it at '
+                                        f'the next Twitch connection, and nothing has happened to the {pts}.',
+                            tone='wait')
+    if not row.managed or row.points == 'external':
+        if row.twitch_status in ('FULFILLED', 'CANCELED') and row.reason.startswith('Twitch completed'):
+            sentence = (f'Twitch completed it at once (the reward skips the request queue), so the {pts} are spent '
+                        'and Spindle cannot return them.')
+        elif row.intake == 'refused':
+            sentence = (f'Spindle did not take the request ({_lower_first(reason) or "refused"}); the reward was not '
+                        f'created by Spindle, so only you can return the {pts}, in your Twitch reward queue.')
+        elif request_present is False:
+            sentence = ('The request is no longer in Spindle; the reward was not created by Spindle, so complete it or '
+                        f'return the {pts} in your Twitch reward queue.')
+        else:
+            sentence = ('The reward was not created by Spindle, so Spindle cannot complete or refund it; complete it '
+                        f'or return the {pts} in your Twitch reward queue.')
+        return PointsStatus('external, read only', sentence, twitch_link=True, tone='muted')
+    state = row.points
+    if state == 'awaiting':
+        if request_present is False:
+            return PointsStatus('needs a look', 'The request is no longer in Spindle, so Spindle cannot tell whether it '
+                                                f'played; it asks you whether to complete it or return the {pts}.',
+                                tone='bad')
+        return PointsStatus('awaiting', "Waiting for Apple Music to confirm the song in Playing Next; it is Spindle's "
+                                        f'own reward, so Spindle completes it then, or the {pts} can be returned if the '
+                                        'song is never sent.', tone='wait')
+    if state == 'fulfil_pending':
+        if chosen:
+            sentence = (f'You chose to complete it, so Spindle is completing it in Twitch and the {pts} stay spent; '
+                        'this does not mean the song played.')
+        elif reason and not reason.startswith('Apple Music confirmed'):
+            sentence = f'Spindle is completing it in Twitch, so the {pts} stay spent ({_lower_first(reason)}).'
+        else:
+            sentence = (f'Apple Music confirmed the song in Playing Next, so Spindle is completing it in Twitch and '
+                        f'the {pts} stay spent.')
+        return PointsStatus('completing', sentence, tone='wait')
+    if state in ('fulfil_sending', 'refund_sending'):
+        what = 'completion' if state == 'fulfil_sending' else 'refund'
+        why = f' ({_lower_first(reason)})' if reason and row.checks else ''
+        return PointsStatus('completing' if state == 'fulfil_sending' else 'refunding',
+                            f'Spindle sent the {what} to Twitch and reads its answer before doing anything else, so '
+                            f'nothing can be chosen until Twitch confirms it{why}.', tone='wait')
+    if state == 'refund_pending':
+        if chosen:
+            sentence = f'You chose to return the {pts}, so Spindle is returning them in Twitch.'
+        else:
+            sentence = f'Spindle is returning the {pts} in Twitch' + (f' ({_lower_first(reason)}).' if reason else '.')
+        return PointsStatus('refunding', sentence, tone='wait')
+    if state == 'refunded':
+        note = f' ({_lower_first(reason)})' if reason and 'Twitch' in reason else ''
+        return PointsStatus('refunded', f'The {pts} were returned in Twitch{note}.', tone='ok')
+    if state == 'fulfilled':
+        note = f' ({_lower_first(reason)})' if reason and 'Twitch' in reason else ''
+        return PointsStatus('completed', f'Completed in Twitch, so the {pts} stay spent{note}.', tone='ok')
+    if state == 'left_to_streamer':
+        return PointsStatus('left to you', 'You chose to handle it yourself, so Spindle no longer changes it; complete '
+                                           f'it or return the {pts} in your Twitch reward queue.',
+                            twitch_link=True, tone='muted')
+    if state in POINTS_ASK:
+        held = state == 'refund_held'
+        label = 'held for you' if held else 'needs a look'
+        known = (f'Not placed ({_lower_first(reason) or "Spindle did not send it"})' if held
+                 else (reason or 'Spindle could not tell what happened'))
+        blocked = _write_blocker(row, ident)
+        if blocked is not None:
+            other_label, clause = blocked
+            return PointsStatus(other_label or label, f"{known}; it is Spindle's own reward, but {clause}.",
+                                actions=('leave',), twitch_link=True, tone='bad')
+        if held:
+            return PointsStatus(label, f"{known}; it is Spindle's own reward and automatic refunds are off, so the "
+                                       f'{pts} wait for you to return them.', actions=('refund', 'leave'), tone='bad')
+        return PointsStatus(label, f"{known}; it is Spindle's own reward, so complete it (the {pts} stay spent) or "
+                                   f'return the {pts}.', actions=('refund', 'fulfil', 'leave'), tone='bad')
+    return PointsStatus(state.replace('_', ' '), row.describe(), tone='muted')
 
 
 # ------------------------------------------------------------------------------------- Helix
@@ -653,6 +933,36 @@ class ChannelPoints:
         self.granted_scopes = None
         self.broadcaster_type = None
         self.client_id = ''
+        self.broadcaster_id = ''    # the account Channel Points were set up for in this run ('' until then)
+        self.session = 0            # one more for each Twitch connection that sets Channel Points up
+        self._write_refused = False  # Twitch refused the manage permission since the last connection
+
+    # Change notices and identity ----------------------------------------------------------
+    def add_listener(self, listener) -> None:
+        self.ledger.add_listener(listener)
+
+    def remove_listener(self, listener) -> None:
+        self.ledger.remove_listener(listener)
+
+    def session_started(self, broadcaster_id: str) -> None:
+        """The Twitch client set Channel Points up on a new connection (called before subscribing).
+        A decision shown before this is refused: the streamer looks again first."""
+        self.broadcaster_id = str(broadcaster_id or '')
+        self.session += 1
+        self._write_refused = False
+        self.ledger.changed()
+
+    def identity(self) -> Identity:
+        granted = self.granted_scopes
+        return Identity(
+            broadcaster_id=self.broadcaster_id, client_id=self.client_id or '',
+            reward_id=getattr(self.settings, 'channel_points_reward_id', '') or '',
+            reward_managed=bool(getattr(self.settings, 'channel_points_reward_managed', False)),
+            can_manage=bool(granted is not None and has_scope(granted, MANAGE_SCOPE) and not self._write_refused),
+            session=self.session)
+
+    def status_of(self, row: Redemption, request_present: bool | None = True) -> PointsStatus:
+        return points_status(row, self.identity(), request_present=request_present)
 
     # Availability -------------------------------------------------------------------------
     def provider(self) -> str:
@@ -789,6 +1099,7 @@ class ChannelPoints:
         request_id = getattr(reply, 'request_id', None)
         after = self.ledger.get(item.key)
         if request_id is not None and after is not None and after.request_id == request_id:
+            self.ledger.changed()           # admitted (in the request's own transaction)
             self.reconcile()
             return self._reply(item, str(reply), admitted=True)
         if after is not None and after.intake != 'received':
@@ -837,10 +1148,7 @@ class ChannelPoints:
         """Before Clear Pending or Remove: how the points of these requests would be handled, so
         the confirmation can say it. Changes nothing."""
         out = {'refund': 0, 'external': 0, 'held': 0}
-        for request_id in request_ids:
-            row = self.ledger.for_request(request_id)
-            if row is None:
-                continue
+        for row in self.ledger.for_requests(request_ids).values():
             if not row.managed:
                 # Recorded as 'external' when admitted: Spindle never refunds a reward it did not
                 # create, so the streamer is told it stays theirs to handle in Twitch.
@@ -866,7 +1174,12 @@ class ChannelPoints:
                 return
             now = now or _now()
             helix = RewardsHelix(client)
+            account = str(getattr(client, 'user_id', '') or '')
             for item in self.ledger.due(now):
+                if account and item.broadcaster_id != account:
+                    # Taken on another Twitch account: it waits, untouched, for a connection as that
+                    # account (another account's token can never change it).
+                    continue
                 if item.client_id and self.client_id and item.client_id != self.client_id:
                     self.ledger.ask_streamer(item.key, 'It came in under another Twitch Client ID, which Spindle no '
                                                        'longer uses, so Spindle cannot change it.')
@@ -984,8 +1297,54 @@ class ChannelPoints:
         return True
 
     def _permission_lost(self, sentence: str) -> None:
+        self._write_refused = True
         self.disable(sentence)
+        self.ledger.changed()
 
     # The streamer's decisions -------------------------------------------------------------
-    def streamer_decides(self, key, decision: str) -> bool:
-        return self.ledger.streamer_decides(key, decision)
+    def streamer_decides(self, key, decision: str, *, shown_points: str, shown_version: int,
+                         identity: Identity) -> Decision:
+        """The streamer's choice ('refund', 'fulfil' or 'leave') for a redemption, as the interface
+        showed it: its points state and version, and the identity it was shown under. Refused, with
+        nothing changed, when the row or the identity changed since (a stale dialog, a reconnect,
+        another account, Client ID or reward), or when the choice is not valid for the row now
+        (external rewards, a write in flight). Applied as a compare-and-set in SQLite and sent by
+        the outbox like any other change; never evidence that the song was delivered."""
+        if decision not in ('refund', 'fulfil', 'leave'):
+            raise ValueError(decision)
+        row = self.ledger.get(key)
+        if row is None:
+            return Decision(False, 'Spindle no longer has this redemption, so nothing was changed.')
+        current = self.identity()
+        if identity != current:
+            return Decision(False, 'Your Twitch connection, account, permission or reward changed since this was '
+                                   'shown, so nothing was changed. Look at it again.')
+        if row.points != shown_points or row.version != int(shown_version):
+            if _already(row, decision):
+                return Decision(True, 'That was already done; nothing more was changed.')
+            return Decision(False, 'This redemption changed since it was shown, so nothing was changed. Look at it '
+                                   'again.')
+        status = points_status(row, current)
+        if decision not in status.actions:
+            return Decision(False, f'Spindle cannot do that for this redemption now: {status.sentence}')
+        done = self.ledger.decide(key, decision, expect_points=shown_points, expect_version=row.version,
+                                  broadcaster_id=current.broadcaster_id, client_id=current.client_id,
+                                  check_first=row.writes > 0)
+        if not done:
+            return Decision(False, 'This redemption changed since it was shown, so nothing was changed. Look at it '
+                                   'again.')
+        pts = f'{row.cost} points' if row.cost else 'the points'
+        return Decision(True, {
+            'refund': f'Returning the {pts} to @{row.user_name or "the viewer"} in Twitch.',
+            'fulfil': f'Completing the redemption of @{row.user_name or "the viewer"} in Twitch.',
+            'leave': 'Left to you: Spindle no longer changes this redemption.',
+        }[decision], changed=True)
+
+
+def _already(row: Redemption, decision: str) -> bool:
+    """The row already shows the effect of this choice (a repeated click, a replay)."""
+    if decision == 'leave':
+        return row.points == 'left_to_streamer'
+    word = 'fulfil' if decision == 'fulfil' else 'refund'
+    done = 'fulfilled' if decision == 'fulfil' else 'refunded'
+    return row.points == done or (row.points.startswith(word + '_') and row.reason.startswith(STREAMER_CHOICE))

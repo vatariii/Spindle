@@ -470,6 +470,7 @@ class TwitchClient:
         rewards = self.rewards
         rewards.granted_scopes, rewards.broadcaster_type = self.granted_scopes, self.broadcaster_type
         rewards.client_id = self.client_id
+        rewards.session_started(str(self.user_id or ''))    # decisions shown before this connection are refused
         state = rewards.availability()
         if not state.can_admit:
             if state.state != 'off':

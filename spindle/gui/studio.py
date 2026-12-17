@@ -12,6 +12,7 @@ from . import data as requests_data, fonts, icons
 from .atmosphere import qcolor
 from .covers import CoverView, placeholder, rounded
 from .data import action_text, duration_text, player_of
+from .points_attention import PointsAttention, RequestPointsLine
 from .theme import TEXT
 from .thread import ACTION_LABELS, VIEW_ROLE, RequestModel, request_menu, spoken, status_tone
 from .widgets import (Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox, rule, text,
@@ -578,6 +579,8 @@ class Inspector(Panel):
         col.addWidget(self.journey_title)
         self.journey = Journey(tokens)
         col.addWidget(self.journey)
+        self.points_line = RequestPointsLine(ctx)       # Channel Points: this request's points, if paid
+        col.addWidget(self.points_line)
         col.addStretch(1)
         self.buttons = {}
         # Action rows wrap when the panel is narrow, so no button is ever cut off.
@@ -615,6 +618,7 @@ class Inspector(Panel):
                   self.journey, self.note):
             w.setVisible(has)
         self.empty.setVisible(not has)
+        self.points_line.show_request(v)
         for name, b in self.buttons.items():
             b.setVisible(has and name in v.actions)
             if has and name in v.actions:
@@ -871,7 +875,14 @@ class StudioPage(QWidget):
         self.inspector = Inspector(ctx)
         self.inspector.setMinimumWidth(360)
         self.inspector.setMaximumWidth(440)
-        outer.addWidget(self.inspector)
+        # Channel Points redemptions that need the streamer: one line under the inspector, shown in
+        # its place on request (hidden while Channel Points are off and nothing needs attention).
+        right = vbox(spacing=8)
+        right.addWidget(self.inspector, 1)
+        self.points_attention = PointsAttention(ctx, companion=self.inspector)
+        right.addWidget(self.points_attention)
+        outer.addLayout(right)
+        self.table.selected.connect(lambda _v: self.points_attention.collapse())   # the request's details again
         self.table.selected.connect(self.inspector.show_view)
         self.current_tab = 'next'
         self.tab_buttons['next'].setChecked(True)
