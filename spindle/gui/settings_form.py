@@ -31,8 +31,58 @@ TWITCH_NOTE = ('Connect a Twitch application registered as a Public Client. Spin
 BROADCASTER_NOTE = ('The broadcaster has unlimited requests and no cooldown. Viewer and moderator limits still apply.')
 ROLE_NOTE = ('Taken from the badges Twitch sends with each message, never from what a viewer types. A VIP who is '
              'also a subscriber gets the VIP value where one is set. The broadcaster has no limits.')
-LIVE_NOTE = ("Viewers' requests are taken only while Twitch says your stream is live. While Spindle cannot tell, "
-             'requests wait and chat is told why. You can still add requests from Spindle to test.')
+PRECEDENCE_NOTE = ('Which limits a request follows, from the badges Twitch sends with each message (never from what a '
+                   'viewer types), first match wins: the broadcaster has no request limit or cooldown; a VIP uses the '
+                   'VIP values; a subscriber uses the subscriber values; everyone else, moderators included, uses '
+                   'the values above. "Same as everyone" uses everyone\'s value, and a VIP who is also a subscriber '
+                   'falls back to the subscriber value. Song length, explicit songs and the blocklist apply to '
+                   'everyone, the broadcaster included.')
+# What each explicit-song choice does with each music service's labels (spindle.matching).
+EXPLICIT_EFFECT = {
+    ('allow', 'apple_music'): 'Apple Music: every song can be requested.',
+    ('allow', 'spotify'): 'Spotify: every song can be requested.',
+    ('no_explicit', 'apple_music'): ('Apple Music: songs marked explicit are refused, and so are songs Apple Music '
+                                     'gives no label. A clean version of the same song is used when there is one.'),
+    ('no_explicit', 'spotify'): ('Spotify: songs Spotify marks explicit are refused. Spotify does not mark songs as '
+                                 'clean, so every other song is taken.'),
+    ('clean_only', 'apple_music'): 'Apple Music: only songs Apple Music marks clean (clean versions included) are taken.',
+    ('clean_only', 'spotify'): ('Spotify does not mark songs as clean, so every Spotify request is refused while this '
+                                'is chosen.'),
+}
+
+
+def explicit_effect(policy: str, provider: str) -> str:
+    return EXPLICIT_EFFECT.get((policy, provider), EXPLICIT_EFFECT.get((policy, 'apple_music'), ''))
+
+
+def role_summary(settings) -> str:
+    """The limits in force for each kind of viewer, worked out by Settings.limits_for (the same
+    function chat requests use), so what is shown is what happens."""
+    def say(limits):
+        n, wait = limits
+        return f'{n} waiting, {wait} s cooldown' if wait else f'{n} waiting, no cooldown'
+    parts = [f'Everyone: {say(settings.limits_for(()))}',
+             f'subscribers: {say(settings.limits_for(("subscriber",)))}',
+             f'VIPs: {say(settings.limits_for(("vip",)))}',
+             f'subscribed VIPs: {say(settings.limits_for(("subscriber", "vip")))}',
+             'broadcaster: no limit']
+    return 'In effect: ' + '; '.join(parts) + '.'
+
+
+def live_summary(settings, stream_live) -> str:
+    """What Only while live does right now, in words that never promise a refused request will wait."""
+    if not getattr(settings, 'live_only', False):
+        return ''
+    if stream_live is True:
+        return "Now: the stream is live, so viewers' requests are taken."
+    if stream_live is False:
+        return "Now: the stream is offline, so viewers' requests are refused."
+    return "Now: Spindle cannot tell yet whether the stream is live, so viewers' requests are refused until it can."
+
+LIVE_NOTE = ("Viewers' requests are taken only while Twitch says your stream is live. Offline, they are refused and "
+             'chat is told requests open when the stream is live. While Spindle cannot tell yet (just connected, or '
+             'Twitch did not answer), they are refused too and chat is told why; nothing is kept to send later, so '
+             'viewers ask again. Your own requests, in chat or from Spindle, are always taken.')
 SAME = 'Same as everyone'
 EXPLICIT_NOTE = ('Uses the explicit label Apple Music or Spotify gives each recording. It does not check lyrics, and '
                  'an unlabelled song can still contain explicit content. Spotify only labels explicit songs, so "Only '
@@ -276,12 +326,13 @@ class CoreSettingsForm(QObject):
             'requests_enabled', 'native_queue_enabled', 'protect_foreground', 'background_delivery_alpha',
             'allow_focus_handoff', 'live_only', 'explicit_policy', 'allow_explicit', *ROLE_SPINS))
 
-    # Rows: (group, key, title, description, widget)
+    # Rows: (group, key, title, description, widget). A row without a widget only explains.
     def rows(self):
         return [
             ('twitch', 'client', 'Twitch Client ID', TWITCH_NOTE, self.client),
             ('rules', 'enabled', 'Allow song requests in chat',
              'Viewers can use !sr in chat. Moderators can still turn requests on and off with !sr on/off.', self.enabled),
+            ('rules', 'live_only', 'Only while live', LIVE_NOTE, self.live_only),
             ('rules', 'max_queue', 'Max pending songs', 'Requests stop being accepted when this many are waiting.',
              self.max_queue),
             ('rules', 'per_viewer', 'Per viewer', 'How many songs one viewer can have waiting at once.',
@@ -289,6 +340,7 @@ class CoreSettingsForm(QObject):
             ('rules', 'cooldown', 'Request cooldown', 'Time a viewer waits between requests. ' + BROADCASTER_NOTE,
              self.cooldown),
             ('rules', 'duration', 'Max song length', 'Longer songs are declined in chat.', self.duration),
+            ('rules', 'roles', 'Subscriber and VIP limits', PRECEDENCE_NOTE, None),
             ('rules', 'sub_per_viewer', 'Subscribers: per viewer', 'How many songs a subscriber can have waiting. '
              + ROLE_NOTE, self.role_spins['subscriber_max_per_viewer']),
             ('rules', 'sub_cooldown', 'Subscribers: cooldown', 'Time a subscriber waits between requests.',
@@ -297,7 +349,6 @@ class CoreSettingsForm(QObject):
              self.role_spins['vip_max_per_viewer']),
             ('rules', 'vip_cooldown', 'VIPs: cooldown', 'Time a VIP waits between requests.',
              self.role_spins['vip_cooldown_seconds']),
-            ('rules', 'live_only', 'Only while live', LIVE_NOTE, self.live_only),
             ('rules', 'explicit', 'Explicit songs', EXPLICIT_NOTE, self.explicit),
             ('delivery', 'native', 'Automatically add Twitch requests to Apple Music Up Next',
              'No approval step: requests go to Apple Music in the order they arrive.', self.native_queue_enabled),
@@ -308,3 +359,10 @@ class CoreSettingsForm(QObject):
             ('delivery', 'alpha', 'Background delivery',
              'Add requests while another app is in front. ' + ALPHA_NOTE, self.background_alpha),
         ]
+
+    def preview(self, settings):
+        """A copy of ``settings`` with the form's edits applied (never saved): what Spindle would do."""
+        from copy import copy
+        probe = copy(settings)
+        self.apply_to(probe)
+        return probe

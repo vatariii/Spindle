@@ -10,10 +10,10 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QSpinBox, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QGridLayout, QListWidget, QListWidgetItem, QSpinBox, QWidget
 
 from . import fonts
-from .widgets import Switch, button, hbox, text, vbox
+from .widgets import Switch, button, flow_row, hbox, text, vbox
 
 EXPLAIN = ('Viewers redeem a reward and type a song; it joins the same queue as !sr and follows the same rules '
            'and blocklist. Apple Music only. With a reward Spindle created, Spindle completes the redemption once the '
@@ -44,6 +44,60 @@ def reward_line(reward: dict) -> str:
         flags.append('skips the reward queue, so points cannot be returned')
     tail = f'  ·  {"; ".join(flags)}' if flags else ''
     return f'{reward.get("title") or "Untitled reward"} — {reward.get("cost", 0)} points ({who}){tail}'
+
+
+# The facts shown about the reward, in order. Never a token, an account or reward ID, or a secret.
+FACTS = (('channel', 'Your channel'), ('service', 'Music service'), ('permission', 'Twitch permission'),
+         ('reward', 'Reward'), ('owner', 'Who manages it'), ('cost', 'Cost'), ('refund', 'Points if not played'))
+
+
+def reward_facts(settings, *, provider: str, broadcaster_type=None, granted_scopes=None, reward=None) -> dict:
+    """Plain answers for the facts above, from what is known now. ``broadcaster_type`` and
+    ``granted_scopes`` None: not known until Twitch is connected. ``reward``: the chosen reward as
+    Twitch last listed it in this session, if it was."""
+    from ..channel_points import ELIGIBLE_BROADCASTER_TYPES, MANAGE_SCOPE, has_scope
+    facts = {}
+    if broadcaster_type is None:
+        facts['channel'] = 'Not known until Twitch is connected. Channel Points need an Affiliate or Partner channel.'
+    elif broadcaster_type in ELIGIBLE_BROADCASTER_TYPES:
+        facts['channel'] = f'{broadcaster_type.capitalize()} channel: Channel Points are available.'
+    else:
+        facts['channel'] = 'Not an Affiliate or Partner channel, so Channel Points are not available. Chat requests work.'
+    facts['service'] = ('Apple Music: Channel Points requests work.' if provider == 'apple_music' else
+                        'Apple Music only. Requests go to another service now, so Channel Points requests are off.')
+    scope = points_scope(settings)
+    what = ('manage redemptions (complete and refund)' if scope == MANAGE_SCOPE else 'read redemptions')
+    if granted_scopes is None:
+        given = 'known once Twitch is connected'
+    else:
+        given = 'allowed' if has_scope(granted_scopes, scope) else 'not allowed yet'
+    facts['permission'] = f'{what.capitalize()}: {given}.'
+    chosen = bool(settings.channel_points_reward_id)
+    facts['reward'] = (f'"{settings.channel_points_reward_title or "Untitled reward"}"' if chosen else
+                       'None chosen yet.')
+    managed = bool(settings.channel_points_reward_managed)
+    if not chosen:
+        facts['owner'] = 'Choose a reward to see who manages it.'
+    elif managed:
+        facts['owner'] = 'Created by Spindle, so Spindle can complete its redemptions or return the points.'
+    else:
+        facts['owner'] = ('Created elsewhere, so read only: Spindle takes the request, and you complete or refund it '
+                          'in Twitch.')
+    cost = reward.get('cost') if isinstance(reward, dict) else None
+    facts['cost'] = (f'{int(cost):,} points' if isinstance(cost, int) and not isinstance(cost, bool) else
+                     'Shown after Show my rewards.' if chosen else '')
+    skips = isinstance(reward, dict) and bool(reward.get('skips_queue'))
+    if not chosen:
+        facts['refund'] = ''
+    elif skips:
+        facts['refund'] = 'This reward skips the reward queue, so its points cannot be returned.'
+    elif not managed:
+        facts['refund'] = 'Spindle never refunds a reward it did not create. Refund it in Twitch if you want to.'
+    elif settings.channel_points_auto_refund:
+        facts['refund'] = 'Returned automatically when Spindle provably did not place the song.'
+    else:
+        facts['refund'] = 'Left in your Twitch reward queue for you to complete or refund.'
+    return facts
 
 
 class _Bridge(QObject):
@@ -79,7 +133,21 @@ class ChannelPointsSection:
         self.state = text('', 'small', 'muted', wrap=True)
         self.state.setAccessibleName('Channel Points status')
         col.addWidget(self.state)
-        actions = hbox(spacing=10)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(1, 1)
+        self.facts = {}
+        for row, (key, label) in enumerate(FACTS):
+            name = text(label, 'small', 'faint')
+            value = text('', 'small', None, wrap=True)
+            value.setAccessibleName(label)
+            grid.addWidget(name, row, 0, Qt.AlignmentFlag.AlignTop)
+            grid.addWidget(value, row, 1)
+            self.facts[key] = (name, value)
+        col.addLayout(grid)
+        self._rewards = {}              # reward id -> what Twitch listed this session (memory only)
+        actions_box, actions = flow_row(10)       # wraps at the minimum window size
         self.allow_button = button('Allow on Twitch…', 'primary', icon='twitch')
         self.allow_button.setToolTip('Sign in to Twitch again to give Spindle the Channel Points permission')
         self.allow_button.clicked.connect(self.allow)
@@ -101,10 +169,9 @@ class ChannelPointsSection:
         self.create_button.clicked.connect(self.create)
         for widget in (self.allow_button, self.reconnect_button, self.load_button):
             actions.addWidget(widget)
-        actions.addStretch(1)
         actions.addWidget(self.cost)
         actions.addWidget(self.create_button)
-        col.addLayout(actions)
+        col.addWidget(actions_box)
         self.list = QListWidget()
         self.list.setAccessibleName('Rewards of your channel')
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -174,6 +241,23 @@ class ChannelPointsSection:
                                 + (' (created by Spindle)' if s.channel_points_reward_managed else ' (read only)'))
         else:
             self.chosen.setText('No reward chosen yet.' if on else '')
+        self._show_facts(points, client, granted)
+
+    def _show_facts(self, points, client, granted):
+        """What is known about the reward, read only: nothing here saves or asks Twitch."""
+        s = self.settings
+        provider = points.provider() if points is not None else (
+            self.ctx.active_provider() if hasattr(self.ctx, 'active_provider') else 'apple_music')
+        kind = getattr(client, 'broadcaster_type', None) if client is not None else None
+        if kind is None and points is not None:
+            kind = points.broadcaster_type
+        facts = reward_facts(s, provider=provider, broadcaster_type=kind, granted_scopes=granted,
+                             reward=self._rewards.get(s.channel_points_reward_id))
+        for key, (name, value) in self.facts.items():
+            sentence = facts.get(key, '')
+            value.setText(sentence)
+            name.setVisible(bool(sentence))
+            value.setVisible(bool(sentence))
 
     def _save(self):
         try:
@@ -265,6 +349,7 @@ class ChannelPointsSection:
             return
         if what == 'list':
             self.list.clear()
+            self._rewards = {str(r.get('id') or ''): r for r in result if isinstance(r, dict)}
             for reward in result:
                 item = QListWidgetItem(reward_line(reward))
                 item.setToolTip(reward_line(reward))
@@ -276,6 +361,8 @@ class ChannelPointsSection:
                 self.state.setText('Your channel has no custom rewards yet. Create one here, or in Twitch.')
             return
         if what == 'create':
+            if isinstance(result, dict):
+                self._rewards[str(result.get('id') or '')] = result
             self._use(result)
             self.ctx.log(f'Created the Channel Points reward "{result.get("title")}".')
 

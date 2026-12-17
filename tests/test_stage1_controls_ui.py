@@ -75,12 +75,12 @@ def test_blocklist_section_adds_finds_and_removes(qapp, window):
     section.reason.setText('too loud')
     section.add()
     assert section.state.text() == 'Blocked artist Loud Band.'
-    assert section.list.count() == 1 and 'too loud' in section.list.item(0).text()
+    assert section.model.rowCount() == 1 and 'too loud' in section.model.lines()[0]
     assert window.blocklist.rules()[0].added_by == 'Spindle'
     section.find.setText('nothing like it')
-    assert section.list.count() == 0
+    assert section.model.rowCount() == 0
     section.find.clear()
-    section.list.item(0).setSelected(True)
+    assert section.select_rule('artist', 'loud band')
     section.remove_selected()
     assert window.blocklist.rules() == [] and section.count.text() == 'Nothing blocked'
 
@@ -109,14 +109,17 @@ def test_blocklist_section_song_and_viewer_need_enough_to_be_exact(qapp, window)
 
 def test_a_chat_block_shows_up_in_settings(qapp, window):
     section = window.settings_page.blocklist_section
+    window.show_page('settings')       # Stage 2: the list is drawn while it can be seen
     window.engine.handle('m1', 'mod1', '!block artist Chat Band', is_moderator=True)
     pump(qapp)
-    assert section.list.count() == 1 and 'moderator mod1' in section.list.item(0).text()
+    assert section.model.rowCount() == 1 and 'moderator mod1' in section.model.lines()[0]
 
 
 def test_many_changes_in_a_row_rebuild_the_list_once(qapp, window, monkeypatch):
     # The stress run found each change queued its own full rebuild: 2,000 rules took seconds.
     section = window.settings_page.blocklist_section
+    window.show_page('settings')       # Stage 2: hidden, nothing is redrawn (test_stage2_settings)
+    pump(qapp)
     rebuilds = []
     original = section.refresh
     monkeypatch.setattr(section, 'refresh', lambda: (rebuilds.append(1), original()))
@@ -124,10 +127,10 @@ def test_many_changes_in_a_row_rebuild_the_list_once(qapp, window, monkeypatch):
         window.blocklist.add('artist', f'Bulk Band {i}', added_by='test')
     pump(qapp)
     assert len(rebuilds) == 1
-    assert section.list.count() == 40
+    assert section.model.rowCount() == 40
     window.blocklist.add('artist', 'One More Band', added_by='test')      # a later change still shows
     pump(qapp)
-    assert len(rebuilds) == 2 and section.list.count() == 41
+    assert len(rebuilds) == 2 and section.model.rowCount() == 41
 
 
 def test_role_limit_fields_round_trip_same_as_everyone(qapp, window):

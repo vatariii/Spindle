@@ -17,17 +17,23 @@ from .settings_form import CoreSettingsForm
 from .theme import TEXT
 from .widgets import Panel, Segmented, Switch, button, clear_scroll, hbox, text, vbox
 
-GROUPS = (('twitch', 'Twitch', 'twitch', 'Connect Spindle to your channel.'),
-          ('music', 'Music service', 'play', 'Where requests go: Apple Music, or Spotify with your own Spotify app.'),
+# (key, title, icon, description), in the order shown. Other sections add their own groups here and
+# build into them with ``XSection(ctx, group, Row)``.
+GROUPS = (('music', 'Music service', 'play', 'Where requests go: Apple Music, or Spotify with your own Spotify app.'),
+          ('twitch', 'Twitch', 'twitch', 'Connect Spindle to your channel.'),
+          ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
           ('rules', 'Request rules', 'rules', 'Who can request, how often and how long songs can be.'),
           ('blocklist', 'Blocklist', 'close', 'Artists, songs and viewers whose requests are not taken.'),
           ('points', 'Channel Points', 'twitch', 'Song requests viewers redeem with channel points. Off by default.'),
-          ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
-          ('appearance', 'Appearance and artwork', 'appearance', 'How Spindle looks and how the current cover behaves.'),
+          ('appearance', 'Appearance', 'appearance', 'How Spindle looks, and how the current cover behaves.'),
           ('diagnostics', 'Diagnostics and about', 'folder', 'Reports for troubleshooting, and credits.'))
 
 
 class Row(QWidget):
+    """One setting: its name, what it does, and its control on the right. A row without a control
+    only explains, and its words use the full width. ``set_detail`` adds a line that states what
+    the setting does right now (worked out, never a promise)."""
+
     def __init__(self, title: str, description: str, control: QWidget | None, fixed: str = '', parent=None):
         super().__init__(parent)
         self.search_text = (title + ' ' + description + ' ' + fixed).lower()
@@ -36,9 +42,13 @@ class Row(QWidget):
         t = text(title, 'body_strong', wrap=True)
         col.addWidget(t)
         self.title_label, self.description_label, self._fixed = t, None, fixed
+        self.detail_label = None
+        self._col = col
+        self._narrow = control is not None or bool(fixed)
         if description:
             d = text(description, 'small', 'muted', wrap=True)
-            d.setMaximumWidth(560)
+            if control is not None or fixed:
+                d.setMaximumWidth(560)      # leaves the control room; an explanation row reads full width
             col.addWidget(d)
             self.description_label = d
         line.addLayout(col, 1)
@@ -49,12 +59,67 @@ class Row(QWidget):
         elif fixed:
             line.addWidget(text(fixed, 'small', 'faint'), 0, Qt.AlignmentFlag.AlignVCenter)
 
+    def set_detail(self, value: str) -> None:
+        if self.detail_label is None:
+            if not value:
+                return
+            self.detail_label = text('', 'small', None, wrap=True)
+            if self._narrow:
+                # Wrapped labels in one column must share a width, or Qt sizes them for the wider one.
+                self.detail_label.setMaximumWidth(560)
+            self.detail_label.setAccessibleName(self.title_label.text() + ': in effect')
+            self._col.addWidget(self.detail_label)
+        self.detail_label.setText(value)
+        self.detail_label.setVisible(bool(value))
+
     def reword(self, title: str, description: str) -> None:
         """Say the same setting in another service's words (search follows the new words)."""
         self.title_label.setText(title)
         if self.description_label is not None:
             self.description_label.setText(description)
         self.search_text = (title + ' ' + description + ' ' + self._fixed).lower()
+
+
+class Disclosure(QWidget):
+    """A heading that shows or hides what is under it (instructions that matter only sometimes).
+    Keyboard: Tab to the heading, Space or Enter to open or close it."""
+
+    toggled = Signal(bool)
+
+    def __init__(self, title: str, body: QWidget, expanded: bool = False, parent=None):
+        super().__init__(parent)
+        col = vbox(self, (0, 0, 0, 0), 8)
+        self.title = title
+        self.button = QPushButton()
+        self.button.setProperty('kind', 'quiet')
+        self.button.setCheckable(True)
+        self.button.setFont(fonts.font('body_strong'))
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.setStyleSheet('text-align: left;')
+        self.button.toggled.connect(self._toggled)
+        col.addWidget(self.button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.body = body
+        col.addWidget(body)
+        self.user_choice = None           # set once the streamer opens or closes it themselves
+        self.button.clicked.connect(lambda on: setattr(self, 'user_choice', bool(on)))
+        self.set_expanded(expanded)
+
+    def _toggled(self, on: bool):
+        self.body.setVisible(on)
+        self.button.setText(('▾  ' if on else '▸  ') + self.title)
+        self.button.setAccessibleName(self.title + (' (open)' if on else ' (closed)'))
+        self.button.setAccessibleDescription('Hides the instructions' if on else 'Shows the instructions')
+        self.toggled.emit(on)
+
+    def set_expanded(self, on: bool) -> None:
+        if self.button.isChecked() != on:
+            self.button.setChecked(on)
+        else:
+            self._toggled(on)
+
+    @property
+    def expanded(self) -> bool:
+        return self.button.isChecked()
 
 
 # The delivery rows that act on Apple Music only, and the main switch's words per service.
@@ -188,6 +253,7 @@ class SettingsPage(QWidget):
             row = Row(title, description, widget)
             self.form_rows[key] = row
             self.groups[group_key].add(row)
+        self.form.edited.connect(self._show_rule_details)
 
         # Twitch extras.
         twitch = self.groups['twitch']
@@ -215,7 +281,7 @@ class SettingsPage(QWidget):
         from .points_settings import ChannelPointsSection
         self.points_section = ChannelPointsSection(ctx, self.groups['points'], Row)
 
-        # Appearance and artwork (applies at once).
+        # Appearance (applies at once).
         appearance = self.groups['appearance']
         self.animated = Switch()
         self.animated.setChecked(prefs.animated_artwork)
@@ -323,7 +389,8 @@ class SettingsPage(QWidget):
         right.addSpacing(16)
         outer.addLayout(right, 1)
         self.form.edited.connect(self._edited)
-        self.nav_buttons['twitch'].setChecked(True)
+        self.nav_buttons[GROUPS[0][0]].setChecked(True)
+        self._show_rule_details()
         self.scroll.verticalScrollBar().valueChanged.connect(self._sync_nav)
 
     # ------------------------------------------------------------------ behaviour
@@ -424,6 +491,22 @@ class SettingsPage(QWidget):
 
     def refresh_music(self):
         self.music_section.refresh()
+        self._show_rule_details()
+
+    def _show_rule_details(self):
+        """Under the request rules: what the limits, Only while live and the explicit choice do right now,
+        worked out from the form as it stands (the same functions requests use). Reads only."""
+        from .settings_form import explicit_effect, live_summary, role_summary
+        probe = self.form.preview(self.ctx.settings)
+        rows = self.form_rows
+        if 'roles' in rows:
+            rows['roles'].set_detail(role_summary(probe))
+        if 'live_only' in rows:
+            engine = getattr(self.ctx, 'engine', None)
+            rows['live_only'].set_detail(live_summary(probe, getattr(engine, 'stream_live', None)))
+        if 'explicit' in rows:
+            provider = self.ctx.active_provider() if hasattr(self.ctx, 'active_provider') else 'apple_music'
+            rows['explicit'].set_detail(explicit_effect(self.form.explicit.value(), provider))
 
     def refresh(self):
         self.flush()
@@ -434,6 +517,7 @@ class SettingsPage(QWidget):
         self.connect_button.setVisible(not connected)
         self.disconnect_button.setVisible(connected or self.ctx.twitch_has_login())
         self.points_section.refresh()
+        self._show_rule_details()
         self.motion_status.setText('Current cover: ' + self.ctx.session.status())
         QTimer.singleShot(0, self._update_cache_label)
 
