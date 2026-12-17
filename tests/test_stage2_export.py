@@ -310,9 +310,14 @@ def test_reader_never_sees_a_partial_file_and_no_temporary_file_is_left(chosen):
             song = Track(title, 'Wren Calloway', 'Quiet Pier', 201000, '1', playing=True)
             publish(export, track=song, details=None, requests=[view(title)])
             time.sleep(0.002)
+        def last_title():
+            try:                              # this thread reads too: it may meet a swap in progress
+                return json.loads((out(chosen) / STATE).read_text(encoding='utf-8'))['now_playing']['title']
+            except OSError:
+                return None
+
         deadline = time.monotonic() + 20
-        while time.monotonic() < deadline and not (export.idle() and json.loads(
-                (out(chosen) / STATE).read_text(encoding='utf-8'))['now_playing']['title'] == titles[-1].strip()):
+        while time.monotonic() < deadline and not (export.idle() and last_title() == titles[-1].strip()):
             time.sleep(0.01)
     finally:
         stop.set()
