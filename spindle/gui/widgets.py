@@ -93,7 +93,7 @@ QDialog {{ background: {base}; }}
 QFrame[panel="true"] {{ background: {panel}; border: 1px solid {hair}; border-radius: 12px; }}
 QFrame[rule="true"] {{ background: {hair}; border: none; max-height: 1px; min-height: 1px; }}
 QCheckBox {{ spacing: 9px; color: {text}; }}
-'''
+''' + theme.focus_rules(tk)   # last: a visible focus ring on every kind
 
 
 def text(value: str = '', role: str = 'body', tone: str | None = None, wrap: bool = False,

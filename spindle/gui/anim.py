@@ -64,3 +64,63 @@ class MotionHub(QObject):
 
 
 MOTION = MotionHub()
+
+
+class Transition(QObject):
+    """One interruptible transition with a stable end: a track change, a crossfade, a fade.
+
+    ``start()`` while it runs replaces the running one (from where the value is now, never a
+    second animation alongside it); ``finish()`` jumps to the end at once (hide, close, a newer
+    state that needs no motion). With motion reduced, or ``visible()`` false, the end is applied
+    immediately and nothing runs. The animation object is kept and reused: no timer is left over."""
+
+    def __init__(self, parent, duration: int, on_value, *, visible=None, on_done=None,
+                 easing=QEasingCurve.Type.OutCubic):
+        super().__init__(parent)
+        self.duration = duration
+        self.on_value = on_value
+        self.on_done = on_done
+        self.visible = visible
+        self.value = 1.0
+        self.end = 1.0
+        self._animation = QVariantAnimation(self)
+        self._animation.setEasingCurve(easing)
+        self._animation.valueChanged.connect(self._step)
+        self._animation.finished.connect(self._finished)
+
+    @property
+    def running(self) -> bool:
+        return self._animation.state() == QVariantAnimation.State.Running
+
+    def _step(self, v):
+        self.value = float(v)
+        self.on_value(self.value)
+
+    def _finished(self):
+        self.value = self.end
+        self.on_value(self.end)
+        if self.on_done:
+            self.on_done()
+
+    def start(self, start: float | None = None, end: float = 1.0):
+        """Animate from ``start`` (default: where the value is now) to ``end``."""
+        self.end = float(end)
+        begin = self.value if start is None else float(start)
+        if self.running:
+            self._animation.stop()
+        shown = self.visible() if self.visible is not None else True
+        if MOTION.reduced or self.duration <= 0 or not shown or begin == self.end:
+            self._finished()
+            return
+        self.value = begin
+        self.on_value(begin)
+        self._animation.setStartValue(begin)
+        self._animation.setEndValue(self.end)
+        self._animation.setDuration(self.duration)
+        self._animation.start()
+
+    def finish(self):
+        """Stop now and show the end state."""
+        if self.running:
+            self._animation.stop()
+        self._finished()

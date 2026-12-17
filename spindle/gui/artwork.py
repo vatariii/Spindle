@@ -109,6 +109,7 @@ class ArtworkSession(QObject):
         self._still = None
         self._still_pending = False
         self._still_provider = None   # whose cover the still is ('spotify' covers are forgotten on disconnect)
+        self._still_serial = 0        # a new still (or none): a palette read from an older one is dropped
         self._album_artist = ''
         self._requested_key = None
         self._palette = theme.NEUTRAL
@@ -174,6 +175,11 @@ class ArtworkSession(QObject):
         key = details.get('key')
         if key != self._key:
             return
+        # The key is the song's words only: a late answer from another provider's session (a
+        # Spotify cover arriving after a switch to an Apple Music song of the same name, or the
+        # reverse) must not become this song's cover.
+        if (details.get('provider') or 'apple_music') != getattr(self.track, 'provider', 'apple_music'):
+            return
         self._album_artist = details.get('album_artist') or ''
         image = image_from_bytes(details.get('thumbnail'))
         if image is not None and (self._still_pending or self._still_key != key or self._still is None):
@@ -195,6 +201,7 @@ class ArtworkSession(QObject):
         self._still = None
         self._still_key = None
         self._still_provider = None
+        self._still_serial += 1
         self._still_pending = self._key is not None
         self._extract_timer.stop()
         self.stillChanged.emit()
@@ -323,6 +330,7 @@ class ArtworkSession(QObject):
         self._still_key = key
         self._still = image
         self._still_provider = getattr(self.track, 'provider', 'apple_music') if image is not None else None
+        self._still_serial += 1
         self._still_pending = False
         self.stillChanged.emit()
         if image is None or self._from_spotify():
@@ -335,7 +343,7 @@ class ArtworkSession(QObject):
         if self._still is None:
             return
         try:
-            self._pool.submit(self._extract, self._still_key, QImage(self._still))
+            self._pool.submit(self._extract, (self._still_key, self._still_serial), QImage(self._still))
         except RuntimeError:
             pass   # shutting down
 
@@ -351,6 +359,10 @@ class ArtworkSession(QObject):
 
     @Slot(object, object)
     def _on_extracted(self, key, palette):
+        if isinstance(key, tuple) and len(key) == 2 and isinstance(key[1], int):
+            key, serial = key           # from the worker: (song key, still serial)
+            if serial != self._still_serial or self._still_provider == 'spotify' or self._from_spotify():
+                return   # a newer still (or none) since, or a Spotify cover: never coloured from
         if key != self._still_key:
             return   # a newer cover has arrived since
         self._palette = palette

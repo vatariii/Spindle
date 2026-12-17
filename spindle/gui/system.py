@@ -1,6 +1,7 @@
 """Small Windows integrations for the presentation layer. All are best effort.
 
-None of these activate, focus or move another application's window.
+None of these activate, focus or move another application's window, and none installs a global
+hook: system preferences are read when asked and again when Qt reports a theme change.
 """
 from __future__ import annotations
 
@@ -16,14 +17,14 @@ DWMWA_SYSTEMBACKDROP_TYPE = 38
 def system_reduces_motion() -> bool:
     """Windows "Animation effects" is off (Settings > Accessibility > Visual effects)."""
     if sys.platform != 'win32':
-        return False
+        return bool(qt_reduces_motion())      # elsewhere: Qt's reading of the system preference
     try:
         enabled = ctypes.c_int(1)
         if ctypes.windll.user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0):
             return not enabled.value
     except (AttributeError, OSError):
         pass
-    return False
+    return bool(qt_reduces_motion())
 
 
 def reduce_motion(preference: str) -> bool:
@@ -59,3 +60,133 @@ def set_app_user_model_id(app_id: str = 'Vatari.Spindle'):
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(ctypes.c_wchar_p(app_id))
     except (AttributeError, OSError):
         pass
+
+
+# ---------------------------------------------------------------------------- high contrast
+
+SPI_GETHIGHCONTRAST = 0x0042
+HCF_HIGHCONTRASTON = 0x00000001
+# GetSysColor indices: the colours a Windows contrast theme defines.
+COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT = 5, 8, 13, 14
+COLOR_GRAYTEXT, COLOR_HOTLIGHT = 17, 26
+
+
+class _HighContrast(ctypes.Structure):
+    _fields_ = [('cbSize', ctypes.c_uint), ('dwFlags', ctypes.c_uint), ('lpszDefaultScheme', ctypes.c_wchar_p)]
+
+
+def windows_high_contrast():
+    """True or False from Windows' own contrast-theme flag, or None when it cannot be read."""
+    if sys.platform != 'win32':
+        return None
+    try:
+        info = _HighContrast()
+        info.cbSize = ctypes.sizeof(_HighContrast)
+        if ctypes.windll.user32.SystemParametersInfoW(SPI_GETHIGHCONTRAST, info.cbSize, ctypes.byref(info), 0):
+            return bool(info.dwFlags & HCF_HIGHCONTRASTON)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+def qt_high_contrast():
+    """Qt's own reading of the system contrast preference (Qt 6.10 and later), or None."""
+    try:
+        from PySide6.QtGui import QGuiApplication, Qt as _Qt
+        if QGuiApplication.instance() is None:
+            return None
+        hints = QGuiApplication.styleHints().accessibility()
+        return hints.contrastPreference() == _Qt.ContrastPreference.HighContrast
+    except (AttributeError, RuntimeError, ImportError):
+        return None
+
+
+def high_contrast(preference: str = 'system') -> bool:
+    """A contrast theme is on: Windows' flag first, then Qt's reading of the same preference.
+    ``SPINDLE_HIGH_CONTRAST=1`` forces it (previews and renders); 'on' and 'off' are explicit."""
+    import os
+    if preference == 'on':
+        return True
+    if preference == 'off':
+        return False
+    forced = os.environ.get('SPINDLE_HIGH_CONTRAST', '')
+    if forced in ('0', '1'):
+        return forced == '1'
+    native = windows_high_contrast()
+    if native is not None:
+        return native
+    return bool(qt_high_contrast())
+
+
+def _rgb(colorref: int):
+    return (colorref & 0xFF, (colorref >> 8) & 0xFF, (colorref >> 16) & 0xFF)
+
+
+def system_colors() -> dict:
+    """The system colours a contrast theme sets (window, text, highlight, highlight_text, hotlight,
+    gray), from GetSysColor on Windows, otherwise from Qt's system palette. Missing ones are left out."""
+    if sys.platform == 'win32':
+        try:
+            get = ctypes.windll.user32.GetSysColor
+            return {'window': _rgb(get(COLOR_WINDOW)), 'text': _rgb(get(COLOR_WINDOWTEXT)),
+                    'highlight': _rgb(get(COLOR_HIGHLIGHT)), 'highlight_text': _rgb(get(COLOR_HIGHLIGHTTEXT)),
+                    'hotlight': _rgb(get(COLOR_HOTLIGHT)), 'gray': _rgb(get(COLOR_GRAYTEXT))}
+        except (AttributeError, OSError, ValueError):
+            pass
+    try:
+        from PySide6.QtGui import QGuiApplication, QPalette
+        if QGuiApplication.instance() is None:
+            return {}
+        pal = QGuiApplication.palette()
+        role = QPalette.ColorRole
+
+        def rgb(r):
+            c = pal.color(r)
+            return (c.red(), c.green(), c.blue())
+        return {'window': rgb(role.Window), 'text': rgb(role.WindowText), 'highlight': rgb(role.Highlight),
+                'highlight_text': rgb(role.HighlightedText), 'hotlight': rgb(role.Link),
+                'gray': rgb(role.PlaceholderText)}
+    except (AttributeError, RuntimeError, ImportError):
+        return {}
+
+
+def qt_reduces_motion():
+    """Qt's reading of the system motion preference (Qt 6.10 and later), or None."""
+    try:
+        from PySide6.QtGui import QGuiApplication, Qt as _Qt
+        if QGuiApplication.instance() is None:
+            return None
+        return QGuiApplication.styleHints().accessibility().motionPreference() == _Qt.MotionPreference.ReducedMotion
+    except (AttributeError, RuntimeError, ImportError):
+        return None
+
+
+def watch_appearance(window, on_change):
+    """Call ``on_change()`` once, in the next pass of the event loop, whenever the system theme,
+    palette, contrast or motion preference may have changed. Watches only ``window``'s own
+    events and Qt's style-hint signals: no global hook, no polling."""
+    from PySide6.QtCore import QEvent, QObject, QTimer
+    from PySide6.QtGui import QGuiApplication
+
+    class Watcher(QObject):
+        KINDS = (QEvent.Type.ThemeChange, QEvent.Type.ApplicationPaletteChange)
+
+        def __init__(self):
+            super().__init__(window)
+            self.timer = QTimer(self, singleShot=True, interval=0)
+            self.timer.timeout.connect(on_change)
+            window.installEventFilter(self)
+            try:
+                hints = QGuiApplication.styleHints()
+                hints.colorSchemeChanged.connect(self.timer.start)
+                access = hints.accessibility()
+                access.contrastPreferenceChanged.connect(self.timer.start)
+                access.motionPreferenceChanged.connect(self.timer.start)
+            except (AttributeError, RuntimeError):
+                pass
+
+        def eventFilter(self, obj, event):
+            if event.type() in self.KINDS:
+                self.timer.start()
+            return False
+    return Watcher()

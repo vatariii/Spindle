@@ -94,7 +94,7 @@ class Atmosphere(QObject):
         self.extracted = theme.NEUTRAL
         self.cover: QImage | None = None
         self.album_key = ''
-        self.target = theme.tokens_for(theme.NEUTRAL, self.modes['dashboard'])
+        self.target = theme.current_tokens(theme.NEUTRAL, self.modes['dashboard'])
         self.tokens = self.target
         self._from = self.target
         self.progress = 1.0
@@ -104,7 +104,10 @@ class Atmosphere(QObject):
     # ------------------------------------------------------------------ modes
 
     def mode(self, surface: str) -> str:
-        """The effective mode: compact players never animate; reduced motion stops all motion."""
+        """The effective mode: compact players never animate; reduced motion stops all motion; a
+        contrast theme turns the atmosphere off everywhere (system colours, no gradients)."""
+        if theme.CONTRAST.high:
+            return 'off'
         if surface == 'compact':
             mode = 'off' if self.modes['dashboard'] == 'off' else 'static'
         else:
@@ -137,13 +140,26 @@ class Atmosphere(QObject):
 
     def _retarget(self):
         self._from = self.tokens
-        self.target = theme.tokens_for(self.extracted, self.modes['dashboard'])
+        self.target = theme.current_tokens(self.extracted, self.modes['dashboard'])
         self.generation += 1
         self.albumChanged.emit()
         if self._animation is not None:
             self._animation.stop()
         self.progress = 0.0
         self._animation = MOTION.run(self, MOTION.ms(anim.FIELD), self._step, on_done=self._done)
+
+    def refresh_contrast(self):
+        """A contrast theme was turned on or off: every field rebuilds and the tokens move to the
+        new set (instantly: no colour transition into or out of a contrast theme)."""
+        self.modesChanged.emit()
+        self._from = self.tokens
+        self.target = theme.current_tokens(self.extracted, self.modes['dashboard'])
+        self.generation += 1
+        self.albumChanged.emit()
+        if self._animation is not None:
+            self._animation.stop()
+            self._animation = None
+        self._done()
 
     def _step(self, t: float):
         self.progress = t
@@ -289,6 +305,8 @@ def render_overlay(size: QSize, dpr: float, tokens, model: FieldModel, mode: str
     img = QImage(int(w * dpr), int(h * dpr), QImage.Format.Format_ARGB32_Premultiplied)
     img.setDevicePixelRatio(dpr)
     img.fill(Qt.GlobalColor.transparent)
+    if getattr(tokens, 'high_contrast', False):
+        return img          # a contrast theme: the plain system window colour, nothing over it
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     base = tokens.base

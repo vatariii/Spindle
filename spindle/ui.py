@@ -226,6 +226,7 @@ class SpindleWindow(QMainWindow):
         self._past: list = []
         self.details = None
         self._seen_cover_generation = self._spotify_cover_generation()   # see _forget_spotify_artwork
+        self._read_contrast()           # a contrast theme already on: its colours from the first paint
         self.atmosphere = Atmosphere(self.prefs.atmosphere, self.prefs.listen_atmosphere, self)
         network = given('network') is not False
         self.session = ArtworkSession(self.prefs, parent=self, network=network)
@@ -244,6 +245,7 @@ class SpindleWindow(QMainWindow):
             'Open Settings': lambda: self.show_page('settings'), 'Listen (full window)': self.open_listen,
             'Mini player': self.open_mini, 'Micro player': self.open_micro, 'Connect Twitch': self.connect_twitch,
             'Inspect Apple Music': self.save_diagnostics, 'Needs a look': lambda: self.show_studio_tab('look'),
+            'Keyboard shortcuts': self.show_shortcuts,
         }
         self.build_ui()
         if self.preview_label:
@@ -347,9 +349,7 @@ class SpindleWindow(QMainWindow):
         self.field.rings_at = self._rings_spec
         self.field.cover_rect = self._cover_rect
         self.field.text_rects = self._text_rects
-        for n, key in enumerate(('now', 'studio', 'activity', 'stats', 'settings'), 1):
-            QShortcut(QKeySequence(f'Ctrl+{n}'), self, activated=lambda k=key: self.show_page(k))
-        QShortcut(QKeySequence('Ctrl+,'), self, activated=lambda: self.show_page('settings'))
+        self._register_shortcuts()
         self.preview_badge = None
         if self.preview_label:
             from .gui.widgets import Badge
@@ -357,6 +357,58 @@ class SpindleWindow(QMainWindow):
             self.preview_badge.show()
         self._restyle()
         self._build_tray()
+        # Windows' contrast theme, colours and animation setting: read again when Qt says the system
+        # theme or palette changed (no polling, no global hook).
+        from .gui.system import watch_appearance
+        self._appearance_watch = watch_appearance(self, self._system_appearance_changed)
+
+    # ================================================================== keyboard and system appearance
+
+    def _register_shortcuts(self):
+        """The dashboard's shortcuts (spindle.gui.shortcuts lists them, F1 shows them): window-scoped
+        only, so they never reach a game. Ctrl+K works from every page: the Now page's own Ctrl+K is
+        turned off so the two never compete (an ambiguous key does nothing in Qt)."""
+        from .gui import shortcuts
+        pages = ('now', 'studio', 'activity', 'stats', 'settings')
+        actions = {f'Ctrl+{n}': (lambda k=key: self.show_page(k)) for n, key in enumerate(pages, 1)}
+        actions.update({'Ctrl+,': lambda: self.show_page('settings'), 'Ctrl+K': self.focus_request_box,
+                        'Ctrl+Shift+L': self.open_listen, 'Ctrl+Shift+M': self.open_mini, 'F1': self.show_shortcuts})
+        own = getattr(self.now_page, 'shortcut', None)
+        if isinstance(own, QShortcut):
+            own.setEnabled(False)
+        self.shortcuts = shortcuts.register(self, actions)
+
+    def focus_request_box(self):
+        self.show_page('now')
+        focus = getattr(self.now_page, '_focus_command', None)
+        if callable(focus):
+            QTimer.singleShot(0, self, focus)       # after the page switch
+
+    def show_shortcuts(self):
+        from .gui.shortcuts import ShortcutsDialog
+        if not self.isVisible():
+            self.show_dashboard()
+        dialog = self.style_dialog(ShortcutsDialog(self))
+        self._shortcuts_dialog = dialog
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
+        return dialog
+
+    def _read_contrast(self) -> bool:
+        """Whether a contrast theme is on (Windows' flag, or Qt's reading of it) and its colours.
+        Returns True when that changed."""
+        from .gui.system import high_contrast, system_colors
+        on = high_contrast()
+        return theme.CONTRAST.set(on, system_colors() if on else None)
+
+    def _system_appearance_changed(self):
+        motion = MOTION.reduced
+        MOTION.refresh()
+        if self._read_contrast():
+            self.atmosphere.refresh_contrast()      # every field and stylesheet follows at once
+            self._refresh_compact()
+        elif MOTION.reduced != motion:
+            self.atmosphere.modesChanged.emit()     # moving fields stop or resume
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -388,6 +440,11 @@ class SpindleWindow(QMainWindow):
         # menu from the keyboard (Win+B, then the menu key).
         self._tray_recovery = menu.addMenu('Requests that need you')
         self._tray_recovery.aboutToShow.connect(self._fill_tray_recovery)
+        # The current song's own page, when Spindle knows it (filled each time the menu opens).
+        self._tray_song = menu.addAction('Open this song')
+        self._tray_song.triggered.connect(lambda: self.open_url(self._tray_song.data() or ''))
+        menu.aboutToShow.connect(self._fill_tray_song)
+        menu.addAction('Keyboard shortcuts', self.show_shortcuts)
         menu.addSeparator()
         menu.addAction('Quit Spindle', self.close)
         self.tray.setContextMenu(menu)
@@ -400,6 +457,14 @@ class SpindleWindow(QMainWindow):
         from .gui.modes import fill_recovery_menu
         self._tray_recovery.clear()
         fill_recovery_menu(self._tray_recovery, self)
+
+    def _fill_tray_song(self):
+        from .gui.modes import provider_name
+        link = self.current_song_link(self.track)
+        self._tray_song.setData(link)
+        self._tray_song.setVisible(bool(link))
+        if link:
+            self._tray_song.setText(f'Open this song in {provider_name(self.track)}')
 
     def _light_point(self):
         if self.stack.currentWidget() is self.now_page and self.now_page.isVisible():
@@ -526,6 +591,13 @@ class SpindleWindow(QMainWindow):
         self.now_page.hero.progress.update()
 
     def _palette_changed(self, palette):
+        # Spotify is never themed from its artwork: its covers give the neutral look, and the cover
+        # itself is never handed to the atmosphere (shown as delivered, nothing derived from it).
+        spotify = (getattr(self.track, 'provider', 'apple_music') == 'spotify'
+                   or getattr(self.session, '_still_provider', None) == 'spotify')
+        if spotify:
+            self.atmosphere.set_album(None, theme.NEUTRAL)
+            return
         self.atmosphere.set_album(self.session.still(), palette)
 
     def _page_selected(self, key):
@@ -711,9 +783,10 @@ class SpindleWindow(QMainWindow):
                                                        f'{"needs" if looks == 1 else "need"} a look'))
         return items
 
-    def byline_html(self, track, width, font=None):
+    def byline_html(self, track, width, font=None, credit=True):
         """Artist and requester on one line. With a font, both are shortened to fit `width`: the
-        requester keeps up to 60 % of the line so a long artist never pushes the name out of view."""
+        requester keeps up to 60 % of the line so a long artist never pushes the name out of view.
+        ``credit=False`` leaves out ' · Spotify' where the window names the service on its own."""
         import html
         from PySide6.QtGui import QFont, QFontMetrics
         tk = self.tokens()
@@ -723,7 +796,7 @@ class SpindleWindow(QMainWindow):
         att = self.attribution_now
         who = att.who if att.kind == 'viewer' else ('you' if att.kind == 'you' else '')
         # Spotify's song details and cover are credited wherever they are shown.
-        source = ' · Spotify' if getattr(track, 'provider', 'apple_music') == 'spotify' else ''
+        source = ' · Spotify' if credit and getattr(track, 'provider', 'apple_music') == 'spotify' else ''
         if font is not None:
             plain = QFontMetrics(font)
             strong = QFont(font)
@@ -738,6 +811,26 @@ class SpindleWindow(QMainWindow):
                  if who else '')
         credit = f'<span style="color:{muted}">{html.escape(source)}</span>' if source else ''
         return f'<span style="color:{muted}">{html.escape(artist)}</span>{extra}{credit}'
+
+    def current_song_link(self, track=None) -> str:
+        """The playing song's own page, or '': its Apple Music link, or Spotify's track page built
+        from its ID (data.safe_link: nothing else is ever opened). Apple Music's now-playing report
+        has no link, so for Apple Music the link comes from the one request this song exactly
+        matches, for the same service; with none, or more than one, there is no link."""
+        track = self.track if track is None else track
+        if track is None:
+            return ''
+        provider = getattr(track, 'provider', 'apple_music')
+        own = views.safe_link(provider, getattr(track, 'track_id', ''), getattr(track, 'url', ''))
+        if own:
+            return own
+        links = set()
+        for r in list(self._active_requests()) + list(self.history.recent(limit=20)):
+            if (getattr(r, 'provider', 'apple_music') == provider and r.status in ('queued', 'played')
+                    and played_track_match(r.title, r.artist, track)):
+                links.add(views.safe_link(provider, r.track_id, r.url))
+        links.discard('')
+        return links.pop() if len(links) == 1 else ''
 
     def thumb_pixmap(self, v, side):
         from PySide6.QtCore import QRectF
@@ -1844,6 +1937,9 @@ class SpindleWindow(QMainWindow):
         if self.listen_window is not None:
             self.listen_window.signals.set('twitch', twitch[0], twitch[1], False, twitch[3])
             self.listen_window.signals.set('delivery', *delivery)
+            # Listen names what needs the owner too (in words, as a link back to the Studio).
+            self.listen_window.signals.set('attention', 'bad', f'{looks} {"needs" if looks == 1 else "need"} a look'
+                                           if looks else '', link=True)
         if self.tray is not None:
             self.tray.setToolTip('Spindle · ' + twitch[1] + ' · ' + delivery[1])
 
@@ -1880,6 +1976,7 @@ class SpindleWindow(QMainWindow):
             self.listen_window.geometryChanged.connect(self._update_occlusion)
             self.listen_window.signals.set('twitch', *self.light_states()[0])
             self.listen_window.signals.set('delivery', *self._delivery_signal())
+            self._update_signals()          # and what needs a look, if anything
         screen = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         if not self.listen_window.isVisible():
             self.listen_window.setGeometry(screen)
