@@ -5,10 +5,10 @@ import html
 
 from datetime import datetime
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
-                               QSpacerItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
+                               QSizePolicy, QSpacerItem, QVBoxLayout, QWidget)
 
 from . import anim, fonts, icons
 from .anim import MOTION
@@ -16,7 +16,7 @@ from .atmosphere import qcolor
 from .covers import CoverView, rounded
 from .theme import TEXT
 from .thread import ThreadView
-from .widgets import (Avatar, Panel, Progress, SignalLine, button, hbox, rule, text, tone_color, vbox)
+from .widgets import (Avatar, Panel, Progress, SignalLine, button, clear_scroll, hbox, rule, text, tone_color, vbox)
 
 ACTIVITY_ICONS = {'request': 'chat', 'confirmed': 'check', 'accepted': 'delivery', 'playing': 'now', 'attention': 'retry',
                   'twitch': 'twitch', 'settings': 'settings', 'info': 'activity'}
@@ -621,6 +621,42 @@ class Notice(Panel):
         self.still.clicked.connect(lambda: self.accepted.emit(False))
 
 
+class GuideScroll(QScrollArea):
+    """Holds the setup guide in Now's right column: as tall as the card wants when there is room,
+    never taller, and scrolling (not cutting) when a short window gives it less."""
+
+    def __init__(self, card, parent=None):
+        super().__init__(parent)
+        self.card = card
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.setWidget(card)
+        clear_scroll(self)
+        card.installEventFilter(self)
+
+    def _content_height(self) -> int:
+        width = max(self.viewport().width(), self.width(), 200)
+        h = self.card.heightForWidth(width)
+        return h if h > 0 else self.card.sizeHint().height()
+
+    def sizeHint(self):
+        return QSize(self.card.sizeHint().width(), self._content_height())
+
+    def minimumSizeHint(self):
+        return QSize(0, min(self._content_height(), 160))
+
+    def eventFilter(self, obj, event):
+        if obj is self.card and event.type() == QEvent.Type.LayoutRequest:
+            self.updateGeometry()
+        return False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.updateGeometry()
+
+
 class NowPage(QWidget):
     # Up next: about 30 % of the page, at least 320 logical px (the smallest window) and at most 440.
     UP_NEXT_MIN, UP_NEXT_MAX, UP_NEXT_SHARE = 320, 440, 0.30
@@ -706,8 +742,11 @@ class NowPage(QWidget):
         right.addSpacing(10)
         from .onboarding import GuideCard
         self.guide = GuideCard(tokens)
-        self.guide.setVisible(False)
-        right.addWidget(self.guide)
+        # The card is as tall as its text; on a short window (1100x700) the column cannot give it
+        # all of that, so it scrolls inside its own area instead of being squeezed and cut off.
+        self.guide_scroll = GuideScroll(self.guide)
+        self.guide_scroll.setVisible(False)
+        right.addWidget(self.guide_scroll)
         self.guide_gap = QSpacerItem(0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         right.addItem(self.guide_gap)
         right.addWidget(text('Up next', 'section'))
@@ -793,8 +832,8 @@ class NowPage(QWidget):
     # ------------------------------------------------------------- notes, guide and empty states
 
     def show_guide(self, shown: bool):
-        if self.guide.isHidden() == shown:
-            self.guide.setVisible(shown)
+        if self.guide_scroll.isHidden() == shown:
+            self.guide_scroll.setVisible(shown)
         self.guide_gap.changeSize(0, 18 if shown else 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.up_next_column.invalidate()
         self._show_earlier()
@@ -898,7 +937,7 @@ class NowPage(QWidget):
 
     def _show_earlier(self):
         # While the setup guide is open, Up next keeps the room: Earlier tonight waits until it closes.
-        shown = [] if not self.guide.isHidden() else self._earlier_shown
+        shown = [] if not self.guide_scroll.isHidden() else self._earlier_shown
         self.earlier.set_views(shown)
         self.earlier.setFixedHeight(self.earlier.delegate.past_row_height() * len(shown))
         self.earlier_title.setVisible(bool(shown))

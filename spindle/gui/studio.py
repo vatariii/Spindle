@@ -1097,12 +1097,22 @@ class StudioPage(QWidget):
         left.addLayout(lower, 2)
         outer.addLayout(left, 1)
         self.inspector = Inspector(ctx)
-        self.inspector.setMinimumWidth(340)
-        self.inspector.setMaximumWidth(440)
+        self.inspector.setMinimumWidth(320)     # inside its scroll area (340-440), room left for the bar
         # Channel Points redemptions that need the streamer: one line under the inspector, shown in
         # its place on request (hidden while Channel Points are off and nothing needs attention).
         right = vbox(spacing=8)
-        right.addWidget(self.inspector, 1)
+        # On a short window the Inspector's journey and actions need more height than the column
+        # has; they scroll inside the panel's place instead of being drawn over each other. The
+        # scroll area follows the Inspector's own visibility (Channel Points shows in its place).
+        self.inspector_scroll = QScrollArea()
+        self.inspector_scroll.setWidget(self.inspector)
+        self.inspector_scroll.setWidgetResizable(True)
+        self.inspector_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.inspector_scroll.setMinimumWidth(340)
+        self.inspector_scroll.setMaximumWidth(440)
+        clear_scroll(self.inspector_scroll)
+        self.inspector.installEventFilter(self)
+        right.addWidget(self.inspector_scroll, 1)
         self.points_attention = PointsAttention(ctx, companion=self.inspector)
         right.addWidget(self.points_attention)
         outer.addLayout(right)
@@ -1187,6 +1197,9 @@ class StudioPage(QWidget):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Resize and obj in (self.controls_row, self._diag_row):
             self._fit_rows()
+        elif obj is getattr(self, 'inspector', None) and event.type() in (QEvent.Type.ShowToParent,
+                                                                          QEvent.Type.HideToParent):
+            self.inspector_scroll.setVisible(event.type() == QEvent.Type.ShowToParent)
         return super().eventFilter(obj, event)
 
     def _open_blocklist(self):
