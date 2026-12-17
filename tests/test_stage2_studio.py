@@ -166,7 +166,7 @@ def test_status_is_never_clipped(qapp, window, size):
         assert shown in (v.short, v.label) or shown.startswith('Waits for'), (size, shown)   # whole, never cut
         assert fm.horizontalAdvance(shown) <= w - 28, (size, shown)
     # The page never runs past the window, and the inspector keeps the length the table may drop.
-    assert page.inspector.geometry().right() <= page.width()
+    assert page.inspector.mapTo(page, page.inspector.rect().topRight()).x() <= page.width()
     assert page.select_request(ids[2])
     pump(qapp)
     assert '3:02' in page.inspector.album.text()

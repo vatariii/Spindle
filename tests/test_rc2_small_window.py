@@ -129,7 +129,9 @@ def test_rows_that_wrap_never_cut_a_button_at_the_smallest_window(qapp, window):
     # The search wrapped under the tabs instead of overlapping the request panel.
     assert studio.search.mapTo(studio, studio.search.rect().topLeft()).y() > \
         studio.tab_buttons['next'].mapTo(studio, studio.tab_buttons['next'].rect().topLeft()).y()
-    assert studio.search.mapTo(studio, studio.search.rect().topRight()).x() < studio.inspector.x()
+    # (Stage 2: the Inspector sits in its own scroll area, so its place is mapped to the page.)
+    assert studio.search.mapTo(studio, studio.search.rect().topRight()).x() < \
+        studio.inspector.mapTo(studio, studio.inspector.rect().topLeft()).x()
     assert not studio.rules_box.isVisible() and not studio.foot.isVisible()
 
 
