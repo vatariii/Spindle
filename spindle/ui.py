@@ -245,6 +245,9 @@ class SpindleWindow(QMainWindow):
             'Mini player': self.open_mini, 'Micro player': self.open_micro, 'Connect Twitch': self.connect_twitch,
             'Inspect Apple Music': self.save_diagnostics, 'Needs a look': lambda: self.show_studio_tab('look'),
         }
+        # Local export for OBS and other local apps (off by default, Apple Music only; docs/LOCAL_EXPORT.md).
+        from .gui.export_settings import ExportFeed
+        self.export_feed = ExportFeed(self)
         self.build_ui()
         if self.preview_label:
             self.setWindowTitle('Spindle · ' + self.preview_label)
@@ -923,6 +926,7 @@ class SpindleWindow(QMainWindow):
             self.studio_page.progress.clear()
         self._update_signals()
         self._refresh_compact()
+        self.export_feed.changed()
 
     def update_details(self, details):
         allowed = self._spotify_details_allowed(details)
@@ -946,6 +950,7 @@ class SpindleWindow(QMainWindow):
         if getattr(self.track, 'provider', '') == 'spotify':
             caption = 'Song and cover from Spotify'     # attribution for Spotify's metadata and artwork
         self.now_page.hero.progress.set_caption(caption)
+        self.export_feed.changed()
 
     def on_status(self, message: str):
         self.log(message)
@@ -1034,6 +1039,7 @@ class SpindleWindow(QMainWindow):
         self._update_numbers()
         self._update_provider_panels()
         self._refresh_compact()
+        self.export_feed.changed()
 
     def resolve(self, request_id, action, expect=None):
         """Mark played or remove: the owner's decision, compared against the request as it was
@@ -1317,6 +1323,7 @@ class SpindleWindow(QMainWindow):
             self._forget_spotify_artwork()      # disconnected, signed in again or a new Client ID
         if music is not None:
             self.alternate_session = music.session
+        self.export_feed.music_changed()
         self.settings_page.refresh_music()
         self._update_provider_panels()
         self._update_signals()
@@ -1402,6 +1409,7 @@ class SpindleWindow(QMainWindow):
         """ProviderRuntime calls this on the thread that switched; the window rebinds on its own,
         with the generation of the switch it was told about."""
         from PySide6.QtCore import QThread
+        self.export_feed.invalidate()       # local export files go blank before anything else follows the switch
         generation = self.runtime.delivering if self.runtime is not None else None
         if QThread.currentThread() is self.thread():
             self._provider_switched(session, generation)
@@ -1425,6 +1433,7 @@ class SpindleWindow(QMainWindow):
         if session is not None and session is not current and previous is current:
             return      # a late notification for a session that is no longer active
         self.provider_session = current
+        self.export_feed.provider_changed()
         if current.is_apple:
             current.provider.now_playing = self.engine.get_current
         follow = getattr(self.monitor, 'follow', None)
@@ -1787,6 +1796,7 @@ class SpindleWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.settings_page.flush()      # a settings edit still waiting to save is kept
+        self.export_feed.shutdown()     # local export files are blanked ("stopped"), never left half-written
         self.monitor.stop()
         if self.music is not None:
             self.music.close()

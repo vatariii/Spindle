@@ -37,6 +37,17 @@ class UiPrefs:
     mini_on_top: bool = True
     micro_on_top: bool = True
     geometry: dict = field(default_factory=dict)   # window name -> [x, y, w, h, screen name]
+    # Local export for OBS text sources and other local apps (spindle.local_export). Off by default;
+    # real song data only after the streamer confirms their rights; viewers' names a separate opt-in.
+    export_enabled: bool = False
+    export_folder: str = ''
+    export_rights_confirmed: bool = False
+    export_now_playing: bool = True
+    export_album: bool = False
+    export_progress: bool = False
+    export_queue: bool = True
+    export_queue_lines: int = 5
+    export_requesters: bool = False
 
     @classmethod
     def load(cls, directory: Path | None = None) -> 'UiPrefs':
@@ -62,8 +73,11 @@ class UiPrefs:
                 continue
             if isinstance(default, dict) and not isinstance(value, dict):
                 continue
+            if isinstance(default, str) and not isinstance(value, str):
+                continue
             setattr(prefs, name, value)
         prefs.motion_cache_mb = max(128, min(int(prefs.motion_cache_mb), 8192))
+        prefs.export_queue_lines = max(1, min(int(prefs.export_queue_lines), 25))
         return prefs
 
     def save(self, directory: Path | None = None):

@@ -24,6 +24,7 @@ GROUPS = (('twitch', 'Twitch', 'twitch', 'Connect Spindle to your channel.'),
           ('points', 'Channel Points', 'twitch', 'Song requests viewers redeem with channel points. Off by default.'),
           ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
           ('appearance', 'Appearance and artwork', 'appearance', 'How Spindle looks and how the current cover behaves.'),
+          ('export', 'Local integrations', 'open', 'Files for OBS text sources and other apps on this PC. Off by default.'),
           ('diagnostics', 'Diagnostics and about', 'folder', 'Reports for troubleshooting, and credits.'))
 
 
@@ -214,6 +215,10 @@ class SettingsPage(QWidget):
         # Channel Points: off unless turned on; nothing changes on Twitch without a confirmed click.
         from .points_settings import ChannelPointsSection
         self.points_section = ChannelPointsSection(ctx, self.groups['points'], Row)
+
+        # Local integrations: files for OBS and other local apps; off by default, Apple Music only.
+        from .export_settings import ExportSection
+        self.export_section = ExportSection(ctx, self.groups['export'], Row)
 
         # Appearance and artwork (applies at once).
         appearance = self.groups['appearance']
