@@ -2019,7 +2019,7 @@ class SpindleWindow(QMainWindow):
 
     def _delivery_signal(self):
         if not self.settings.native_queue_enabled:
-            return 'wait', 'Automatic requests off'
+            return 'wait', 'Sending paused'
         if not self.provider_session.is_apple:
             if self.provider_session.paused_for(self.auto_queue.clock) > 0:
                 return 'wait', f'{self.player_name()} asked Spindle to wait'
