@@ -38,6 +38,7 @@ Spindle doesn't keep Spotify's own error messages, the contents of your Spotify 
 
   Those messages are public to everyone in your chat. Twitch receives, shows and keeps them under Twitch's own terms and privacy notice, not this one. Spindle sends no covers, Spotify links or track IDs to chat. **Disconnect and delete** cannot remove messages already posted in chat.
 - **Nowhere else.** Nothing else from Spotify leaves your PC, and nothing is uploaded to Spindle's maker or Vatari.
+- **Not in local files.** A support bundle you save holds no Spotify song data, IDs or sign-ins, and local export writes blank files while Spotify is active (see [PRIVACY_LOCAL_FILES.md](PRIVACY_LOCAL_FILES.md)).
 
 **Deleting your data.** **Disconnect and delete** in Settings:
 
