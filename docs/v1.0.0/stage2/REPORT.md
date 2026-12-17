@@ -26,10 +26,11 @@ Work was split into seven worktrees from `00905fd` and merged with `--no-ff`:
 | B3 Studio, B6 Activity/Stats, D2 redraws | `6c911e3` | `77f91d6` |
 | C compact modes, D1 accessibility | `d15bc42` | `13f433f` |
 | B5 Settings, D2 blocklist model | `78d072d` | `452203f` |
+| G evidence tool (`tools/stage2_evidence.py`) | `94b4515`, `b528d80` | `ebc2005` |
 
 Then on the branch: `bae6a5a` (tests draw the normal theme when the build machine runs a Windows
-contrast theme), `49c3cff`, `b7be56e`, `608c8d3` (integration fixes, below), and the commits
-listed under "Integration fixes" and "Evidence".
+contrast theme), the integration fixes below, and `stage2/evidence` (`94b4515`, `b528d80`, merged
+as `ebc2005`): the evidence tool and two fixes its renders showed.
 
 ## Findings F-01 … F-18
 
@@ -61,20 +62,20 @@ PASS means built and tested here, offscreen. PARTIAL names what is missing.
 | ID | Result | Evidence |
 |---|---|---|
 | S2-01 Ancestry | PASS | Table above; `main`, hotfix and Stage 1 untouched; `1.0.0.dev2`. |
-| S2-02 Onboarding | PASS (offscreen) | `5f1f651`; `test_stage2_onboarding.py`; captures 01, 04. |
-| S2-03 Now | PASS (offscreen) | `5f1f651`, `b7be56e`, `608c8d3`; captures 02–04, 19. |
-| S2-04 Studio | PASS (offscreen) | `6c911e3`; `test_stage2_studio.py`, `test_stage1_reliability.py`; captures 05, 07. |
+| S2-02 Onboarding | PASS (offscreen) | `5f1f651`, `383279b`; `test_stage2_onboarding.py`, `test_stage2_evidence.py`; captures 01, 04. |
+| S2-03 Now | PASS (offscreen) | `5f1f651`, `b7be56e`, `608c8d3`, `94b4515`; captures 02–04, 19. |
+| S2-04 Studio | PASS (offscreen) | `6c911e3`, `383279b`; `test_stage2_studio.py`, `test_stage2_evidence.py`, `test_stage1_reliability.py`; captures 05, 07. |
 | S2-05 Redemption attention | PASS, with one limit | `a006ef8`, `3a11b81`; `test_stage2_points.py`; capture 06. Refund/Complete only after Twitch connected with Channel Points on in this run. |
 | S2-06 Settings | PASS (offscreen) | `78d072d`, `49c3cff`; `test_stage2_settings.py`; captures 10–13. |
-| S2-07 Activity/Stats | PASS, with one limit | `6c911e3`; captures 08, 09. Studio's history tabs list every provider's rows (each labelled); Stats counts one provider at a time. |
-| S2-08 Compact modes | PASS offscreen; DPI band text PARTIAL | `d15bc42`; captures 15–17; `tools/stage2_dpi.py` sweep. Band text is cut off on the narrowest mini/micro sizes. |
+| S2-07 Activity/Stats | PASS, with one limit | `6c911e3`, `94b4515`; captures 08, 09. Studio's history tabs list every provider's rows (each labelled); Stats counts one provider at a time. |
+| S2-08 Compact modes | PASS (offscreen) | `d15bc42`; captures 15–17; `tools/stage2_dpi.py` sweep at four simulated scales. Physical displays are an owner check. |
 | S2-09 Accessibility | PARTIAL | Shortcuts, focus ring, 4.5:1 text, contrast-theme switch tested; light contrast themes still draw light text on dark; physical DPI, keyboard and Narrator are owner checks. |
-| S2-10 Performance | see "Stress run" | |
+| S2-10 Performance | PARTIAL | Hidden blocklist no longer rebuilt, coalesced redraws, no freeze over 250 ms and zero violations in the same-seed run; interface p95 slightly worse than Stage 1 at 10x chat rate (see "Stress run"); no plateau claim. |
 | S2-11 Local export | PASS; real-data gate needs owner decision | `ee37e43`; `docs/LOCAL_EXPORT.md`; `test_stage2_export.py`. |
 | S2-12 Support bundle | PASS | `3fb803d`; `test_stage2_support.py` (sentinel values across every archive entry). |
 | S2-13 Brand and motion | PASS (offscreen) | Lead-in palette unchanged; one interruptible track-change fade; no Spotify-derived theme; before/after captures with the same invented data. |
-| S2-14 Regression | see "Tests" | |
-| S2-15 Evidence | see "Evidence" | |
+| S2-14 Regression | PASS | Full suite 0 failures (see "Tests"); changed tests listed with reasons; branch CI below. |
+| S2-15 Evidence | PASS | Labelled captures from the final code, manifest with SHA-256 (see "Evidence"). |
 
 ## What changed, page by page
 
@@ -138,22 +139,42 @@ Found while merging and reviewing the integrated renders:
 - Now's Activity column was blank on first run until the first event; it now shows its empty state
   from the start (`608c8d3`).
 
+Found by reading the evidence renders back (`tools/stage2_evidence.py`):
+
+- A long album name on Now was cut mid-letter; it now ends with an ellipsis, the full name in its
+  tooltip and accessible name (`94b4515`).
+- Activity rows were not measured again when the window narrowed, so a wrapped line ran over the
+  next row; the list lays its rows out again on resize (`94b4515`).
+- At 1100x700 the setup guide was squeezed to 411 of the 482 px its open step needs (*Twitch
+  developer console* cut, *Skip for now* hidden), and the Studio Inspector drew its request journey
+  over the Channel Points line. Both keep their full height and scroll inside their own area
+  (`383279b`).
+- The preview world showed Twitch connected beside an empty Client ID field; it now carries an
+  invented Client ID (`b528d80`, tool only).
+- Activity still logged "Automatic Apple Music requests disabled." for Sending paused (`fd0abc2`).
+- One export test read `state.json` in its own waiting loop without the retry its reader thread
+  has, and failed once under load with a Windows sharing error; the exporter itself already retries
+  the swap (`c32d4ba`, test only).
+
 ## Tests
 
 Measured in this session, offscreen, invented data, in-memory keyring, throwaway profiles:
 
-- Full suite at `608c8d3` (all code before this report): **1,691 passed, 1 skipped, 0 failed**,
-  run as four pytest processes over the test files in order (333 + 395 + 524 + 440; 453 s). The
-  skip is the symlink test in `test_stage2_export.py` (Windows needs a privilege to create links).
-  Stage 1 ended at 1,436 passed.
-- New Stage 2 test files: 7 (`tests/test_stage2_*.py`, 190 test functions before
+- Full suite at `29a72d6` (all code; only documents and a label in `tools/stage2_dpi.py` change
+  after it): **1,695 passed, 1 skipped, 0 failed**, run as four pytest processes over the test
+  files in order (349 + 394 + 458 + 495; 366 s). The skip is the symlink test in
+  `test_stage2_export.py` (Windows needs a privilege to create links). Stage 1 ended at 1,436
+  passed. An earlier run of the integrated branch at `608c8d3` gave 1,691 passed, 1 skipped; the
+  run at `c32d4ba` found one test that still assumed the Inspector's old place (fixed in `29a72d6`).
+- New Stage 2 test files: 8 (`tests/test_stage2_*.py`, 194 test functions before
   parametrisation: export 41, onboarding 32, points 28, studio 24, compact/a11y 23, settings 22,
-  support 20).
+  support 20, evidence 4).
 - Existing tests changed, each for a behaviour the brief asked to change: `test_stage4_ui`
   (Stats counts one provider at a time and shows a dash for unavailable), `test_stage5_history`
   (history stats read over all providers), `test_stage1_reliability` (Status floor measured from
   the font), `test_stage1_controls_ui` and `test_stage1_live` (Only while live says refused),
-  `test_stage1_rewards` (decisions carry the identity shown), `test_brand_leadin` (version), and
+  `test_stage1_rewards` (decisions carry the identity shown), `test_rc2_small_window` (the
+  Inspector's place mapped through its new scroll area), `test_brand_leadin` (version), and
   `conftest.py` (`SPINDLE_HIGH_CONTRAST=0` so a contrast theme on the build machine does not
   change the expected colours). No test was removed or skipped.
 
@@ -169,7 +190,70 @@ so this is a test-harness cost, not a runtime leak, but it makes a single-proces
 a PC with little free memory. Splitting the run (as above) avoids it; freeing the window in the
 shared fixtures is a follow-up.
 
-TESTS_AND_STRESS_PLACEHOLDER
+## Stress run
+
+`tools/stage1_stress.py` unchanged, default arguments, seed 20261216 (3,000 chat commands at 20 a
+second with moderator `!block` / `!unblock`, a 2,000-rule blocklist, Clear Pending every 250 ms
+racing the delivery worker, about 150 songs kept queued, then 600 Channel Points redemptions with
+a third replayed). To compare like with like, Stage 1 (`3a4594f`) and Stage 2 (`c32d4ba`) were run
+back to back on the same PC, with nothing else of this work running (CPU about 6 % before the
+runs). One run each: the spread between runs is not known. Offscreen, invented data, fake Apple
+Music and catalog, Twitch never started, outbound connections refused. Full output: `stress.json`
+for each in the evidence ZIP.
+
+| Check | Stage 1 today | Stage 2 |
+|---|---|---|
+| Requests cleared after their send started | 0 | **0** |
+| Songs by a blocked artist sent | 0 | **0** |
+| Redemptions tied to two requests | 0 | **0** |
+| Outbound connection attempts / unhandled exceptions | 0 / 0 | **0 / 0** |
+| Chat replies (accepted / blocklist / other / moderator) | 1,875 / 506 / 499 / 120 | 1,866 / 506 / 508 / 120 |
+| Command handling time p50 / p95 / max | 3.0 / 6.9 / 187 ms | 2.8 / 7.0 / 173 ms |
+| Interface thread lateness (20 ms timer) p50 / p95 / max | 0.8 / 28.3 / 146 ms | 0.9 / 34.8 / 162 ms |
+| Ticks more than 50 ms late | 60 of 6,953 (0.9 %) | 86 of 6,291 (1.4 %) |
+| Freezes over 250 ms | none | **none** |
+| Channel Points: admitted / marked for refund after Clear | 279 / 279 | 279 / 279 |
+| Process private memory, start → end (about 3 min) | 79 → 99 MB | 86 → 104 MB |
+| Handles start → end | 372 → 375 | 387 → 390 |
+
+What this shows:
+
+- Correctness under load is unchanged: no delivery-safety violation in either run.
+- **No freeze over 250 ms.** Stage 1's report recorded a 286 ms worst tick from rebuilding the
+  2,000-rule blocklist after a moderator's `!block`. Stage 2 builds the blocklist only while it is
+  shown; the settings worktree measured one `!block` at 23–25 ms on the interface thread before and
+  0 ms after with Settings hidden (median), 42–45 ms before and 24–27 ms after with it shown. (Today's
+  Stage 1 run did not reproduce the 286 ms worst tick either, so the run-to-run spread is large.)
+- **Residual:** at about ten times a busy chat's rate, Stage 2's interface thread is somewhat busier
+  than Stage 1's (p95 lateness +6.5 ms, 26 more ticks over 50 ms, 10 % fewer ticks served). Stage 2
+  draws more (Python-side Qt objects 788 → 1,108: notes, setup guide, Channel Points line). The
+  remaining late ticks come from queue redraws at this chat rate. Not profiled further in Stage 2;
+  a follow-up for Stage 3's instrumented run, whose target is p99 30 ms and max 100 ms on the
+  final workload.
+- Memory and handles over three minutes say nothing about a plateau. This is a stress check, not a
+  soak.
+
+
+## Evidence
+
+`Spindle_v1.0.0_Stage2_Evidence.zip`, outside the repository in the workspace's `handoffs` folder.
+Nothing in it was sent anywhere; it is not a Gemini submission.
+
+| Path in the ZIP | What |
+|---|---|
+| `captures/` | `tools/stage2_evidence.py` renders of the final code, 1440x900 and 1100x700 where they apply: first run, returning user, Spotify (simulator only, neutral), paused and live-unknown, Studio with Inspector and points line, Channel Points attention (needs a look, held refund, external, refunded), Activity, Stats, Settings (Blocklist, Channel Points, Local integrations, Support), support bundle preview, Listen, mini, micro, High Contrast, long title with no cover, crash dialog |
+| `captures/after-render/`, `before-render/` | `tools/render_ui.py` with the same arguments and invented data, before (Stage 1 code) and after |
+| `captures/dpi/` | `tools/stage2_dpi.py`: every page and Listen at 1100x700, 1440x900 and 1920x1080, plus mini and micro, with sample and long-title/no-cover data, at simulated 100/125/150/200 % (160 images; logical and physical sizes in each name) |
+| `captures/manifest.json` | every image: view, logical size, device pixel ratio, physical pixels, capture mechanism (Qt offscreen grab), source commit, SHA-256; before/after pairs with both hashes |
+| `captures/contact-sheet.png` | thumbnails of all of the above |
+| `stress/` | `stress.json` for Stage 1 (`3a4594f`) and Stage 2, same seed |
+| `tests/` | the full-suite logs |
+| `REPORT.md`, `OWNER_CHECKLIST.md` | copies of these documents |
+| `SHA256SUMS.txt` | SHA-256 of every file in the ZIP |
+
+Every image carries a strip below the window: *SYNTHETIC — offscreen Qt render, invented data.
+Not a physical-display capture.* Simulated scaling sets Qt's device pixel ratio; it is not Windows
+scaling on a real screen. No credential, token, real account, real song or Spotify data appears.
 
 ## Decisions made without the owner
 
@@ -196,7 +280,6 @@ TESTS_AND_STRESS_PLACEHOLDER
 
 - No Restart after a crash (decision 2).
 - Light contrast themes: ivory text is a constant, so some text stays light on dark.
-- Mini and micro band text is cut off at the narrowest simulated sizes.
 - Channel Points actions only after a Twitch session (decision 4); external rewards stay listed
   until retention removes them; the Studio table has no points badge yet.
 - Studio history tabs mix providers (labelled); Now's request thread is not diffed (it redraws once
@@ -210,4 +293,7 @@ official API-reference and terms review by the owner, the 4-hour soak (memory pl
 and physical high-DPI checks, Narrator and keyboard checks on a real display, installer, signing,
 licence, website and product film (Stage 3).
 
-CI_PLACEHOLDER
+## CI
+
+Recorded after the push, in the commit that follows this report.
+

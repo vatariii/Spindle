@@ -59,8 +59,6 @@ what Windows scaling, your GPU or a real screen does.
 
 - [ ] Alienware and ASUS: Now, Studio, Settings (Blocklist, Channel Points, Local integrations),
       Listen, mini and micro at 100 %, 125 %, 150 % and, where offered, 200 % Windows scaling.
-      Known from the offscreen sweep: on the narrowest mini and micro sizes the band text can be cut
-      off. Note whether that happens on a real screen.
 - [ ] Windows contrast themes (Settings → Accessibility → Contrast themes): Spindle switches to
       system colours. **Known partial:** with a light contrast theme some text stays light on dark.
 - [ ] Keyboard only: Tab / Shift+Tab through Now, Studio and Settings; Enter and Space activate;

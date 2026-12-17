@@ -43,18 +43,22 @@ def _label(image, text):
     """The rendered window, unchanged, with a labelled band below it."""
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    from PySide6.QtGui import QFontMetrics
     dpr = image.devicePixelRatio()
-    band = int(26 * dpr)
+    font = QFont('Segoe UI')
+    font.setPixelSize(int(13 * dpr))
+    flags = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap
+    width = image.width() - int(16 * dpr)
+    # The band grows to the wrapped label: a narrow window (mini, micro) gets two or three lines.
+    needed = QFontMetrics(font).boundingRect(QRect(0, 0, width, 10000), flags, text).height()
+    band = max(int(26 * dpr), needed + int(10 * dpr))
     out = QImage(image.width(), image.height() + band, QImage.Format.Format_ARGB32)
     out.fill(QColor(20, 19, 24))
     p = QPainter(out)
     p.drawImage(0, 0, image)
     p.setPen(QColor(244, 239, 230))
-    font = QFont('Segoe UI')
-    font.setPixelSize(int(13 * dpr))
     p.setFont(font)
-    p.drawText(QRect(int(8 * dpr), image.height(), image.width() - int(16 * dpr), band),
-               Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+    p.drawText(QRect(int(8 * dpr), image.height(), width, band), flags, text)
     p.end()
     return out
 
