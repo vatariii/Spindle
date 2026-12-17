@@ -155,6 +155,8 @@ class ActivityPage(QWidget):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.list.setUniformItemSizes(False)
+        # Row heights follow the width (wrapped lines): lay the rows out again when it changes.
+        self.list.setResizeMode(QListView.ResizeMode.Adjust)
         self.list.setAccessibleName('Activity')
         left.addWidget(self.list, 1)
         self.empty = text('Nothing yet. Requests, deliveries and anything that needs you will be listed here.',
