@@ -4,6 +4,9 @@ import pytest
 
 # Every Qt test renders offscreen: no window ever appears on the desktop.
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# A build machine may run a Windows contrast theme: tests draw the normal theme unless a test
+# chooses the contrast theme itself (tests/test_stage2_compact_a11y.py does).
+os.environ.setdefault('SPINDLE_HIGH_CONTRAST', '0')
 
 # Spindle's Reduce motion follows Windows' "Animation effects", which build machines often turn
 # off. Tests run as if it were on, so they behave the same everywhere; a test about reduced
