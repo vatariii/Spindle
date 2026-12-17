@@ -189,6 +189,10 @@ class SpindleWindow(QMainWindow):
         self.points = given('points') or ChannelPoints(self.store, self.engine, self.settings,
                                                        on_status=self.bus.status.emit)
         self.cleared_listeners.append(self.points.requests_changed)
+        # Studio's attention list and the Inspector's points line read a snapshot of the ledger,
+        # reloaded (coalesced) when the ledger changes; never while painting.
+        from .gui.points_attention import PointsFeed
+        self.points_feed = PointsFeed(self.points, self)
         self._allow_points = False      # the next sign-in asks for the Channel Points permission
         make_monitor = given('make_monitor') or (lambda on_track, on_status, on_details=None: PlaybackMonitor(
             on_track, on_status, on_details, apple_factory=AppleMusicMonitor))
@@ -970,6 +974,8 @@ class SpindleWindow(QMainWindow):
             self.connect_button.setText('Reconnect Twitch')
         if ('twitch' in lower or 'channel points' in lower) and self.stack.currentWidget() is self.settings_page:
             self.settings_page.points_section.refresh()     # what can be done now changed
+        if 'twitch' in lower or 'channel points' in lower:
+            self.points_feed.schedule()                     # Studio's Channel Points section follows
         if request_id is not None or any(w in lower for w in DELIVERY_WORDS):
             if 'twitch' not in lower:
                 self.delivery_log.insert(0, (datetime.now().strftime('%H:%M:%S'), message, classify(message)))
