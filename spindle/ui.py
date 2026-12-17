@@ -29,6 +29,7 @@ from .native_queue import NativeQueueBridge, played_track_match
 from .providers.session import ProviderSession, ensure_usable
 from .queue_store import QueueStore, StoreMigrationError
 from .settings import Settings, data_dir
+from . import support_bundle
 from .policy import Blocklist
 from .twitch import TwitchClient
 from .gui import anim, brand, data as views, fonts, theme
@@ -244,6 +245,7 @@ class SpindleWindow(QMainWindow):
             'Open Settings': lambda: self.show_page('settings'), 'Listen (full window)': self.open_listen,
             'Mini player': self.open_mini, 'Micro player': self.open_micro, 'Connect Twitch': self.connect_twitch,
             'Inspect Apple Music': self.save_diagnostics, 'Needs a look': lambda: self.show_studio_tab('look'),
+            'Save a support bundle': self.save_support_bundle,
         }
         self.build_ui()
         if self.preview_label:
@@ -342,6 +344,7 @@ class SpindleWindow(QMainWindow):
         for b in (self.studio_page.records_button, self.activity_page.folder_button, self.settings_page.folder_button):
             b.clicked.connect(self.open_diagnostics_folder)
         self.settings_page.about_button.clicked.connect(self._about)
+        self.settings_page.support_button.clicked.connect(lambda: self.save_support_bundle())
         self.settings_page.saved.connect(self.apply_core_settings)
         self.field.light_at = self._light_point
         self.field.rings_at = self._rings_spec
@@ -1098,6 +1101,7 @@ class SpindleWindow(QMainWindow):
         def work():
             try:
                 report = self.native_queue.diagnose()
+                support_bundle.record_inspection(report)      # its numbers only, never the report
                 # Avoid modifying the report with music metadata or credentials.
                 folder = data_dir() / 'diagnostics'
                 folder.mkdir(parents=True, exist_ok=True)
@@ -1109,6 +1113,7 @@ class SpindleWindow(QMainWindow):
                 keep_newest_inspections(folder)
                 self.bus.diagnostics_finished.emit(str(path))
             except Exception as exc:
+                support_bundle.record_exception(exc, 'apple_inspect')
                 self.bus.diagnostics_finished.emit(
                     f'ERROR: Apple Music inspection could not be saved ({type(exc).__name__}).'
                 )
@@ -1125,6 +1130,21 @@ class SpindleWindow(QMainWindow):
         self.log('Apple Music inspection saved to ' + str(path))
         self.log('You can upload that JSON to diagnose native queue controls. No upload was performed.')
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+
+    def make_support_dialog(self, parent=None, choose_path=None):
+        """The support bundle preview (spindle.gui.support), read from this window's state now."""
+        from .gui.support import SupportBundleDialog
+        self.settings_page.flush()          # a settings edit still waiting to save is what the bundle shows
+        dialog = SupportBundleDialog(lambda: support_bundle.collect(self), choose_path=choose_path,
+                                     on_saved=lambda path: self.log('Support bundle saved. Nothing was sent.'),
+                                     parent=parent or self)
+        return self.style_dialog(dialog)
+
+    def save_support_bundle(self, parent=None):
+        """Preview what a support bundle holds and save it where the streamer chooses. Never sends it."""
+        dialog = self.make_support_dialog(parent)
+        dialog.exec()
+        dialog.deleteLater()
 
     def open_diagnostics_folder(self):
         folder = data_dir() / 'diagnostics'
@@ -1982,10 +2002,18 @@ def _listen_for_second_launch(window):
 
 
 def launch() -> int:
+    started = time.perf_counter()
     set_app_user_model_id()
     app = QApplication(sys.argv)
     if _already_running(app):
         return 0
+    # Errors nothing else handled: still reported as before, then a sanitized code is recorded and
+    # the streamer is offered safe diagnostics (spindle.gui.support). Installed before the window
+    # exists, so an error while starting is offered too (with Close only).
+    from .gui.support import install_crash_handler
+    started_window = []
+    app._spindle_crash_handler = install_crash_handler(
+        app, window=lambda: started_window[0] if started_window else None)
     app.setStyle('Fusion')
     app.setQuitOnLastWindowClosed(False)
     fonts.load_fonts()
@@ -1999,6 +2027,8 @@ def launch() -> int:
         from PySide6.QtWidgets import QMessageBox
         QMessageBox.critical(None, 'Spindle could not open its request database', str(exc))
         return 1
+    started_window.append(window)
     _listen_for_second_launch(window)
     window.show()
+    support_bundle.record_timing('startup_seconds', time.perf_counter() - started)
     return app.exec()
