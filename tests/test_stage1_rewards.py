@@ -193,6 +193,7 @@ def world(tmp_path, monkeypatch):
         points.granted_scopes = set(twitch.SCOPES.split()) | set(scopes)
         points.broadcaster_type = fake.broadcaster_type
         points.client_id = 'client-id'
+        points.session_started(BROADCASTER)     # as the client does when it sets Channel Points up
         client = TwitchClient('client-id', engine, events.append, events.append, rewards=points)
         client.token = {'access_token': 'fake-access', 'refresh_token': 'fake-refresh', 'expires_at': 9e12}
         client.user_id, client.user_name = BROADCASTER, 'streamer'
@@ -209,6 +210,12 @@ def admit(w, rid='redemption-1', text='synthetic song', **kw):
 
 def row(w, rid='redemption-1', reward=REWARD):
     return w.points.ledger.get(key(rid, reward))
+
+
+def shown(w, k=None):
+    """What the interface showed for a redemption: its state, version and the identity then."""
+    item = w.points.ledger.get(k or key())
+    return dict(shown_points=item.points, shown_version=item.version, identity=w.points.identity())
 
 
 # ------------------------------------------------------------------------------------- scopes and opt-in
@@ -720,7 +727,7 @@ def test_a_request_that_was_sent_is_never_refunded_on_guesswork(world):
     assert 'cannot tell' in row(w).reason
     assert [r.key for r in w.points.ledger.needing_attention()] == [key()]
     # The streamer decides; only then is anything written.
-    assert w.points.streamer_decides(key(), 'refund')
+    assert w.points.streamer_decides(key(), 'refund', **shown(w))
     w.points.sync_once(w.client)
     assert row(w).points == 'refunded' and len(w.http.writes()) == 1
 
@@ -751,7 +758,7 @@ def test_with_automatic_refunds_off_refunds_wait_for_the_streamer(world):
     assert 'streamer can return your points' in reply
     w.points.sync_once(w.client)
     assert row(w).points == 'refund_held' and w.http.writes() == []
-    assert w.points.streamer_decides(key(), 'leave')
+    assert w.points.streamer_decides(key(), 'leave', **shown(w))
     assert row(w).points == 'left_to_streamer'
     w.points.sync_once(w.client)
     assert w.http.writes() == []
@@ -769,7 +776,7 @@ def test_an_external_reward_is_never_written_to(world):
     assert w.http.writes() == [] and not any('/redemptions' in u for _, u, _ in w.http.calls)
     assert 'cannot complete or refund' in row(w).describe()
     assert [r.redemption_id for r in w.points.ledger.needing_attention()] == ['redemption-1']
-    assert not w.points.streamer_decides(key(), 'refund')         # Spindle may not, so it does not offer
+    assert not w.points.streamer_decides(key(), 'refund', **shown(w))  # Spindle may not, so it does not offer
 
 
 def test_rewards_are_listed_as_managed_or_read_only_and_creation_changes_nothing_else(world):
