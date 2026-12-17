@@ -186,7 +186,7 @@ class CommandEngine:
             if self.settings.live_only and not is_broadcaster and self.stream_live is not True:
                 if self.stream_live is False:
                     return 'Song requests open when the stream is live.'
-                return 'Spindle cannot tell yet whether the stream is live, so requests wait until it can.'
+                return 'Spindle cannot tell yet whether the stream is live, so requests are not being taken. Try again once it is live.'
             if not arg:
                 return f'Usage: !sr AMEN Beyoncé (or paste a direct {player} song link).'
             try:

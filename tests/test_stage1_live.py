@@ -2,7 +2,7 @@
 
 Spindle follows stream.online / stream.offline on its EventSub session and reads Get Streams
 once per connection, and only while the setting is on. Unknown (None) is the state whenever
-Spindle cannot tell: then viewers' requests wait (spindle.commands). Nothing here reaches
+Spindle cannot tell: then viewers' requests are refused (spindle.commands). Nothing here reaches
 Twitch: the sockets, HTTP session and keyring are the fakes of test_stage1_twitch.
 """
 import asyncio

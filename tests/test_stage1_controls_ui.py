@@ -155,5 +155,5 @@ def test_rule_summary_names_roles_live_gate_and_blocklist(qapp, window):
     rows = dict(window.rules_summary())
     assert rows['VIPs'] == f'5 waiting, {s.cooldown_seconds} s cooldown'
     assert 'Subscribers' not in rows
-    assert rows['Only while live'] == 'not known yet: viewers wait'
+    assert rows['Only while live'] == 'not known yet: viewers are refused'
     assert rows['Blocked'] == '1 artist'

@@ -517,7 +517,7 @@ class TwitchClient:
             self._set_live(None)
             if getattr(getattr(self.engine, 'settings', None), 'live_only', False):
                 self.on_status('Spindle cannot tell whether the stream is live '
-                               f'({str(exc)[:120]}), so viewers\' requests wait. Chat keeps working.')
+                               f'({str(exc)[:120]}), so viewers\' requests are refused until it can. Chat keeps working.')
             return
         streams = answer.get('data') if isinstance(answer, dict) else None
         self._set_live(bool(streams) and any(

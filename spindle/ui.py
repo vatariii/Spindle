@@ -780,7 +780,7 @@ class SpindleWindow(QMainWindow):
         rows += [('Longest song', f'{s.max_duration_minutes} minutes'),
                  ('Max pending', str(s.max_queue))]
         if s.live_only:
-            live = {True: 'live now', False: 'offline: viewers wait', None: 'not known yet: viewers wait'}
+            live = {True: 'live now', False: 'offline: viewers are refused', None: 'not known yet: viewers are refused'}
             rows.append(('Only while live', live.get(self.engine.stream_live, 'not known yet')))
         counts = self.blocklist.counts()
         if any(counts.values()):
