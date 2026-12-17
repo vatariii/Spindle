@@ -166,6 +166,8 @@ Measured in this session, offscreen, invented data, in-memory keyring, throwaway
   `test_stage2_export.py` (Windows needs a privilege to create links). Stage 1 ended at 1,436
   passed. An earlier run of the integrated branch at `608c8d3` gave 1,691 passed, 1 skipped; the
   run at `c32d4ba` found one test that still assumed the Inspector's old place (fixed in `29a72d6`).
+  A later CI run found one timing-dependent privacy test (see "CI"); its test-only fix adds one
+  test, so the suite now has 1,697 tests.
 - New Stage 2 test files: 8 (`tests/test_stage2_*.py`, 194 test functions before
   parametrisation: export 41, onboarding 32, points 28, studio 24, compact/a11y 23, settings 22,
   support 20, evidence 4).
@@ -300,6 +302,19 @@ licence, website and product film (Stage 3).
   (https://github.com/vatariii/Spindle/actions/runs/49966215390). The Windows preview package is
   built only on `main`, so it was skipped. Only this branch was pushed; the `stage2/*` worktree
   branches stay local.
+- `0865163` (only this CI note added; code identical to `0697295`): **failed**, 1 of 1,696
+  (1,694 passed, 1 skipped) (https://github.com/vatariii/Spindle/actions/runs/49967604931). The
+  failure was `test_v091_privacy.py::test_a_new_sign_in_drops_covers_and_ignores_answers_stamped_before_it`:
+  0.3 s after signing in again, the artwork still was not empty. Cause: the window's own Spotify
+  playback reader keeps running in that test; after the new sign-in it reads playback again and
+  fetches the current cover under the new sign-in (a new image, stamped with the new cover
+  generation), which the app correctly shows. On a busy runner that read landed inside the 0.3 s.
+  Reproduced locally every time by waking the reader during the wait; the earlier sign-in's cover
+  was gone and was not the image that came back, so this is a test race, not a privacy defect.
+  Fix (tests only): that test stops the window's reader before signing in again, and a new test,
+  `test_after_a_new_sign_in_only_a_cover_read_under_it_comes_back`, pins the legitimate case (a new
+  image, stamped with the new generation). No application code changed. The CI result of the fix
+  commit is recorded outside this file (a commit cannot carry its own CI result).
 - `hotfix/v0.9.1-privacy`: unchanged, still no CI run of its own (see Stage 1 OWNER_CHECKLIST §1).
 - Evidence renders were regenerated at `0697295` with a clean tree (`manifest.json`
   `source_commit`, `source_tree_dirty: false`).

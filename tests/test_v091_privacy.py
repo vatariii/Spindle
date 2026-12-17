@@ -268,12 +268,32 @@ def test_a_new_sign_in_drops_covers_and_ignores_answers_stamped_before_it(spotif
     _spotify_showing_covers(w, made, pump)
     stale = dict(w.details)
     session = w._active_session()
+    # The window's own playback reader would read again under the new sign-in and may bring that
+    # sign-in's cover back at any moment (see the next test); stopped here, so only the earlier
+    # sign-in's covers and answers are in play.
+    w.monitor.stop()
     made['account']._sign_in(threading.Event())     # signed in again while Spotify stays active
     pump(0.3)
     assert _spotify_keys(w) == [] and w.session.still() is None
     w.bus.details.emit(stale, session)               # an answer read under the earlier sign-in
     pump(0.2)
     assert w.session.still() is None
+
+
+def test_after_a_new_sign_in_only_a_cover_read_under_it_comes_back(spotify_window):
+    w, made, pump = spotify_window
+    _spotify_showing_covers(w, made, pump)
+    before = w.session.still()
+    made['account']._sign_in(threading.Event())
+    generation = made['account'].covers.generation
+    w.monitor._wake.set()                            # the window's reader reads now, under the new sign-in
+
+    def returned():
+        pump(0.05)
+        return w.session.still() is not None
+    assert wait_for(returned, timeout=10.0)
+    assert w.session.still() is not before           # a new image, not the earlier sign-in's
+    assert w.details.get('cover_generation') == generation
 
 
 def test_changing_the_client_id_drops_covers(spotify_window):
