@@ -6,7 +6,7 @@ import html
 from datetime import datetime
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy,
                                QSpacerItem, QVBoxLayout, QWidget)
 
@@ -366,6 +366,146 @@ class Flight(QWidget):
         p.end()
 
 
+PLACEHOLDER = 'Request a song: title and artist'
+EMPTY_CONNECTED = ('Viewers can type !sr followed by a song and artist in chat. Requests appear here in the order '
+                   'they play.')
+
+
+def up_next_summary(views, held: int, player: str) -> str:
+    """One line over Up next, counted by what is actually known about each request: confirmed in Apple
+    Music, accepted by another service (not proof), being sent, in line, waiting while sending is
+    paused, needing a look, and held for a provider that is not active."""
+    counts = {}
+    for v in views:
+        counts[v.key] = counts.get(v.key, 0) + 1
+    accepted = sum(v.key == 'next' and getattr(v, 'provider', 'apple_music') != 'apple_music' for v in views)
+    parts = []
+    if counts.get('next', 0) - accepted:
+        parts.append(f"{counts['next'] - accepted} next in Apple Music")
+    if accepted:
+        parts.append(f'{accepted} accepted by {player}')
+    sending = counts.get('placing', 0) + counts.get('checking', 0)
+    if sending:
+        parts.append(f'{sending} being sent')
+    if counts.get('line'):
+        parts.append(f"{counts['line']} in Spindle's line")
+    if counts.get('off'):
+        parts.append(f"{counts['off']} waiting while sending is paused")
+    if counts.get('look'):
+        parts.append(f"{counts['look']} {'needs' if counts['look'] == 1 else 'need'} a look")
+    if held:
+        parts.append(f'{held} held for another provider')
+    return ', '.join(parts)
+REQUEST_COMMANDS = ('!sr', '!request', '!songrequest')
+
+
+def local_request_text(raw: str) -> tuple[str, str]:
+    """What the request box sends, from what was typed or pasted: (song, problem).
+
+    A pasted chat command ("!sr Paper Comets Juniper Vale") is a request for the words after it.
+    Any other chat command is not something the box can do, and nothing is sent; nor is a bare
+    "!sr". ``problem`` says why in plain words, and is '' when there is a song to request."""
+    value = (raw or '').strip()
+    if not value.startswith('!'):
+        return value, ''
+    head, _, rest = value.partition(' ')
+    if head.lower() in REQUEST_COMMANDS:
+        rest = rest.strip()
+        if not rest:
+            return '', f'Type a song title and artist after {head}.'
+        return rest, ''
+    return '', (f'{head} is a chat command. Type it in your Twitch chat; this box only takes song requests '
+                '(title and artist).')
+
+
+class StatePill(QPushButton):
+    """A short state on Now's top strip that is also a control: a light or a pause mark, then
+    words. The words and the mark carry the state, never colour alone."""
+
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.word, self.tone, self.mark = '', 'muted', 'dot'
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFont(fonts.font('small'))
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def set_state(self, word: str, tone: str, mark: str, name: str, description: str):
+        changed = (word, tone, mark) != (self.word, self.tone, self.mark)
+        self.word, self.tone, self.mark = word, tone, mark
+        self.setText(word)
+        self.setAccessibleName(name)
+        self.setAccessibleDescription(description)
+        self.setToolTip(description)
+        if changed:
+            self.updateGeometry()
+            self.update()
+
+    def sizeHint(self):
+        fm = QFontMetrics(fonts.font('small'))
+        return QSize(fm.horizontalAdvance(self.word) + 40, max(30, fm.height() + 14))
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tk = self.tokens()
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        hover = self.underMouse()
+        p.setPen(QPen(qcolor(tk.focus) if self.hasFocus() else qcolor(TEXT, 0.26 if hover else 0.16),
+                      1.4 if self.hasFocus() else 1))
+        p.setBrush(qcolor(TEXT, 0.07 if hover else 0.035))
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        color = tone_color(tk, self.tone)
+        cx, cy = 16, r.center().y()
+        if self.mark == 'pause':
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            p.drawRoundedRect(QRectF(cx - 4.5, cy - 5, 3.2, 10), 1, 1)
+            p.drawRoundedRect(QRectF(cx + 1.3, cy - 5, 3.2, 10), 1, 1)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(color)
+            p.drawEllipse(QPointF(cx, cy), 4, 4)
+        p.setFont(fonts.font('small'))
+        p.setPen(qcolor(TEXT, 0.92))
+        p.drawText(QRectF(28, 0, self.width() - 36, self.height()), Qt.AlignmentFlag.AlignVCenter, self.word)
+        p.end()
+
+
+class NoteLine(QWidget):
+    """One note Now keeps while a state needs the owner: a mark, a sentence and its action."""
+
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        row = hbox(self, (0, 2, 0, 2), 10)
+        self.mark = QLabel()
+        self.mark.setFixedSize(16, 16)
+        row.addWidget(self.mark, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.label = text('', 'small', None, wrap=True)
+        self.label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.label, 1)
+        self.button = button('')
+        row.addWidget(self.button, 0, Qt.AlignmentFlag.AlignTop)
+        self.note = None
+
+    def set_note(self, note):
+        self.note = note
+        tk = self.tokens()
+        icon = {'bad': 'diamond', 'wait': 'info'}.get(note.tone, 'info')
+        self.mark.setPixmap(icons.icon(icon, tone_color(tk, note.tone), 16).pixmap(16, 16))
+        self.label.setText(note.text)
+        self.setAccessibleName(note.text)
+        self.button.setVisible(bool(note.action))
+        if note.action:
+            self.button.setText(note.label)
+            self.button.setAccessibleName(f'{note.label}: {note.text}')
+
+
 class CommandField(QLineEdit):
     """Request a song (the existing local request) or run an existing action."""
 
@@ -374,9 +514,9 @@ class CommandField(QLineEdit):
         self.actions = actions
         self.setProperty('search', True)
         self.setFont(fonts.font('body'))
-        self.setPlaceholderText('Request a song or type a command')
-        self.setAccessibleName('Request a song or type a command')
-        self.setMinimumWidth(420)
+        self.setPlaceholderText(PLACEHOLDER)
+        self.setAccessibleName('Request a song by title and artist, or type a page name to open it')
+        self.setMinimumWidth(320)
         self.setMaximumWidth(520)
         self.setClearButtonEnabled(True)
         completer = QCompleter(sorted(actions), self)
@@ -466,20 +606,34 @@ class Notice(Panel):
 
 
 class NowPage(QWidget):
+    # Up next: about 30 % of the page, at least 320 logical px (the smallest window) and at most 440.
+    UP_NEXT_MIN, UP_NEXT_MAX, UP_NEXT_SHARE = 320, 440, 0.30
+
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
         self.ctx = ctx
+        self.observer = None        # the setup guide (onboarding.SetupGuide), told when anything changes here
         tokens = ctx.tokens
         page = vbox(self, (40, 24, 36, 24), 14)
-        top = hbox(spacing=16)
+        top = hbox(spacing=12)
         self.command = CommandField(ctx.actions)
-        top.addWidget(self.command)
+        top.addWidget(self.command, 1)
         self.request_button = button('Request', 'primary')
         self.request_button.setVisible(False)
         top.addWidget(self.request_button)
-        top.addStretch(1)
+        top.addSpacing(4)
+        # Requests open or paused (intake), a control; sending paused (delivery) shown apart from it.
+        self.requests_pill = StatePill(tokens)
+        self.requests_pill.setCheckable(True)
+        self.requests_pill.setChecked(True)
+        self.requests_pill.toggled.connect(self._intake_toggled)
+        top.addWidget(self.requests_pill)
+        self.sending_pill = StatePill(tokens)
+        self.sending_pill.setVisible(False)
+        self.sending_pill.clicked.connect(lambda: ctx.show_page('studio'))
+        top.addWidget(self.sending_pill)
         self.signals = SignalLine(tokens)
-        top.addWidget(self.signals)
+        top.addWidget(self.signals, 0)
         page.addLayout(top)
         outer = hbox(spacing=40)
         page.addLayout(outer, 1)
@@ -487,6 +641,17 @@ class NowPage(QWidget):
         self.feedback = text('', 'small', 'muted', wrap=True)
         self.feedback.setVisible(False)
         left.addWidget(self.feedback)
+        self.notes_box = QWidget()
+        notes = vbox(self.notes_box, spacing=4)
+        self.note_lines = []
+        for _ in range(4):
+            line = NoteLine(tokens)
+            line.setVisible(False)
+            line.button.clicked.connect(lambda _=False, l=line: self._note_action(l))
+            notes.addWidget(line)
+            self.note_lines.append(line)
+        self.notes_box.setVisible(False)
+        left.addWidget(self.notes_box)
         self.notice = Notice()
         self.notice.setVisible(False)
         left.addWidget(self.notice)
@@ -523,6 +688,12 @@ class NowPage(QWidget):
 
         right = vbox(spacing=6)
         right.addSpacing(10)
+        from .onboarding import GuideCard
+        self.guide = GuideCard(tokens)
+        self.guide.setVisible(False)
+        right.addWidget(self.guide)
+        self.guide_gap = QSpacerItem(0, 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        right.addItem(self.guide_gap)
         right.addWidget(text('Up next', 'section'))
         self.summary = text('', 'small', 'muted', wrap=True)
         right.addWidget(self.summary)
@@ -535,8 +706,8 @@ class NowPage(QWidget):
         empty_col = vbox(self.empty, (0, 4, 0, 20), 6)
         self.empty_title = text('No requests waiting', 'body_strong')
         empty_col.addWidget(self.empty_title)
-        empty_col.addWidget(text('Viewers can type !sr followed by a song and artist in chat. Requests appear here '
-                                 'in the order they play.', 'body', 'muted', wrap=True))
+        self.empty_body = text(EMPTY_CONNECTED, 'body', 'muted', wrap=True)
+        empty_col.addWidget(self.empty_body)
         empty_col.addStretch(1)
         right.addWidget(self.empty, 1)
         self.earlier_title = text('Earlier tonight', 'section')
@@ -547,10 +718,118 @@ class NowPage(QWidget):
         right.addWidget(self.earlier)
         right_wrap = QWidget()
         right_wrap.setLayout(right)
-        right_wrap.setMinimumWidth(360)
-        right_wrap.setMaximumWidth(470)
+        right_wrap.setFixedWidth(self.UP_NEXT_MIN + 40)
+        self.right_wrap = right_wrap
         outer.addWidget(right_wrap, 0)
         self.shortcut = QShortcut(QKeySequence('Ctrl+K'), self, activated=self._focus_command)
+        self._earlier_shown = []
+        self._context = ('offline', '')
+        self._sync_intake()
+
+    def up_next_width(self, page_width: int | None = None) -> int:
+        """Up next's width for a page this wide: a share of the room beside the margins, never less
+        than the smallest window allows nor more than reads well."""
+        width = self.width() if page_width is None else page_width
+        room = width - 40 - 36 - 40
+        return int(max(self.UP_NEXT_MIN, min(self.UP_NEXT_MAX, room * self.UP_NEXT_SHARE)))
+
+    def resizeEvent(self, event):
+        width = self.up_next_width(event.size().width())
+        if self.right_wrap.width() != width:
+            self.right_wrap.setFixedWidth(width)
+        super().resizeEvent(event)
+
+    # ------------------------------------------------------------- the top strip
+
+    def _intake_toggled(self, open_: bool):
+        if getattr(self, '_syncing', False):
+            return
+        if bool(open_) != bool(self.ctx.settings.requests_enabled):
+            self.ctx.set_intake_open(bool(open_))
+        self._sync_intake()
+
+    def _sync_intake(self):
+        """The two pills from Settings as they are: requests open or paused, and sending paused."""
+        settings = getattr(self.ctx, 'settings', None)
+        if settings is None:
+            return
+        open_ = bool(settings.requests_enabled)
+        self._syncing = True
+        try:
+            self.requests_pill.setChecked(open_)
+        finally:
+            self._syncing = False
+        if open_:
+            self.requests_pill.set_state('Requests open', 'ok', 'dot', 'Requests open',
+                                         'New requests are taken. Press to pause new requests; waiting requests '
+                                         'still go out.')
+        else:
+            self.requests_pill.set_state('Requests paused', 'wait', 'pause', 'Requests paused',
+                                         'New requests in chat are turned away. Press to open requests again.')
+        sending = bool(settings.native_queue_enabled)
+        if not sending:
+            self.sending_pill.set_state('Sending paused', 'wait', 'pause', 'Sending paused',
+                                        'Waiting requests are not sent until sending resumes. Requests are still '
+                                        'taken unless they are paused too. Press to open Studio, where sending is '
+                                        'resumed.')
+        self.sending_pill.setVisible(not sending)
+
+    # ------------------------------------------------------------- notes, guide and empty states
+
+    def show_guide(self, shown: bool):
+        if self.guide.isHidden() == shown:
+            self.guide.setVisible(shown)
+        self.guide_gap.changeSize(0, 18 if shown else 0, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.up_next_column.invalidate()
+        self._show_earlier()
+
+    def set_notes(self, notes):
+        notes = list(notes)[:len(self.note_lines)]
+        for n, line in enumerate(self.note_lines):
+            if n < len(notes):
+                if line.note != notes[n]:
+                    line.set_note(notes[n])
+                line.setVisible(True)
+            else:
+                line.note = None
+                line.setVisible(False)
+        self.notes_box.setVisible(bool(notes))
+
+    def _note_action(self, line):
+        if line.note is not None and line.note.action and self.observer is not None:
+            self.observer.act(line.note.action)
+
+    def set_context(self, *, twitch: str, music_problem: str = ''):
+        """What the empty states say depends on how requests can reach Spindle now."""
+        self._context = (twitch, music_problem)
+        settings = self.ctx.settings
+        if not settings.requests_enabled:
+            body = ('Requests are paused: new requests in chat are turned away. Waiting requests still go out. You '
+                    'can still add a song from the box above.')
+        elif twitch == 'connected':
+            body = EMPTY_CONNECTED
+        elif twitch in ('connecting', 'reconnecting'):
+            body = 'Connecting to Twitch chat. Requests appear here in the order they play.'
+        else:
+            body = ("Twitch chat isn't connected, so viewers can't request yet. You can add a song from the box "
+                    'above.')
+        if self.empty_body.text() != body:
+            self.empty_body.setText(body)
+        if self.ctx.current_track() is None:
+            player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'Apple Music'
+            line = (f"Spindle can't read what is playing right now. {music_problem}" if music_problem
+                    else f'Play something in {player} and it appears here.')
+            if self.hero.artist.text() != line:
+                self.hero.artist.setText(line)
+
+    def _changed(self, message=None):
+        observer = self.observer
+        if observer is None:
+            return
+        if message is not None:
+            observer.observe(message)
+        else:
+            observer.refresh_soon()
 
     def _focus_command(self):
         self.command.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -567,6 +846,9 @@ class NowPage(QWidget):
             self.hero.attribution.setVisible(False)
             self.hero.progress.clear()
             self.hero.progress.setVisible(False)
+            if self._context[1]:
+                self.set_context(twitch=self._context[0], music_problem=self._context[1])
+            self._changed()
             return
         self.hero.progress.setVisible(True)
         self.hero.title.setText(track.title)
@@ -575,6 +857,7 @@ class NowPage(QWidget):
         # Only a request says who asked for it; the streamer's own music needs no line.
         self.hero.attribution.setVisible(attribution.kind != 'none')
         self.hero.attribution.set(attribution.kind, attribution.who, attribution.detail)
+        self._changed()
 
     def set_requests(self, views, earlier):
         # Requests held for a provider that is not active wait in Studio's Held tab; Now shows
@@ -585,29 +868,21 @@ class NowPage(QWidget):
         has = bool(views)
         self.thread.setVisible(has)
         self.empty.setVisible(not has)
-        counts = {}
-        for v in views:
-            counts[v.key] = counts.get(v.key, 0) + 1
-        parts = []
-        accepted = sum(v.key == 'next' and v.provider != 'apple_music' for v in views)
-        if counts.get('next', 0) - accepted:
-            parts.append(f"{counts['next'] - accepted} next in Apple Music")
-        if accepted:
-            player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'the player'
-            parts.append(f'{accepted} accepted by {player}')
-        line = counts.get('line', 0) + counts.get('placing', 0) + counts.get('checking', 0) + counts.get('off', 0)
-        if line:
-            parts.append(f"{line} in Spindle's line")
-        if counts.get('look'):
-            parts.append(f"{counts['look']} {'needs' if counts['look'] == 1 else 'need'} a look")
-        if held:
-            parts.append(f'{held} held for another provider')
-        self.summary.setText(', '.join(parts))
+        self.summary.setText(up_next_summary(views, held, self.ctx.player_name() if hasattr(self.ctx, 'player_name')
+                                             else 'the player'))
+        parts = bool(self.summary.text())
         # Nothing waiting: the empty state says so right under the heading, once.
-        self.summary.setVisible(bool(parts))
+        self.summary.setVisible(parts)
         self.summary_gap.changeSize(0, 10 if parts else 2, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.up_next_column.invalidate()
-        shown = earlier[:3]
+        self._earlier_shown = list(earlier[:3])
+        self._show_earlier()
+        self._sync_intake()
+        self._changed()
+
+    def _show_earlier(self):
+        # While the setup guide is open, Up next keeps the room: Earlier tonight waits until it closes.
+        shown = [] if not self.guide.isHidden() else self._earlier_shown
         self.earlier.set_views(shown)
         self.earlier.setFixedHeight(self.earlier.delegate.past_row_height() * len(shown))
         self.earlier_title.setVisible(bool(shown))
@@ -632,6 +907,8 @@ class NowPage(QWidget):
                 self.activity_box.addWidget(line)
                 self._activity_lines.append(line)
         shown = list(entries[:self.ACTIVITY_LINES])
+        if shown:
+            self._changed(shown[0][1])
         self._activity_empty.setVisible(not shown)
         for n, line in enumerate(self._activity_lines):
             if n < len(shown):

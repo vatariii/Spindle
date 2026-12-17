@@ -62,6 +62,62 @@ def status_tone(v) -> str:
     return STATUS_TONE.get(v.key, 'muted')
 
 
+def now_status(v) -> tuple[str, str]:
+    """(kind, words) for a request's line on Now's thread: what is actually known, in a few words.
+    The full sentence stays the row's tooltip and accessible text.
+
+    Kinds are kept apart, as everywhere in Spindle: 'confirmed' (Spindle read it back in Apple
+    Music), 'accepted' (another service acknowledged the add: not proof of where it landed), 'seen'
+    (a matching song was seen playing: not proof it was this copy), 'couldnt' (nothing was added),
+    'uncertain' (it may have reached the player: check before anything else), and the waiting kinds."""
+    from .data import player_of
+    provider = getattr(v, 'provider', 'apple_music') or 'apple_music'
+    player = player_of(v)
+    if v.key == 'next' and provider != 'apple_music':
+        if v.short == 'Matching track seen':
+            return 'seen', f'Matching track seen in {player}, not proof'
+        return 'accepted', f'Accepted by {player}, not confirmed'
+    if v.key == 'next':
+        return 'confirmed', v.label
+    if v.key == 'look':
+        where = 'Playing Next' if provider == 'apple_music' else f"{player}'s queue"
+        if getattr(v, 'status', '') == 'pending':
+            if 'different' in v.label:
+                return 'couldnt', f'Taken with another {player} sign-in. Nothing was sent'
+            return 'couldnt', "Couldn't be added. Nothing was sent"
+        return 'uncertain', f'Uncertain: check {where} before anything else'
+    if v.key == 'checking':
+        return 'checking', f'Sent to {player}. Checking, never sent twice'
+    if v.key == 'off':
+        return 'off', 'Waiting: sending is paused'
+    return v.key, v.label
+
+
+def status_lines(words: str, font, width: float, lines: int = 2) -> list[str]:
+    """``words`` wrapped to ``width``, at most ``lines`` lines; the last ends with an ellipsis when
+    it goes on, so nothing is ever cut through."""
+    from PySide6.QtGui import QFontMetrics, QTextLayout, QTextOption
+    layout = QTextLayout(words, font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    spans = []
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(max(20.0, width))
+        spans.append((line.textStart(), line.textLength()))
+    layout.endLayout()
+    parts = [words[a:a + n].rstrip() for a, n in spans] or ['']
+    if len(parts) > lines:
+        start = spans[lines - 1][0]
+        tail = QFontMetrics(font).elidedText(words[start:].strip(), Qt.TextElideMode.ElideRight, int(width))
+        parts = parts[:lines - 1] + [tail]
+    return parts
+
+
 def spoken(v) -> str:
     who = f', requested by {v.who}' if v.who.startswith('@') else (', added by you' if v.who == 'you' else '')
     detail = f'. {v.detail}' if v.detail else ''
@@ -110,6 +166,8 @@ class ThreadDelegate(QStyledItemDelegate):
         self.compact = compact
         self.past = past
 
+    DURATION_FROM = 340     # a narrower Up next gives the length's room to the title (the Inspector keeps it)
+
     # -------------------------------------------------------------- geometry
 
     def _thumb_side(self):
@@ -132,8 +190,7 @@ class ThreadDelegate(QStyledItemDelegate):
         status_w = width - self._text_left() - 14
         from PySide6.QtGui import QFontMetrics
         fm = QFontMetrics(fonts.font('small'))
-        lines = max(1, math.ceil(fm.horizontalAdvance(v.label) / max(60, status_w - 4)))
-        lines = min(lines, 2)
+        lines = len(status_lines(now_status(v)[1], fonts.font('small'), status_w))
         # Title, artist line and status line, as paint() lays them out, or the thumbnail if taller.
         text_h = 10 + QFontMetrics(fonts.font('song')).height() + 1 + fm.height() + 2 + lines * fm.lineSpacing()
         thumb_h = 12 + self._thumb_side() + 12
@@ -197,7 +254,7 @@ class ThreadDelegate(QStyledItemDelegate):
         actions = self.action_rects(rect, v) if show_actions else []
         if actions:
             right = actions[0][1].left() - 8
-        elif not self.past and v.duration_ms:
+        elif not self.past and v.duration_ms and rect.width() >= self.DURATION_FROM:
             p.setFont(fonts.font('number_small'))
             p.setPen(qcolor(tk.faint))
             p.drawText(QRectF(rect.right() - 60, rect.top() + 12, 48, 18),
@@ -235,8 +292,10 @@ class ThreadDelegate(QStyledItemDelegate):
             p.setFont(fonts.font('small'))
             from .widgets import tone_color
             p.setPen(tone_color(tk, status_tone(v)))
-            status_rect = QRectF(left, y, rect.right() - 14 - left, fm.lineSpacing() * 2 + 2)
-            p.drawText(status_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), v.label)
+            status_w = rect.right() - 14 - left
+            for n, part in enumerate(status_lines(now_status(v)[1], fonts.font('small'), status_w)):
+                p.drawText(QRectF(left, y + n * fm.lineSpacing(), status_w, fm.lineSpacing()),
+                           int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), part)
         p.setOpacity(1.0)
         for name, r in actions:
             p.setPen(QPen(qcolor(TEXT, 0.16), 1))
@@ -261,7 +320,28 @@ class ThreadDelegate(QStyledItemDelegate):
         pulse = self.view.pulse_phase if key == 'placing' else 0.0
         ripple = self.view.effect_progress(v.id, 'confirm')
         attention = self.view.effect_progress(v.id, 'attention')
-        if key == 'next':
+        kind = now_status(v)[0]
+        if kind in ('accepted', 'seen'):
+            # Another service accepted it (or a matching song was seen): a ring of its own in the
+            # neutral tone, never the filled confirmed light.
+            p.setPen(QPen(qcolor(TEXT, 0.7), 1.3))
+            p.setBrush(qcolor(tk.base))
+            p.drawEllipse(center, 6.5, 6.5)
+            p.setPen(QPen(qcolor(TEXT, 0.7), 1.1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(center, 3.2, 3.2)
+        elif kind == 'uncertain':
+            p.setPen(QPen(qcolor(tk.bad), 1.4))
+            p.setBrush(qcolor(tk.base))
+            p.save()
+            p.translate(center)
+            p.rotate(45)
+            p.drawRect(QRectF(-4.8, -4.8, 9.6, 9.6))
+            p.restore()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qcolor(tk.bad))
+            p.drawEllipse(center, 1.8, 1.8)
+        elif key == 'next':
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(qcolor(tk.ok))
             p.drawEllipse(center, 6.5, 6.5)

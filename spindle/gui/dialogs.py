@@ -14,7 +14,9 @@ GROUP_TITLES = {'twitch': 'Twitch', 'rules': 'Request rules', 'delivery': 'Deliv
 
 
 class SettingsDialog(QDialog):
-    """The Settings dialog, restyled. Same fields, attributes and save behaviour as before."""
+    """The older modal Settings, kept importable with the same fields, attributes and save behaviour
+    for scripts and tests that build it themselves. The window never opens it: its open_settings
+    goes to the Settings page, which has every one of these fields."""
 
     def __init__(self, settings, parent=None):
         super().__init__(parent)
@@ -139,12 +141,27 @@ class WordmarkLabel(QWidget):
         p.end()
 
 
+ABOUT_PROVIDERS = ('Requests go to Apple Music by default. Spotify is optional: it works only through a Spotify '
+                   'developer app you create and own, and is set up in Settings.')
+ABOUT_ENDORSEMENT = ('Spindle is an independent app. It is not made, approved or endorsed by Apple, Spotify or '
+                     'Twitch.')
+ABOUT_LIMITS = ('What Spindle does not do: it never plays, pauses, skips or seeks music, and never changes the '
+                'device that plays it. Apple Music delivery uses Windows accessibility controls; it is not a '
+                'guarantee for every game or anti-cheat system. Only Apple Music placements are confirmed; Spotify '
+                'accepting an add is not proof of where it lands. Channel Points work with Apple Music only.')
+ABOUT_CONTACT = 'Made by Carlos, a Vatari project. Questions and support: github.com/vatariii/Spindle'
+
+
 class AboutDialog(QDialog):
-    def __init__(self, parent=None):
+    """Version, both music services, what Spindle does not do, credits and contact. ``on_guide``:
+    a way to open the setup guide again (the window gives one)."""
+
+    def __init__(self, parent=None, on_guide=None):
         super().__init__(parent)
         self.setWindowTitle('About Spindle')
-        self.setMinimumWidth(480)
-        col = vbox(self, (28, 26, 28, 22), 12)
+        self.setMinimumWidth(520)
+        self.setAccessibleName('About Spindle')
+        outer = vbox(self, (28, 26, 28, 22), 12)
         head = hbox(spacing=16)
         head.addWidget(Mark(64))
         names = vbox(spacing=2)
@@ -152,9 +169,16 @@ class AboutDialog(QDialog):
         names.addWidget(text(f'Twitch song requests for Apple Music and Spotify · version {__version__}',
                              'small', 'muted', wrap=True))
         head.addLayout(names, 1)
-        col.addLayout(head)
-        col.addSpacing(6)
-        col.addWidget(rule())
+        outer.addLayout(head)
+        outer.addSpacing(6)
+        outer.addWidget(rule())
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = QWidget()
+        col = vbox(body, (0, 0, 8, 0), 10)
+        for line in (ABOUT_PROVIDERS, ABOUT_ENDORSEMENT, ABOUT_LIMITS):
+            col.addWidget(text(line, 'small', 'muted', wrap=True))
         col.addWidget(text(
             'Animated album artwork follows the method documented by Tonearm (github.com/m8tec/tonearm, '
             'GPL-2.0-or-later). Spindle uses its own independent implementation; Tonearm is not included or needed.',
@@ -166,12 +190,23 @@ class AboutDialog(QDialog):
         col.addWidget(text('With Spotify in use, song details and covers come from Spotify and are shown as delivered, '
                            'with credit, through the Spotify developer app you create and own. Spindle is not made, '
                            'approved or endorsed by Spotify.', 'small', 'muted', wrap=True))
-        actions = hbox()
+        col.addWidget(text(ABOUT_CONTACT, 'small', 'muted', wrap=True, selectable=True))
+        col.addStretch(1)
+        scroll.setWidget(body)
+        clear_scroll(scroll)
+        scroll.setMinimumHeight(260)
+        outer.addWidget(scroll, 1)
+        actions = hbox(spacing=8)
+        self.guide_button = None
+        if on_guide is not None:
+            self.guide_button = button('Open the setup guide', tip='Show the three setup steps on Now again')
+            self.guide_button.clicked.connect(lambda: (self.accept(), on_guide()))
+            actions.addWidget(self.guide_button)
         actions.addStretch(1)
         close = button('Close', 'primary')
         close.clicked.connect(self.accept)
         actions.addWidget(close)
-        col.addLayout(actions)
+        outer.addLayout(actions)
         from .system import dark_title_bar
         dark_title_bar(self)
 
