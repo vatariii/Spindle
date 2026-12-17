@@ -275,6 +275,15 @@ class SpindleWindow(QMainWindow):
         # arrive together refresh them once.
         self._compact_redraw = QTimer(self, singleShot=True, interval=0)
         self._compact_redraw.timeout.connect(self._refresh_compact_now)
+        # Under chat load every chat line and status line used to redraw the page on screen and
+        # re-read the status strip and numbers at once. They are marked pending instead and drawn
+        # once in the next pass of the event loop. Only drawing waits: the engine has already
+        # admitted, refused or settled the request before its line arrives here.
+        self._page_redraw = QTimer(self, singleShot=True, interval=0)
+        self._page_redraw.timeout.connect(self._refresh_page_now)
+        self._status_redraw = QTimer(self, singleShot=True, interval=0)
+        self._status_redraw.timeout.connect(self._refresh_status_now)
+        self.redraw_counts = {'page': 0, 'status': 0}     # passes actually drawn (tests and stress notes)
         self.bus.chat.connect(self.log)
         self.bus.local_result.connect(self.local_done)
         self.bus.diagnostics_finished.connect(self.diagnostics_done)
@@ -602,6 +611,39 @@ class SpindleWindow(QMainWindow):
         self.show_page('studio')
         self.studio_page.show_tab(tab)
 
+    def _refresh_page_soon(self):
+        """Redraw the page on screen once in the next pass, however many changes asked for it."""
+        self._page_redraw.start()
+
+    def _refresh_page_now(self):
+        page = self.stack.currentWidget()
+        key = next((k for k, p in self.pages.items() if p is page), None)
+        if key in ('studio', 'activity'):
+            self.redraw_counts['page'] += 1
+            (self.studio_page if key == 'studio' else self.activity_page).refresh()
+
+    def _status_soon(self):
+        """The status strip, the numbers and the provider panels, once in the next pass."""
+        self._status_redraw.start()
+
+    def _refresh_status_now(self):
+        self.redraw_counts['status'] += 1
+        self._update_signals()
+        self._update_numbers()
+        self._update_provider_panels()
+
+    def show_settings_section(self, key: str) -> None:
+        """Open Settings at one of its sections (the Studio's Blocklist link)."""
+        self.show_page('settings')
+        page = self.settings_page
+        if key in getattr(page, 'groups', {}):
+            # The page lays itself out when shown; scroll once that has happened.
+            QTimer.singleShot(0, self, lambda: page.scroll_to(key))
+
+    def points_request_ids(self):
+        """The ids of requests that came from Channel Points, read only (None if unreadable)."""
+        return self.history.points_request_ids()
+
     def _refresh_page(self, key):
         self._update_provider_panels()      # waits and refusals the worker learned since (no polling)
         if key == 'studio':
@@ -681,9 +723,15 @@ class SpindleWindow(QMainWindow):
                 return e['message']
         return ''
 
-    def stats_for(self, window):
+    def stats_for(self, window, provider=None):
+        """Counts for one time window and one provider (the active one unless named): Apple Music
+        and another provider's numbers are never added together."""
         since = dict(views.windows(self.session_start)).get(window)
-        return self.history.stats(window, since)
+        return self.history.stats(window, since, provider=provider or self.provider_session.name)
+
+    def providers_with_history(self, window):
+        since = dict(views.windows(self.session_start)).get(window)
+        return self.history.providers_with_history(since)
 
     def recap_text(self):
         stats = self.history.stats('This session', self.session_start)
@@ -1003,9 +1051,7 @@ class SpindleWindow(QMainWindow):
                 del self.delivery_log[40:]
         if request_id is not None:
             self._queue_redraw.start()      # status lines come in bursts: one redraw per pass
-        self._update_signals()
-        self._update_numbers()
-        self._update_provider_panels()
+        self._status_soon()                 # the strip, numbers and panels: once per pass, not per line
 
     def log(self, message: str):
         entry = datetime.now().strftime('%H:%M') + '   ' + message
@@ -1022,16 +1068,12 @@ class SpindleWindow(QMainWindow):
                 if e['who'] == who and not e['reply']:
                     e['reply'] = reply
                     break
-            if self.stack.currentWidget() is self.studio_page:
-                self.studio_page.refresh()
+            self._refresh_page_soon()
             return    # the reply is shown under its chat line, not as separate activity
         self.entries.insert(0, (when, message, classify(message)))
         del self.entries[300:]
         self.now_page.set_activity(self.entries)
-        if self.stack.currentWidget() is self.activity_page:
-            self.activity_page.refresh()
-        if self.stack.currentWidget() is self.studio_page:
-            self.studio_page.refresh()
+        self._refresh_page_soon()           # Studio or Activity, once per pass however many lines came
 
     def _active_requests(self):
         """The queue for display, read without waiting for a chat or delivery write."""
@@ -1049,6 +1091,7 @@ class SpindleWindow(QMainWindow):
         earlier = [v for v in self._past if v.key == 'played'][:3]
         self.now_page.set_requests(self._views, earlier)
         if self.stack.currentWidget() is self.studio_page:
+            self._page_redraw.stop()        # drawn now: a pending pass would only repeat it
             self.studio_page.refresh()
         if self.stack.currentWidget() is self.settings_page:
             self.settings_page.sync_from_settings()   # e.g. a moderator's !sr on/off
@@ -1057,9 +1100,8 @@ class SpindleWindow(QMainWindow):
             self.now_page.hero.attribution.set(self.attribution_now.kind, self.attribution_now.who,
                                                self.attribution_now.detail)
         self.thumbs.request([v.artwork_id for v in self._views[:30]] + [v.artwork_id for v in self._past[:5]])
-        self._update_signals()
-        self._update_numbers()
-        self._update_provider_panels()
+        self._status_redraw.stop()          # drawn now: a pending pass would only repeat it
+        self._refresh_status_now()
         self._refresh_compact()
         self.export_feed.changed()
 
@@ -1709,13 +1751,14 @@ class SpindleWindow(QMainWindow):
                             f'{"These requests have" if n != 1 else "This request has"} not been sent to {player} '
                             'and will be removed from Spindle.\n\n' + shown,
                             'Clear waiting',
-                            detail=f'Requests already sent, or being sent, stay where they are, and nothing is '
-                                   f'removed from {player}.' + points_note):
+                            detail=f'Only the requests listed are removed. Requests already sent, being sent '
+                                   f'right now, or uncertain (they may have reached {player}) are never touched, '
+                                   f'and nothing is removed from {player} itself. A request that starts sending '
+                                   'before you confirm is kept.' + points_note):
             return []
         removed = self.store.clear_pending([r.id for r in waiting])
-        kept = n - len(removed)
-        self.log(f'Cleared {len(removed)} waiting request{"s" if len(removed) != 1 else ""}.'
-                 + (f' {kept} had started sending meanwhile and {"were" if kept != 1 else "was"} kept.' if kept else ''))
+        self.log(clear_summary(len(removed), [self.store.delivery_state(r.id) for r in waiting
+                                              if r.id not in set(removed)]))
         for listener in list(self.cleared_listeners):
             try:
                 listener(removed)
@@ -1922,11 +1965,12 @@ class SpindleWindow(QMainWindow):
             self.tray.setToolTip('Spindle · ' + twitch[1] + ' · ' + delivery[1])
 
     def _update_numbers(self):
-        stats = self.history.stats('This session', self.session_start)
+        session = self._active_session()
+        name = session.name if session is not None else None
+        stats = self.history.stats('This session', self.session_start, provider=name)
         minutes = None
         if self.twitch_connected_at is not None:
             minutes = int((time.monotonic() - self.twitch_connected_at) // 60)
-        session = self._active_session()
         if session is not None and not session.is_apple:
             # An append-only service only acknowledges adds: count those, and say so.
             self.now_page.set_numbers(stats.accepted, stats.requesters, minutes,
@@ -2019,6 +2063,28 @@ class SpindleWindow(QMainWindow):
             cover.suppressed = covered
             self.session.views_changed()
             self.field.set_occluded(covered)
+
+
+def clear_summary(removed: int, kept_states) -> str:
+    """What Clear waiting did, counted honestly: how many were removed, and for each one kept, why
+    (it started sending between the preview and the confirmation, it was already gone, or it
+    changed in another way). ``kept_states`` are the stored states of the requests left alone."""
+    out = f'Cleared {removed} waiting request{"s" if removed != 1 else ""}.'
+    started = gone = other = 0
+    for state in kept_states:
+        if state is None or state.get('status') in ('removed', 'played'):
+            gone += 1
+        elif state.get('status') in ('verifying', 'queued'):
+            started += 1
+        else:
+            other += 1
+    if started:
+        out += f' {started} had started sending meanwhile and {"were" if started != 1 else "was"} kept.'
+    if gone:
+        out += f' {gone} had already left the list meanwhile (played or removed).'
+    if other:
+        out += f' {other} changed meanwhile and {"were" if other != 1 else "was"} left as {"they were" if other != 1 else "it was"}.'
+    return out
 
 
 INSTANCE_NAME = 'Vatari.Spindle.instance'

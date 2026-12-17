@@ -365,7 +365,11 @@ def test_tonight_and_stats_wording_follow_the_active_provider(world, qapp):
     scenario(world, 'no_device', steps=1)
     win.show_page('stats')
     pump(qapp)
-    assert win.stats_page.captions['confirmed'].text() == 'confirmed in Apple Music (earlier)'
+    # Stage 2: Stats counts one provider at a time (never Apple Music and another added together).
+    # With another provider active its own counts show: it cannot confirm, so that number is not
+    # available (a dash, never 0); Apple Music's counts stay one choice away.
+    assert win.stats_page.captions['confirmed'].text().startswith('confirmed: not available with Synthetic')
+    assert win.stats_page.values['confirmed'].text() == '—'
     assert 'never counted as confirmed' in win.stats_page.footnote.text()
     recap = win.recap_text()
     assert 'confirmed in Apple Music,' not in recap

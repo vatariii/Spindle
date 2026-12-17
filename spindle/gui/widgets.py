@@ -358,25 +358,37 @@ class Signal_(QWidget):
         self._link = False
         self.state = 'off'
         self.message = ''
+        self.short = ''             # one or two words kept beside the light when the row is short of room
         self.compact = False
+        self.dropped = False        # left out of a row too short even for the short name
+
+    def _label_width(self, words: str) -> int:
+        if words == self.label.text():
+            return self.label.sizeHint().width()
+        fm = self.label.fontMetrics()
+        return max(fm.horizontalAdvance(words), fm.boundingRect(words).width()) + 4
 
     def full_width(self) -> int:
-        return self.dot.width() + 4 + self.label.sizeHint().width()
+        return self.dot.width() + 4 + self._label_width(self.message)
 
     def compact_width(self) -> int:
-        return self.dot.width()
+        return self.dot.width() + 4 + self._label_width(self.short or self.message)
 
     def set_compact(self, on: bool):
-        """Dot only when the row is short of room: the sentence moves to the tooltip."""
+        """Short of room, the light keeps a short name ("Twitch", "Delivery") and the sentence moves
+        to the tooltip: a light is never shown without words (its colour alone says nothing)."""
         if on != self.compact:
             self.compact = on
-            self.label.setVisible(not on)
+        shown = (self.short or self.message) if on else self.message
+        if self.label.text() != shown:
+            self.label.setText(shown)
         self.setToolTip(self.message if on else '')
 
-    def set(self, state: str, message: str, link: bool = False, breathing: bool = False):
+    def set(self, state: str, message: str, link: bool = False, breathing: bool = False, short: str = ''):
         self.state, self.message = state, message
+        self.short = short or self.short
         self.dot.set(state, breathing)
-        self.label.setText(message)
+        self.label.setText((self.short or message) if self.compact else message)
         self.setToolTip(message if self.compact else '')
         self._link = link
         tone = 'bad' if (link and state == 'bad') else 'muted'
@@ -386,7 +398,12 @@ class Signal_(QWidget):
             self.label.style().polish(self.label)
         self.setCursor(Qt.CursorShape.PointingHandCursor if link else Qt.CursorShape.ArrowCursor)
         self.setAccessibleName(message)
-        self.setVisible(bool(message))
+        self.setVisible(bool(message) and not self.dropped)
+
+    def set_dropped(self, on: bool):
+        if on != self.dropped:
+            self.dropped = on
+        self.setVisible(bool(self.message) and not on)
 
     def mouseReleaseEvent(self, event):
         if self._link and event.button() == Qt.MouseButton.LeftButton:
@@ -419,17 +436,20 @@ class SignalLine(QWidget):
             self.items[key] = item
             row.addWidget(item)
 
-    def set(self, key, state, message, link=False, breathing=False):
+    # The word a signal keeps when the row is short of room (its full sentence is the tooltip).
+    SHORT = {'twitch': 'Twitch', 'apple': 'Music', 'delivery': 'Delivery', 'requests': 'Requests'}
+
+    def set(self, key, state, message, link=False, breathing=False, short=''):
         if key in self.items:
-            self.items[key].set(state, message, link, breathing)
+            self.items[key].set(state, message, link, breathing, short or self.SHORT.get(key, ''))
             self.updateGeometry()
             self._fit()
 
     def _shown(self):
         return [item for item in self.items.values() if item.message]
 
-    def _width(self, compact):
-        shown = self._shown()
+    def _width(self, compact, dropped=()):
+        shown = [item for item in self._shown() if item not in dropped]
         if not shown:
             return 0
         return (sum(item.compact_width() if item in compact else item.full_width() for item in shown)
@@ -438,21 +458,40 @@ class SignalLine(QWidget):
     def sizeHint(self):
         return QSize(self._width(()), super().sizeHint().height())
 
+    def _shrinkable(self):
+        """Signals that have a shorter form to give way to (a signal without one keeps its words)."""
+        return [item for item in self._shown() if item.compact_width() < item.full_width()]
+
     def minimumSizeHint(self):
-        shown = self._shown()
-        return QSize(self._width(shown), super().minimumSizeHint().height())
+        # Fine signals can leave the row altogether (see _fit); one that needs you never does.
+        keep = [item for item in self._shown() if self.KEEP.get(item.state, 1) > 1]
+        return QSize(self._width(self._shrinkable(), [i for i in self._shown() if i not in keep]),
+                     super().minimumSizeHint().height())
 
     def _fit(self):
+        """Short of room: fine signals first keep a short name beside their light, then, if even
+        that does not fit, leave the row (a light is never shown without words). A signal that
+        needs you keeps its words longest and never leaves. The whole line's tooltip and
+        accessible name always hold every sentence."""
         shown = self._shown()
-        compact = []
-        # Fine signals give way first, right to left; a signal that needs you keeps its words longest.
         order = sorted(reversed(shown), key=lambda item: self.KEEP.get(item.state, 1))
+        compact, dropped = [], []
         for item in order:
             if self._width(compact) <= self.width():
                 break
-            compact.append(item)
+            if item.compact_width() < item.full_width():
+                compact.append(item)
+        for item in order:
+            if self._width(compact, dropped) <= self.width():
+                break
+            if self.KEEP.get(item.state, 1) <= 1:
+                dropped.append(item)
         for item in self.items.values():
             item.set_compact(item in compact)
+            item.set_dropped(item in dropped)
+        summary = '; '.join(item.message for item in shown)
+        self.setToolTip(summary if dropped else '')
+        self.setAccessibleName(summary)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

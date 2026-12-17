@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QPushButton,
+from PySide6.QtGui import QActionGroup
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QMenu, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
 
 from . import data as requests_data, fonts, icons
@@ -18,39 +19,63 @@ from .thread import ACTION_LABELS, VIEW_ROLE, RequestModel, request_menu, spoken
 from .widgets import (Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox, rule, text,
                       tone_color, vbox)
 
-COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230))
+COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230), ('More', 30))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
 
 
-# Narrowest each column may get before the window is too small for the table at all.
-MIN_WIDTH = {'#': 34, 'Song': 140, 'Requested by': 96, 'Length': 0, 'Status': 150}
+# Narrowest each column may get before the window is too small for the table at all. Status is
+# wide enough for every short status ("Matching track seen") beside its icon.
+MIN_WIDTH = {'#': 34, 'Song': 120, 'Requested by': 96, 'Length': 0, 'Status': 170, 'More': 0}
 ROOMY_SONG = 200        # below this, Length gives way first
-SNUG_SONG = 180         # below this, Requested by and Status shrink (never under MIN_WIDTH)
+SNUG_SONG = 180         # below this, Requested by shrinks, then Status (never under MIN_WIDTH)
+
+
+# Every short status a row can show; the Status column is made wide enough for the longest one.
+SHORT_STATUSES = ('In Apple Music', 'In line', 'Waiting', 'Placing', 'Confirming', 'Needs a look', 'Held',
+                  'Accepted', 'Matching track seen', 'Sending', 'Checking')
+_floor_cache = {}
+
+
+def _status_floor() -> int:
+    """The narrowest Status column that shows every short status whole beside its icon, in the
+    font in use (falls back to MIN_WIDTH before there is an application to measure with)."""
+    from PySide6.QtGui import QGuiApplication
+    if QGuiApplication.instance() is None:
+        return MIN_WIDTH['Status']
+    font = fonts.font('small')
+    key = (font.family(), font.pointSizeF(), font.pixelSize())
+    if key not in _floor_cache:
+        fm = QFontMetrics(font)
+        _floor_cache[key] = max(MIN_WIDTH['Status'], max(fm.horizontalAdvance(t) for t in SHORT_STATUSES) + 30)
+    return _floor_cache[key]
 
 
 def _columns(width):
     """Column (name, x, width) for a table ``width`` wide. Status always stays on screen: Length is
-    dropped first, then Requested by and Status shrink toward their minimum widths. A dropped
-    column has width 0 and is neither drawn nor given a heading."""
+    dropped first, then Requested by shrinks, then Status, toward their minimum widths, and the
+    row's actions button gives way last (the menu stays on right-click and the keyboard). A
+    dropped column has width 0 and is neither drawn nor given a heading."""
     avail = max(0, width - 24)
     widths = {name: w for name, w in COLUMNS}
+    # The Status floor: every short status whole, unless the table is too narrow even for that.
+    floor = min(_status_floor(), max(MIN_WIDTH['Status'],
+                                     avail - widths['#'] - MIN_WIDTH['Song'] - MIN_WIDTH['Requested by']))
+    widths['Status'] = max(widths['Status'], floor)
     fixed = sum(w for w in widths.values() if w > 0)
     if avail - fixed < ROOMY_SONG:
         fixed -= widths['Length']
         widths['Length'] = 0
     song = avail - fixed
     if song < SNUG_SONG:
-        flexible = ('Requested by', 'Status')
-        room = max(0, avail - SNUG_SONG - widths['#'])            # what the two can share
-        floor = sum(MIN_WIDTH[n] for n in flexible)
-        preferred = sum(widths[n] for n in flexible)
-        if room <= floor:
-            for n in flexible:
-                widths[n] = MIN_WIDTH[n]
-        else:
-            for n in flexible:
-                widths[n] = max(MIN_WIDTH[n], int(widths[n] * room / preferred))
-        song = max(MIN_WIDTH['Song'], avail - widths['#'] - sum(widths[n] for n in flexible))
+        room = max(0, avail - SNUG_SONG - widths['#'] - widths['More'])   # what the two can share
+        widths['Requested by'] = max(MIN_WIDTH['Requested by'],
+                                     min(widths['Requested by'], room - widths['Status']))
+        widths['Status'] = max(floor, min(widths['Status'], room - widths['Requested by']))
+        rest = widths['#'] + widths['More'] + widths['Requested by'] + widths['Status']
+        if avail - rest < MIN_WIDTH['Song']:
+            widths['More'] = 0
+            rest -= COLUMNS[-1][1]
+        song = max(MIN_WIDTH['Song'], avail - rest)
     x = 12
     out = []
     for name, w in COLUMNS:
@@ -58,6 +83,18 @@ def _columns(width):
         out.append((name, x, w))
         x += w
     return out
+
+
+def status_text(fm: QFontMetrics, v, width: int) -> str:
+    """The status shown in a row: the full sentence when it fits, otherwise the request's short
+    status ("In line", "Needs a look"), which always fits the narrowest Status column. The full
+    sentence is in the row's tooltip, its accessible text and the Inspector."""
+    label = v.label
+    if v.key == 'line' and 'goes in when ' in label:
+        label = 'Waits for ' + label.split('goes in when ', 1)[1].replace(' starts playing', ' to start')
+    if fm.horizontalAdvance(label) <= width:
+        return label
+    return fm.elidedText(v.short or label, Qt.TextElideMode.ElideRight, int(width))
 
 
 class TableHeader(QWidget):
@@ -71,7 +108,7 @@ class TableHeader(QWidget):
         p.setFont(fonts.font('caption', 13))
         p.setPen(qcolor(self.tokens().muted))
         for name, x, w in _columns(self.width()):
-            if w <= 0:
+            if w <= 0 or name == 'More':
                 continue
             p.drawText(QRectF(x, 0, w, self.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
         p.setPen(QPen(qcolor(TEXT, 0.08), 1))
@@ -148,9 +185,6 @@ class RowDelegate(QStyledItemDelegate):
             p.drawText(QRectF(x, r.top(), w, r.height()), Qt.AlignmentFlag.AlignVCenter, duration_text(v.duration_ms))
         x, w = cols['Status']
         tone = tone_color(tk, status_tone(v))
-        label = v.label
-        if v.key == 'line' and 'goes in when ' in label:
-            label = 'Waits for ' + label.split('goes in when ', 1)[1].replace(' starts playing', ' to start')
         icon = STATUS_ICON.get(v.key)
         if v.key == 'next' and getattr(v, 'provider', 'apple_music') != 'apple_music':
             icon = 'delivery'           # sent and accepted, never the confirmed check
@@ -160,8 +194,17 @@ class RowDelegate(QStyledItemDelegate):
             offset = 20
         p.setFont(fonts.font('small'))
         p.setPen(tone)
+        room = int(w - offset - 8)
         p.drawText(QRectF(x + offset, r.top(), w - offset - 8, r.height()), Qt.AlignmentFlag.AlignVCenter,
-                   p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, int(w - offset - 8)))
+                   status_text(p.fontMetrics(), v, room))
+        x, w = cols['More']
+        if w > 0 and (selected or hovered):
+            # The row's actions, also on right-click, the Menu key and Shift+F10.
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qcolor(TEXT, 0.72 if selected else 0.5))
+            cx = x + w / 2
+            for dx in (-6, 0, 6):
+                p.drawEllipse(QRectF(cx + dx - 1.6, mid - 1.6, 3.2, 3.2))
         p.restore()
 
 
@@ -237,38 +280,134 @@ class StepRow(QWidget):
         self.when.setText(when)
 
 
+class StudioModel(RequestModel):
+    """The Studio's requests, updated in place: rows that left are removed, new ones inserted and
+    changed ones redrawn, so a status change never resets the list (which would lose the selection,
+    the keyboard focus and the scroll position). Only a change of order resets it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.resets = 0             # how often the list had to be reset (only on a reorder)
+
+    def set_views(self, views):
+        views = list(views)
+        plan = requests_data.diff_rows([v.id for v in self.views], [v.id for v in views])
+        if plan is None:
+            self.beginResetModel()
+            self.views = views
+            self.endResetModel()
+            self.resets += 1
+            return
+        removed, inserted = plan
+        work = list(self.views)
+        self.views = work
+        for first, last in reversed(requests_data.runs(removed)):
+            self.beginRemoveRows(QModelIndex(), first, last)
+            del work[first:last + 1]
+            self.endRemoveRows()
+        for first, last in requests_data.runs(inserted):
+            self.beginInsertRows(QModelIndex(), first, last)
+            work[first:first] = views[first:last + 1]
+            self.endInsertRows()
+        changed = [row for row, (was, now) in enumerate(zip(work, views)) if was != now]
+        self.views = views
+        for first, last in requests_data.runs(changed):
+            self.dataChanged.emit(self.index(first), self.index(last))
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.ToolTipRole and index.isValid() and index.row() < len(self.views):
+            return spoken(self.views[index.row()]) + '\nActions: right-click, the Menu key or Shift+F10.'
+        return super().data(index, role)
+
+
 class RequestTable(QListView):
     selected = Signal(object)
     action = Signal(int, str, object)    # request id, action, state shown
 
     def __init__(self, tokens, thumbs, parent=None):
         super().__init__(parent)
-        self.model_ = RequestModel(self)
+        self.model_ = StudioModel(self)
         self.setModel(self.model_)
         self.setItemDelegate(RowDelegate(self, tokens, thumbs))
         self.setMouseTracking(True)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setUniformItemSizes(True)
         self.setAccessibleName('Requests')
+        self.setAccessibleDescription('Arrow keys move between requests. The Menu key or Shift+F10 opens the '
+                                      'actions for the selected request.')
+        self._shown = None               # the view the inspector was last given
         if thumbs is not None:
             thumbs.ready.connect(self.viewport().update)
-        self.selectionModel().currentChanged.connect(
-            lambda cur, _p: self.selected.emit(cur.data(VIEW_ROLE) if cur.isValid() else None))
+        self.selectionModel().currentChanged.connect(lambda cur, _p: self._show(cur.data(VIEW_ROLE)
+                                                                                if cur.isValid() else None))
+
+    def _show(self, v, force=False):
+        if force or v != self._shown:
+            self._shown = v
+            self.selected.emit(v)
+
+    def _anchor(self):
+        """(request id, top) of the first row on screen that may survive an update: the rows the
+        owner is looking at stay where they are when rows above them come or go."""
+        top = self.indexAt(QPoint(4, 2))
+        if not top.isValid():
+            return []
+        rows = []
+        row = top.row()
+        while row < self.model_.rowCount():
+            rect = self.visualRect(self.model_.index(row))
+            if rect.top() > self.viewport().height():
+                break
+            rows.append((self.model_.views[row].id, rect.top()))
+            row += 1
+        return rows
 
     def set_views(self, views):
-        current = self.currentIndex().data(VIEW_ROLE) if self.currentIndex().isValid() else None
+        current = self.currentIndex()
+        current_id = self._shown.id if self._shown is not None else None
+        current_row = current.row() if current.isValid() else -1
+        anchor = self._anchor()
+        bar = self.verticalScrollBar()
         self.model_.set_views(views)
         ids = [v.id for v in views]
-        if current is not None and current.id in ids:
-            row = ids.index(current.id)
-        elif views:
-            row = 0
-        else:
-            self.selected.emit(None)
+        if not views:
+            self._show(None)
             return
-        self.setCurrentIndex(self.model_.index(row))
-        # The same row can have a new state (placing -> next): always refresh the inspector.
-        self.selected.emit(views[row])
+        kept = current_id in ids
+        if kept:
+            row = ids.index(current_id)
+        else:
+            # The selected request left the list: the one now in its place is selected instead.
+            row = min(max(current_row, 0), len(views) - 1)
+        if self.currentIndex().row() != row:
+            self.setCurrentIndex(self.model_.index(row))
+        # Keep the rows on screen where they were (unless the selection had to move).
+        for request_id, top in anchor if kept or current_id is None else ():
+            if request_id in ids:
+                now = self.visualRect(self.model_.index(ids.index(request_id))).top()
+                if now != top:
+                    bar.setValue(bar.value() + (now - top))
+                break
+        # The same row can have a new state (placing -> next): the inspector follows it.
+        self._show(views[row])
+
+    def _more_hit(self, pos) -> bool:
+        cols = {name: (x, w) for name, x, w in _columns(self.viewport().width())}
+        x, w = cols['More']
+        return w > 0 and x <= pos.x() <= x + w
+
+    def mouseReleaseEvent(self, event):
+        index = self.indexAt(event.position().toPoint())
+        if (event.button() == Qt.MouseButton.LeftButton and index.isValid()
+                and self._more_hit(event.position().toPoint())):
+            super().mouseReleaseEvent(event)
+            v = index.data(VIEW_ROLE)
+            rect = self.visualRect(index)
+            request_menu(self, v, self.action.emit).exec(self.viewport().mapToGlobal(
+                QPoint(rect.right() - 30, rect.bottom())))
+            return
+        super().mouseReleaseEvent(event)
 
     def contextMenuEvent(self, event):
         index = self.indexAt(event.pos())
@@ -290,14 +429,46 @@ class RequestTable(QListView):
 
 
 class ChatModel(QAbstractListModel):
+    """Chat lines, newest first. New lines are inserted and old ones removed in place, and a reply
+    added to a line redraws that line only: the list is never reset as chat comes in."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.entries = []
+        self._seen = []          # what each row showed: a reply is added to its chat line in place
+        self.resets = 0
+
+    @staticmethod
+    def _snapshot(e):
+        return (e.get('when'), e.get('who'), e.get('message'), e.get('reply'))
 
     def set_entries(self, entries):
-        self.beginResetModel()
-        self.entries = list(entries)
-        self.endResetModel()
+        entries = list(entries)
+        seen = [self._snapshot(e) for e in entries]
+        plan = requests_data.diff_rows([id(e) for e in self.entries], [id(e) for e in entries])
+        if plan is None:
+            self.beginResetModel()
+            self.entries, self._seen = entries, seen
+            self.endResetModel()
+            self.resets += 1
+            return
+        removed, inserted = plan
+        work, shown = list(self.entries), list(self._seen)
+        self.entries, self._seen = work, shown
+        for first, last in reversed(requests_data.runs(removed)):
+            self.beginRemoveRows(QModelIndex(), first, last)
+            del work[first:last + 1]
+            del shown[first:last + 1]
+            self.endRemoveRows()
+        for first, last in requests_data.runs(inserted):
+            self.beginInsertRows(QModelIndex(), first, last)
+            work[first:first] = entries[first:last + 1]
+            shown[first:first] = seen[first:last + 1]
+            self.endInsertRows()
+        changed = [row for row, (was, now) in enumerate(zip(shown, seen)) if was != now]
+        self.entries, self._seen = entries, seen
+        for first, last in requests_data.runs(changed):
+            self.dataChanged.emit(self.index(first), self.index(last))
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.entries)
@@ -545,6 +716,17 @@ def inspector_note(v) -> str:
     return ''
 
 
+def inspector_reason(v) -> str:
+    """Why a request is where it is, in full: the status sentence for a request that waits, needs a
+    look or is being checked, followed by the backend's own latest reason when there is one."""
+    if v is None:
+        return ''
+    if v.key in ('look', 'checking', 'held', 'off'):
+        label = v.label.rstrip('.') + '.'
+        return label + (f' {v.detail}' if v.detail and v.detail not in label else '')
+    return v.detail or ''
+
+
 class Inspector(Panel):
     action = Signal(int, str, object)    # request id, action, state shown
 
@@ -581,7 +763,15 @@ class Inspector(Panel):
         col.addWidget(self.journey)
         self.points_line = RequestPointsLine(ctx)       # Channel Points: this request's points, if paid
         col.addWidget(self.points_line)
-        col.addStretch(1)
+        # Why it is where it is: the backend's own latest reason, in full (the journey shortens it).
+        self.reason_title = text('Why', 'body_strong')
+        col.addWidget(self.reason_title)
+        self.reason = text('', 'small', 'muted', wrap=True, selectable=True)
+        self.reason.setAccessibleName('Why')
+        col.addWidget(self.reason)
+        col.addSpacing(4)
+        self.actions_title = text('What you can do', 'body_strong')
+        col.addWidget(self.actions_title)
         self.buttons = {}
         # Action rows wrap when the panel is narrow, so no button is ever cut off.
         grid_row, grid = flow_row(spacing=8)
@@ -605,6 +795,7 @@ class Inspector(Panel):
         col.addWidget(self.note)
         self.empty = text('Select a request to see its journey and actions.', 'small', 'muted', wrap=True)
         col.addWidget(self.empty)
+        col.addStretch(1)                # the actions follow the journey; spare room stays below
         self.show_view(None)
 
     def _act(self, name):
@@ -617,6 +808,7 @@ class Inspector(Panel):
         for w in (self.thumb, self.title, self.artist, self.album, self.who, self.chat, self.journey_title,
                   self.journey, self.note):
             w.setVisible(has)
+        self.actions_title.setVisible(has and bool(v.actions))
         self.empty.setVisible(not has)
         self.points_line.show_request(v)
         for name, b in self.buttons.items():
@@ -628,12 +820,15 @@ class Inspector(Panel):
                     b.setAccessibleName(label)
                 b.setToolTip(tip)
         if not has:
+            self.reason_title.setVisible(False)
+            self.reason.setVisible(False)
             return
         tk = self.ctx.tokens()
         self.title.setText(v.title)
         self.artist.setText(v.artist)
-        self.album.setText(v.album)
-        self.album.setVisible(bool(v.album))
+        # The length collapses out of a narrow table; it is always here.
+        self.album.setText(' · '.join(part for part in (v.album, duration_text(v.duration_ms)) if part))
+        self.album.setVisible(bool(self.album.text()))
         accent = 'rgb({},{},{})'.format(*tk.accent[:3])
         if v.who.startswith('@'):
             when = f' at {v.created}' if v.created else ''
@@ -649,6 +844,10 @@ class Inspector(Panel):
         image = self.ctx.thumbs.image(v.art_key) if self.ctx.thumbs else None
         self._paint_thumb(image, v)
         self.note.setText(inspector_note(v))
+        why = inspector_reason(v)
+        self.reason.setText(why)
+        self.reason_title.setVisible(bool(why))
+        self.reason.setVisible(bool(why))
 
     def _paint_thumb(self, image, v):
         from PySide6.QtGui import QPixmap
@@ -731,23 +930,38 @@ class StudioPage(QWidget):
         head.addSpacing(18)
         head.addWidget(self.progress)
         head.addStretch(1)
-        self.signals = SignalLine(tokens, keys=('twitch', 'delivery', 'requests'))
+        # Twitch and delivery; whether requests are taken is in the controls right below.
+        self.signals = SignalLine(tokens, keys=('twitch', 'delivery'))
         head.addWidget(self.signals)
         left.addLayout(head)
-        # Request controls: taking requests and sending them are separate, and each says what it does.
-        self.controls_row, controls = flow_row(spacing=10)
+        # Request controls, by purpose: taking requests, sending them, clearing the waiting ones,
+        # and moderation. Each pair shows its state in words beside the one button that changes it.
+        self.controls_row, controls = flow_row(spacing=self.CONTROLS_SPACING)
+        intake_group, intake = self._group('Taking requests')
         self.intake_state = text('', 'body_strong')
         self.intake_state.setAccessibleName('Requests')
         self.intake_button = button('Pause requests', tip='Stop taking new requests. Waiting ones still go out.')
         self.intake_button.clicked.connect(lambda: ctx.set_intake_open(not ctx.settings.requests_enabled))
+        intake.addWidget(self.intake_state)
+        intake.addWidget(self.intake_button)
+        sending_group, sending = self._group('Sending')
+        self.sending_state = text('', 'body_strong')
+        self.sending_state.setAccessibleName('Sending')
         self.sending_button = button('Pause sending', tip='Stop sending waiting requests to the music service. '
                                                           'New requests are still taken.')
         self.sending_button.clicked.connect(lambda: ctx.set_sending(not ctx.settings.native_queue_enabled))
+        sending.addWidget(self.sending_state)
+        sending.addWidget(self.sending_button)
         self.clear_button = button('Clear waiting…', tip='Remove requests that have not been sent yet. You see '
-                                                         'them listed and confirm first. Nothing already sent is '
-                                                         'touched.')
+                                                         'them listed and confirm first. Nothing already sent, '
+                                                         'being sent or uncertain is touched.')
         self.clear_button.clicked.connect(lambda: ctx.clear_waiting())
-        for w in (self.intake_state, self.intake_button, self.sending_button, self.clear_button):
+        self.blocklist_button = button('Blocklist', icon='shield', kind='quiet',
+                                       tip='Open Settings, Blocklist: artists, songs and viewers whose requests '
+                                           'are not taken.')
+        self.blocklist_button.setAccessibleName('Open the blocklist in Settings')
+        self.blocklist_button.clicked.connect(self._open_blocklist)
+        for w in (intake_group, sending_group, self.clear_button, self.blocklist_button):
             controls.addWidget(w)
         left.addWidget(self.controls_row)
         left.addSpacing(6)
@@ -765,6 +979,16 @@ class StudioPage(QWidget):
             self.tab_buttons[key] = b
             tabs.addWidget(b)
             b.toggled.connect(lambda on, k=key: on and self._tab(k))
+        self.source_filter = 'all'
+        self.status_filter = 'all'
+        self.filter_button = button('Filter', kind='quiet',
+                                    tip='Show requests from one source (Twitch chat, added by you, Channel '
+                                        'Points) or in one state.')
+        self.filter_menu = QMenu(self.filter_button)
+        self.filter_menu.setToolTipsVisible(True)
+        self.filter_button.setMenu(self.filter_menu)
+        self.filter_menu.aboutToShow.connect(self._fill_filter_menu)
+        tabs.addWidget(self.filter_button)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Find a request or a viewer')
         self.search.setAccessibleName('Find a request or a viewer')
@@ -873,7 +1097,7 @@ class StudioPage(QWidget):
         left.addLayout(lower, 2)
         outer.addLayout(left, 1)
         self.inspector = Inspector(ctx)
-        self.inspector.setMinimumWidth(360)
+        self.inspector.setMinimumWidth(340)
         self.inspector.setMaximumWidth(440)
         # Channel Points redemptions that need the streamer: one line under the inspector, shown in
         # its place on request (hidden while Channel Points are off and nothing needs attention).
@@ -887,8 +1111,145 @@ class StudioPage(QWidget):
         self.current_tab = 'next'
         self.tab_buttons['next'].setChecked(True)
         self.tab_buttons['held'].setVisible(False)
+        # When a row of controls would wrap, it gives way in place instead (see _fit_rows), so a
+        # 1100x700 window keeps the request list and both Delivery buttons on screen.
+        self._controls_compact = None
+        self._diag_compact = None
+        self.controls_row.installEventFilter(self)
+        self._diag_row.installEventFilter(self)
 
     RULES_MIN_HEIGHT = 820
+    CONTROLS_SPACING = 22
+    GROUP_SPACING = 10
+
+    @staticmethod
+    def _group(name):
+        holder = QWidget()
+        holder.setAccessibleName(name)
+        row = hbox(holder, spacing=StudioPage.GROUP_SPACING)
+        return holder, row
+
+    @staticmethod
+    def _full_width(btn, label):
+        """A button's width with its words, also while it shows only its icon."""
+        width = btn.sizeHint().width()
+        return width if btn.text().strip() else width + QFontMetrics(btn.font()).horizontalAdvance(' ' + label)
+
+    @staticmethod
+    def _show_words(btn, label, on):
+        want = ' ' + label if on else ''
+        if btn.text() != want:
+            btn.setText(want)
+
+    def _fit_controls(self):
+        """Narrow windows: the state words step aside (each button still names what it changes, and
+        its tooltip and description say the state) and the Blocklist link keeps only its shield, so
+        the controls stay on one line instead of pushing the list down."""
+        avail = self.controls_row.contentsRect().width()
+        if avail <= 0:
+            return
+        inner = self.GROUP_SPACING
+        need = (self.intake_state.sizeHint().width() + inner + self.intake_button.sizeHint().width()
+                + self.sending_state.sizeHint().width() + inner + self.sending_button.sizeHint().width()
+                + self.clear_button.sizeHint().width() + self._full_width(self.blocklist_button, 'Blocklist')
+                + 3 * self.CONTROLS_SPACING)
+        compact = need > avail
+        if compact == self._controls_compact:
+            return
+        self._controls_compact = compact
+        self.intake_state.setVisible(not compact)
+        self.sending_state.setVisible(not compact)
+        self._show_words(self.blocklist_button, 'Blocklist', not compact)
+
+    def _fit_diag(self):
+        """Inspect and attempt records show only their icons when both would not fit on one line."""
+        avail = self._diag_row.contentsRect().width()
+        if avail <= 0:
+            return
+        shown = [(b, label) for b, label in ((self.inspect_button, 'Inspect Apple Music'),
+                                             (self.records_button, 'Open attempt records')) if not b.isHidden()]
+        need = sum(self._full_width(b, label) for b, label in shown) + 8 * max(0, len(shown) - 1)
+        compact = need > avail
+        if compact != self._diag_compact:
+            self._diag_compact = compact
+            for b, label in shown:
+                self._show_words(b, label, not compact)
+        # The box layout never asks a wrapping row for its height, so it is reserved here, or a
+        # short window clips a button.
+        need = self._diag_flow.heightForWidth(max(1, self._diag_row.width()))
+        if need > 0 and need != self._diag_row.minimumHeight():
+            self._diag_row.setMinimumHeight(need)
+
+    def _fit_rows(self):
+        self._fit_controls()
+        self._fit_diag()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize and obj in (self.controls_row, self._diag_row):
+            self._fit_rows()
+        return super().eventFilter(obj, event)
+
+    def _open_blocklist(self):
+        show = getattr(self.ctx, 'show_settings_section', None)
+        if callable(show):
+            show('blocklist')
+
+    # ------------------------------------------------------------------ filters
+
+    def _points_ids(self):
+        read = getattr(self.ctx, 'points_request_ids', None)
+        return read() if callable(read) else None
+
+    def _fill_filter_menu(self):
+        """Built when opened, from what is readable now: Channel Points is offered only when its
+        ledger can be read, and the status choices only on Up next (the other tabs are a status)."""
+        menu = self.filter_menu
+        menu.clear()
+        player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'Apple Music'
+        points = self._points_ids()
+        menu.addSection('From')
+        group = QActionGroup(menu)
+        for key, label in requests_data.SOURCES:
+            if key == 'points' and points is None:
+                continue
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(key == self.source_filter)
+            group.addAction(act)
+            act.triggered.connect(lambda _=False, k=key: self.set_filters(source=k))
+        if self.current_tab == 'next':
+            menu.addSection('Status')
+            group = QActionGroup(menu)
+            for key, _label in requests_data.STATUS_GROUPS:
+                act = menu.addAction(requests_data.status_group_label(key, player))
+                act.setCheckable(True)
+                act.setChecked(key == self.status_filter)
+                group.addAction(act)
+                act.triggered.connect(lambda _=False, k=key: self.set_filters(status=k))
+        menu.addSeparator()
+        clear = menu.addAction('Show everything')
+        clear.setEnabled(self.source_filter != 'all' or self.status_filter != 'all')
+        clear.triggered.connect(lambda: self.set_filters(source='all', status='all'))
+
+    def set_filters(self, source=None, status=None):
+        if source is not None:
+            self.source_filter = source
+        if status is not None:
+            self.status_filter = status
+        self._label_filter_button()
+        self.refresh()
+
+    def _label_filter_button(self):
+        player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'Apple Music'
+        parts = []
+        if self.source_filter != 'all':
+            parts.append(dict(requests_data.SOURCES)[self.source_filter])
+        if self.status_filter != 'all' and self.current_tab == 'next':
+            parts.append(requests_data.status_group_label(self.status_filter, player))
+        shown = 'Filter: ' + ', '.join(parts) if parts else 'Filter'
+        if self.filter_button.text().strip() != shown:
+            self.filter_button.setText(shown)
+        self.filter_button.setAccessibleName('Filter requests: ' + (', '.join(parts) if parts else 'showing everything'))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -897,9 +1258,7 @@ class StudioPage(QWidget):
         roomy = self.height() >= self.RULES_MIN_HEIGHT
         self.rules_box.setVisible(roomy)
         self.foot.setVisible(roomy)
-        need = self._diag_flow.heightForWidth(max(1, self._diag_row.width()))
-        if need > 0 and need != self._diag_row.minimumHeight():
-            self._diag_row.setMinimumHeight(need)
+        self._fit_rows()
 
     def _tab(self, key):
         self.current_tab = key
@@ -908,6 +1267,8 @@ class StudioPage(QWidget):
 
     def show_apple_diagnostics(self, shown: bool):
         self.inspect_button.setVisible(shown)
+        self._diag_compact = None
+        self._fit_diag()
 
     def set_provider_panel(self, panel):
         self.provider_box.addWidget(panel)
@@ -960,23 +1321,32 @@ class StudioPage(QWidget):
         if self.current_tab == 'held' and not sets['held']:
             self.tab_buttons['next'].setChecked(True)
             return
+        self.filter_button.setVisible(self.current_tab != 'chat')
+        self._label_filter_button()
         if self.current_tab == 'chat':
             entries = [e for e in chat if not query or query in e['who'].lower() or query in e['message'].lower()]
             self.chat_full.model_.set_entries(entries)
         else:
-            views = [v for v in sets[self.current_tab] if matches(v)]
+            player = ctx.player_name() if hasattr(ctx, 'player_name') else 'Apple Music'
+            status = self.status_filter if self.current_tab == 'next' else 'all'
+            points = self._points_ids() if self.source_filter != 'all' else None
+            narrowed = requests_data.filter_requests(sets[self.current_tab], self.source_filter, status, points)
+            views = [v for v in narrowed if matches(v)]
+            had_focus = self.table.hasFocus()
             self.table.set_views(views)
             self.table.setVisible(bool(views))
-            empty = {'next': 'No requests waiting. Viewers can use !sr in chat, or request a song from Now.',
-                     'look': 'Nothing needs a look.',
-                     'held': 'No requests are held for another provider.',
-                     'played': 'Played requests appear here.',
-                     'removed': 'Requests removed from Spindle appear here.'}[self.current_tab]
+            if had_focus and not views:
+                self.search.setFocus(Qt.FocusReason.OtherFocusReason)   # focus never falls out of the page
+            settings = getattr(ctx, 'settings', None)
+            empty = requests_data.studio_empty_text(
+                self.current_tab, source=self.source_filter, status=status, query=self.search.text().strip(),
+                tab_has_rows=bool(sets[self.current_tab]), filtered_has_rows=bool(narrowed), player=player,
+                intake_open=getattr(settings, 'requests_enabled', True),
+                sending_on=getattr(settings, 'native_queue_enabled', True))
             if group != 'all' and self.current_tab in ('played', 'removed') and not sets[self.current_tab]:
                 empty = HISTORY_EMPTY[group][self.current_tab]
-            self.empty.setText(('No requests match “%s”.' % self.search.text()) if query and sets[self.current_tab] else empty)
+            self.empty.setText(empty)
             self.empty.setVisible(not views)
-            player = ctx.player_name() if hasattr(ctx, 'player_name') else 'Apple Music'
             if self.current_tab == 'next' and views and player != 'Apple Music':
                 self.foot.setText(f'Requests go to {player} in this order. Its queue order is approximate: '
                                   'other songs added there can come first.')
@@ -1029,15 +1399,33 @@ class StudioPage(QWidget):
             self.intake_state.style().polish(self.intake_state)
         self.intake_button.setText('Pause requests' if intake_open else 'Open requests')
         self.intake_button.setAccessibleName(self.intake_button.text())
+        self.intake_button.setAccessibleDescription(self.intake_state.text())
+        self.intake_button.setToolTip(self.intake_state.text() + '. ' + (
+            'Stop taking new requests. Waiting ones still go out.' if intake_open else
+            'Take new requests from chat again.'))
+        self.sending_state.setText('Sending on' if sending_on else 'Sending paused')
+        tone = 'ok' if sending_on else 'wait'
+        if self.sending_state.property('tone') != tone:
+            self.sending_state.setProperty('tone', tone)
+            self.sending_state.style().unpolish(self.sending_state)
+            self.sending_state.style().polish(self.sending_state)
         # Short words keep the controls on one line at the minimum width; the player is named in the
         # accessible name and the tooltip.
         self.sending_button.setText('Pause sending' if sending_on else 'Resume sending')
         self.sending_button.setAccessibleName('Pause sending' if sending_on else f'Resume sending to {player}')
-        self.sending_button.setToolTip(f'Stop sending waiting requests to {player}. New requests are still taken.'
-                                       if sending_on else f'Send waiting requests to {player} again.')
+        self.sending_button.setAccessibleDescription(self.sending_state.text())
+        self.sending_button.setToolTip(self.sending_state.text() + '. ' + (
+            f'Stop sending waiting requests to {player}. New requests are still taken.'
+            if sending_on else f'Send waiting requests to {player} again.'))
         self.clear_button.setEnabled(waiting > 0)
         self.clear_button.setText(f'Clear {waiting} waiting…' if waiting else 'Clear waiting…')
         self.clear_button.setAccessibleName(self.clear_button.text())
+        self.clear_button.setToolTip(f'Remove the {waiting} request{"s" if waiting != 1 else ""} not sent to {player} '
+                                     'yet. You see them listed and confirm first. Requests already sent, being sent '
+                                     'or uncertain are never touched.' if waiting else
+                                     f'No request is waiting to be sent to {player}.')
+        self._controls_compact = None          # the words changed width: measure again
+        self._fit_controls()
 
     def set_song(self, track, attribution):
         if track is None:
