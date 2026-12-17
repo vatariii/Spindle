@@ -295,5 +295,12 @@ licence, website and product film (Stage 3).
 
 ## CI
 
-Recorded after the push, in the commit that follows this report.
+- `feature/v1.0.0-stage2` at `0697295` (all code and this report before this CI note): workflow
+  "Tests and Windows preview", unit tests on `windows-latest`, **success**
+  (https://github.com/vatariii/Spindle/actions/runs/49966215390). The Windows preview package is
+  built only on `main`, so it was skipped. Only this branch was pushed; the `stage2/*` worktree
+  branches stay local.
+- `hotfix/v0.9.1-privacy`: unchanged, still no CI run of its own (see Stage 1 OWNER_CHECKLIST §1).
+- Evidence renders were regenerated at `0697295` with a clean tree (`manifest.json`
+  `source_commit`, `source_tree_dirty: false`).
 
