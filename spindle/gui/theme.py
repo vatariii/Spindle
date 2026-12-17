@@ -371,13 +371,19 @@ class Tokens:
     art_opacity: float    # blurred cover layer
     veil: float           # base-coloured veil over everything
     neutral: bool
+    high_contrast: bool = False   # a Windows contrast theme is on: system colours, no atmosphere
 
 
 # Secondary (muted) and tertiary (faint) text: cream at these opacities at least, raised further on
-# a bright background until muted reads at 4.5:1 and faint at 3.5:1. (0.7.0 used 0.64 and 0.42 at
-# 4.5:1 and 3:1; the owner found the small text too faint on a 2560 x 1440 screen.)
+# a bright background until both read at 4.5:1, the target for normal-size text. (0.7.0 used 0.64
+# and 0.42 at 4.5:1 and 3:1; 0.8 raised faint to 3.5:1 after the owner found small text too faint on
+# a 2560 x 1440 screen; 1.0 Stage 2 holds every text colour to 4.5:1, since faint text is small.)
 MUTED_ALPHA, FAINT_ALPHA = 0.76, 0.58
-FAINT_CONTRAST = 3.5
+FAINT_CONTRAST = 4.5
+# Non-text contrast: focus rings, the progress fill and status shapes against what is behind them.
+CONTROL_CONTRAST = 3.0
+# Status colours are text as well as shapes: 4.5:1, with room for the field's own estimate.
+STATUS_CONTRAST = 4.7
 
 INTENSITY = {'off': (0.0, 0.0), 'static': (0.42, 0.30), 'subtle': (0.32, 0.20), 'cinematic': (0.42, 0.30),
              'fluid': (0.50, 0.36), 'rich': (0.50, 0.36)}
@@ -405,11 +411,13 @@ def tokens_for(ex: Extracted, intensity: str = 'rich') -> Tokens:
                 text=TEXT, muted=TEXT + (MUTED_ALPHA,), faint=TEXT + (FAINT_ALPHA,), hair=TEXT + (0.09,),
                 ok=OK, wait=WAIT, bad=BAD, glow=glow, art_opacity=art_opacity, veil=veil,
                 neutral=source.neutral)
-    # Keep the brightest background dark enough for comfortable reading: song text at 7:1 and
-    # secondary text at 4.5:1.
+    # Keep the brightest background dark enough for comfortable reading: song text at 7:1,
+    # secondary text at 4.5:1, and the status colours (words such as "1 needs a look") at 4.5:1 too,
+    # with a little room, since the field's own shapes can come slightly above this estimate.
     def readable(tk):
         bg = brightest_background(tk)
-        return contrast(TEXT, bg) >= 7.0 and contrast(over(tk.muted, bg), bg) >= 4.5
+        return (contrast(TEXT, bg) >= 7.0 and contrast(over(tk.muted, bg), bg) >= 4.5
+                and min(contrast(c, bg) for c in (OK, WAIT, BAD)) >= STATUS_CONTRAST)
     while not readable(tk) and tk.veil < 0.7:
         tk = replace(tk, veil=round(tk.veil + 0.04, 3))
     worst = brightest_background(tk)
@@ -425,6 +433,80 @@ def tokens_for(ex: Extracted, intensity: str = 'rich') -> Tokens:
     ring = with_lightness(tk.ring, max(0.5, lightness(tk.ring)), 0.6)
     return replace(tk, accent=accent, accent_hi=accent_hi, focus=accent, ring=ring,
                    muted=TEXT + (muted_a,), faint=TEXT + (faint_a,))
+
+
+# ------------------------------------------------------------ high contrast
+
+# A contrast theme's own colours (Windows "Night sky" style) when the system's cannot be read.
+HC_DEFAULT = {'window': (0, 0, 0), 'text': (255, 255, 255), 'highlight': (26, 235, 255),
+              'highlight_text': (0, 0, 0), 'hotlight': (255, 255, 0), 'gray': (166, 166, 166)}
+
+
+class Contrast:
+    """Whether a contrast theme is on, and its colours. Set by the window from system.high_contrast()
+    and system.system_colors() when it starts and whenever Qt reports a theme change."""
+
+    def __init__(self):
+        self.high = False
+        self.colors = dict(HC_DEFAULT)
+
+    def set(self, high: bool, colors: dict | None = None) -> bool:
+        """Returns True when anything changed."""
+        colors = dict(HC_DEFAULT, **(colors or {})) if high else self.colors
+        changed = bool(high) != self.high or (high and colors != self.colors)
+        self.high, self.colors = bool(high), colors
+        return changed
+
+
+CONTRAST = Contrast()
+
+
+def _first_readable(candidates, background, target):
+    for c in candidates:
+        if c is not None and contrast(c, background) >= target:
+            return tuple(c[:3])
+    return None
+
+
+def high_contrast_tokens(colors: dict | None = None) -> Tokens:
+    """Tokens for a contrast theme: the system's own window, text and highlight colours, no album
+    colour, no glow, art layer or veil, opaque secondary text and strong hairlines.
+
+    Spindle's widgets draw their text in a light colour, so a light contrast theme (black on white)
+    keeps a black window with white text rather than mixing a light window with light text; its
+    highlight is used for accents and focus only where it reads at 4.5:1 against that window."""
+    c = dict(HC_DEFAULT, **(colors or {}))
+    window, text_rgb = tuple(c['window'][:3]), tuple(c['text'][:3])
+    if luminance(window) > 0.4 or contrast(window, TEXT) < 7.0:
+        window, text_rgb = (0, 0, 0), (255, 255, 255)
+    accent = _first_readable((c.get('highlight'), c.get('hotlight'), c.get('highlight_text')), window, 4.5) or text_rgb
+    alert = _first_readable((c.get('hotlight'), c.get('highlight')), window, 4.5) or text_rgb
+    return Tokens(base=window, field=window, glow_color=window, accent=accent, accent_hi=accent, ring=accent,
+                  focus=accent, art_mean=window, text=text_rgb, muted=text_rgb + (0.92,), faint=text_rgb + (0.84,),
+                  hair=text_rgb + (0.55,), ok=text_rgb, wait=text_rgb, bad=alert, glow=0.0, art_opacity=0.0,
+                  veil=0.0, neutral=True, high_contrast=True)
+
+
+def current_tokens(ex: Extracted, intensity: str = 'rich') -> Tokens:
+    """tokens_for, unless a contrast theme is on (then its system colours, whatever the album)."""
+    return high_contrast_tokens(CONTRAST.colors) if CONTRAST.high else tokens_for(ex, intensity)
+
+
+def focus_rules(tk: Tokens) -> str:
+    """Stylesheet rules for a visible keyboard focus ring on every button kind and field: the focus
+    colour at full strength (3:1 or more against the window), appended last so no button kind's own
+    rule can hide it (navigation buttons and quiet buttons had a transparent or half-strength one).
+    Borders keep their width, so focus never moves anything. List rows and switches paint their own
+    ring in ``tokens.focus``."""
+    ring = css(tk.focus)
+    soft = css(tk.focus, 0.20)
+    return f'''
+QPushButton:focus, QPushButton[kind="quiet"]:focus, QPushButton[segment="true"]:focus,
+QPushButton[nav="true"]:focus {{ border: 1px solid {ring}; }}
+QPushButton[kind="primary"]:focus {{ border: 1px solid {css(TEXT)}; }}
+QPushButton[tab="true"]:focus {{ color: {css(TEXT)}; background: {soft}; }}
+QLineEdit:focus, QSpinBox:focus {{ border: 1px solid {ring}; }}
+'''
 
 
 def mix(a: Tokens, b: Tokens, t: float) -> Tokens:

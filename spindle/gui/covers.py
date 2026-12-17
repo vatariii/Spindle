@@ -70,6 +70,10 @@ class CoverView(QWidget):
         self._fade = 1.0
         self._primed = None            # (song key, QImage): a matching request's cover while Windows catches up
         self._shadow_cache = None
+        # One crossfade at a time: a newer cover replaces a running fade (from where it is), and
+        # hiding the view ends it at once, so rapid song changes always settle on the newest cover.
+        self._fader = anim.Transition(self, anim.BASE, self._set_fade, visible=self.isVisible,
+                                      on_done=self._fade_done)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAccessibleName('Album cover')
         self.suppressed = False        # covered by a full-screen Listen window: nothing to draw
@@ -118,6 +122,7 @@ class CoverView(QWidget):
     def forget_artwork(self):
         """Drop every scaled cover this view holds (cache, the one fading out, a primed one), so
         nothing of a disconnected provider's art can be painted again."""
+        self._fader.finish()
         self._cache.clear()
         self._previous = None
         self._primed = None
@@ -145,22 +150,26 @@ class CoverView(QWidget):
             self._cache[cache_key] = pm
         return pm
 
+    def _set_fade(self, v):
+        self._fade = v
+        self.update()
+
+    def _fade_done(self):
+        self._previous = None
+        self._fade = 1.0
+        self.update()
+
     def _crossfade(self):
-        if not self.isVisible():
+        if not self.isVisible() or MOTION.reduced:
+            self._fader.finish()
             self.update()
             return
+        if self._shown is None:
+            self._fader.finish()       # nothing drawn yet: the new cover simply appears
+            return
+        # Interrupted mid-fade: the cover on screen now (not one two songs back) fades out.
         self._previous = self._shown
-        self._fade = 0.0
-
-        def step(v):
-            self._fade = v
-            self.update()
-
-        def done():
-            self._previous = None
-            self._fade = 1.0
-            self.update()
-        MOTION.run(self, MOTION.ms(anim.BASE), step, on_done=done)
+        self._fader.start(0.0)
 
     def _still_changed(self):
         self._crossfade()
@@ -180,6 +189,7 @@ class CoverView(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._fader.finish()            # no fade keeps running for a hidden cover
         if self.motion:
             QTimer.singleShot(0, self.session.views_changed)
 
