@@ -1871,8 +1871,8 @@ class SpindleWindow(QMainWindow):
             self.twitch.watch_stream()   # 'Only while live' turned on while connected
         self.auto_queue.wake()
         self.log(
-            'Automatic Apple Music requests '
-            + ('enabled.' if self.settings.native_queue_enabled else 'disabled.')
+            ('Sending requests is on.' if self.settings.native_queue_enabled
+             else 'Sending paused: requests are taken and wait until you resume.')
             + (' Background delivery is on.'
                if self.settings.effective_background_alpha else '')
         )
