@@ -477,7 +477,7 @@ def describe(result: RestoreResult) -> str:
     else:
         text += f'The database it replaced is kept at {result.kept}.'
     if result.restored.version < SCHEMA_VERSION:
-        text += ' Spindle 0.8 will upgrade it again (with a new backup) the next time it starts.'
+        text += ' This version of Spindle upgrades it again (with a new backup) the next time it starts.'
     return text
 
 
