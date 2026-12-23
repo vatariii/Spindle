@@ -182,6 +182,29 @@ try. A further reader then attacked the fixes and found more, which are fixed to
 - **Setup.** The list of installed files is written last, so an interrupted upgrade can still remove
   the older version's files.
 
+### Found by the trial run and after it
+
+A trial of the long run missed three limits, and a test process crashed. Each fix has tests that fail
+without it.
+
+- **Spindle could crash when a dialog closed.** Python's garbage collector could start on a worker thread
+  while Qt was deleting the dialog, and PySide 6.12 is not safe then. It is rare: about 95,000 dialogs
+  closed with normal settings without a crash, but Spindle's own dialogs crashed 2 times of 2 with a
+  worker that collected all the time. The collector now runs on the interface thread only, between two
+  events. `spindle/gui/collector.py`, `tests/test_v100_collector_app.py`. The test process most likely
+  crashed for a related reason, in the tests' own clean-up. That crash never came back unforced, so this
+  is not proven. `tests/test_v100_collector.py`.
+- **"Disconnect and delete" left Spotify titles in memory.** The Activity list, Studio, replies, the
+  answer under the request box, the tray menu and Stats could still show them until Spindle closed. They
+  now go at once, and a late message cannot bring one back. Songs that were blocked while Spotify was in
+  use stay in the blocklist, with title and artist. `tests/test_v100_deleted_words.py`.
+- **A change of service redrew everything twice**, and panels were built in the same moment. There is one
+  redraw now, and the panels are built ahead, one at a time. `tests/test_v100_trial_switch.py`.
+- **Every Spotify song started a fade between two equal backgrounds.** It no longer does, and hidden
+  players let go of their background pictures. `tests/test_v100_trial_paint.py`.
+- **Settings kept 65 copies of the whole style sheet.** Each part now gets only the rules it can use, which
+  saves about 8 MB. `spindle/gui/part_styles.py`, `tests/test_v100_part_styles.py`.
+
 Left as they are: a Spindle whose window is frozen still counts as answering a second start, and
 **Remove files** pressed twice while export runs also removes the live files, which come back at the
 next change.
@@ -316,6 +339,31 @@ script leaves out the first start after unpacking and takes the median of the ot
 
 An idle PC will give other numbers. The figures for the frozen package are in the evidence package.
 
+**The trial run, before and after its fixes.** 62 minutes of the four-hour workload at four times the
+speed, 5,000 blocklist rules, offscreen, with fakes. Both runs ended `CORRECT`: no duplicate, no
+exception, no network attempt. The runs differ in more than Spindle: the tool was corrected in between
+(next paragraph), and only the second used the heap `Spindle.exe` asks for. So the table shows where the
+candidate stands, not how much each fix gave.
+
+| | Limit | First, `52ce49e` | Second, `09f33e4` |
+| :-- | :-- | :-- | :-- |
+| private memory, highest | 120 MB | 174.9 MB, **missed** | 151.1 MB, **missed** |
+| private memory, minute 60 | | about 157 MB | about 132 MB |
+| interface delay, 99 in 100 below | 30 ms | 11.9 ms | 3.3 ms |
+| interface delay, longest | 100 ms | 170.8 ms, **missed** | 60.1 ms |
+| idle CPU, Apple Music | 4 % | 1.7 % | 1.5 % |
+| idle CPU, Spotify | 2 % | 4.9 %, **missed** | 1.6 % |
+
+**A change of service and of song, one at a time.** Same tool, same heap, quiet PC. Five new processes
+each for the switches (medians), one for the songs and one for the memory.
+
+| | Before, `52ce49e` | After, `09f33e4` |
+| :-- | :-- | :-- |
+| first switch to Spotify, interface held | 39.5 ms | 30.9 ms |
+| Disconnect and delete, interface held | 23.8 ms | 18.5 ms |
+| CPU over the 3 seconds after a Spotify song change | 18.1 % | 8.9 % |
+| memory after every page and player was opened once and 20 albums | 127.5 MB | 113.8 MB |
+
 **The four-hour run's tool.** A trial run missed three limits: memory, the longest interface delay and
 idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so the tool was changed on
 23 December 2026. No limit and no check was relaxed.
@@ -349,6 +397,12 @@ idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so 
 - If Twitch or the player watcher is still finishing when Spindle exits, the database may be left
   for Windows to close. One review run crashed while Python was exiting, after the window was gone.
   The cause was not found.
+- When Twitch answers a chat reply with "too many requests", Spindle waits as long as Twitch says. Chat
+  commands behind that reply wait too, `!block` included. In the trials that was about 3 seconds.
+- A change of service can wait up to half a second for a delivery step that is under way, and a deletion up
+  to 5 seconds. This was not seen in the runs.
+- The panel in Settings for the service that is not in use keeps the album colours Spindle started with.
+- Songs blocked while Spotify was in use stay in the blocklist after "Disconnect and delete".
 - Setup cannot see that 0.9.0 is open.
 - Going from 0.9.0 to 1.0.0 makes no backup by itself, because the database version is the same. The
   profile must be copied by hand.
