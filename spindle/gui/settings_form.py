@@ -30,7 +30,8 @@ TWITCH_NOTE = ('Connect a Twitch application registered as a Public Client. Spin
                'Register at dev.twitch.tv/console/apps; Device Code authorization runs in your browser.')
 BROADCASTER_NOTE = ('The broadcaster has unlimited requests and no cooldown. Viewer and moderator limits still apply.')
 ROLE_NOTE = ('Taken from the badges Twitch sends with each message, never from what a viewer types. A VIP who is '
-             'also a subscriber gets the VIP value where one is set. The broadcaster has no limits.')
+             'also a subscriber gets the VIP value where one is set. The broadcaster has no limits. Channel Points '
+             "redemptions carry no badges, so they follow everyone's limits.")
 PRECEDENCE_NOTE = ('Which limits a request follows, from the badges Twitch sends with each message (never from what a '
                    'viewer types), first match wins: the broadcaster has no request limit or cooldown; a VIP uses the '
                    'VIP values; a subscriber uses the subscriber values; everyone else, moderators included, uses '

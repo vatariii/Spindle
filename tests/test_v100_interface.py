@@ -501,3 +501,18 @@ def test_the_guide_keeps_the_keyboard_when_a_step_is_rebuilt(guide, qapp):
     settle(qapp)
     now = QApplication.focusWidget()
     assert now is why()                             # the same button of the new body, not the rail
+
+
+# ------------------------------------------------------------------------ D-17: Channel Points and role limits
+
+def test_a_redemption_follows_everyones_limits_and_the_help_says_so(world, monkeypatch):  # noqa: F811
+    """A redemption carries no badges, so a VIP or subscriber limit cannot apply to it. The help beside
+    those limits says it, in one sentence."""
+    from spindle.gui import settings_form
+    w = world(prefs=points_settings(max_per_viewer=1, subscriber_max_per_viewer=9, vip_max_per_viewer=9))
+    asked, original = [], type(w.prefs).limits_for
+    monkeypatch.setattr(type(w.prefs), 'limits_for',
+                        lambda self, roles=(): asked.append(tuple(roles)) or original(self, roles))
+    admit(w, 'redemption-1')
+    assert asked and not any(asked)                 # no role ever reaches the limits
+    assert "Channel Points redemptions carry no badges, so they follow everyone's limits." in settings_form.ROLE_NOTE
