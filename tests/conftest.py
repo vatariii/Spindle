@@ -89,6 +89,27 @@ def _deliver_deferred_deletes():
 
 
 @pytest.fixture(autouse=True)
+def _close_windows_left_open(_deliver_deferred_deletes, _private_data_folder, _no_real_credential_manager,
+                             _no_real_apple_music_background_bridge):
+    """A window a test leaves open goes on living in the one process that runs the whole suite, and
+    follows every later change of the system's theme: hundreds of them made each such change take
+    minutes. So each is closed after its test, by the window's own shutdown, while the throwaway folder
+    and keyring are still in place. (That closing keeps nothing is tested in test_v100_teardown.py.)"""
+    yield
+    import sys
+    ui = sys.modules.get('spindle.ui')
+    if ui is None:
+        return
+    import shiboken6
+    from PySide6.QtWidgets import QApplication
+    for window in QApplication.topLevelWidgets() if QApplication.instance() is not None else ():
+        if isinstance(window, ui.SpindleWindow) and shiboken6.isValid(window):
+            window.shutdown()
+            window.hide()
+            window.deleteLater()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_update_check(monkeypatch):
     """No test may ask GitHub for the newest release. The check runs on its own thread and is silent
     about failures, so reaching the real connection is also remembered and fails the test at its end."""
