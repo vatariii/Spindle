@@ -178,6 +178,7 @@ def test_changing_the_reward_leaves_one_subscription_and_keeps_what_was_paid(liv
         w.points.choose_reward(OTHER)
         second.feed(welcome('session-2'))
         await until(lambda: takes(w, 'Other') and w.fake.on('session-2') == [OTHER_REWARD])
+        await until(lambda: row(w, 'paid-before').intake == 'admitted')         # of the reward left behind
 
     run_client(w, monkeypatch, [socket, second], both)
     assert row(w, 'paid-before').points == 'awaiting' and w.http.writes() == []
@@ -409,6 +410,195 @@ def test_a_login_refused_while_following_a_reward_stops_the_client(live, monkeyp
 
     run_client(w, monkeypatch, [socket], scenario)
     assert any('revoked or has expired' in e for e in w.events) and not takes(w, 'Other')
+
+
+# ------------------------------------------------------------------------------- TW-3: what was only recorded
+
+def test_recorded_requests_wait_for_the_stream_and_are_taken_when_it_is_known(live, monkeypatch):
+    w = live(prefs=settings(live_only=True))
+    recorded(w)
+    w.fake.live = True
+    socket = FakeSocket()
+
+    async def scenario(task):
+        await until(lambda: w.client._commands is not None)
+        await asyncio.sleep(0.05)
+        assert row(w).intake == 'received' and row(w).intake_tries == 0         # nothing before the welcome
+        socket.feed(welcome())
+        await until(lambda: row(w).intake != 'received')
+
+    run_client(w, monkeypatch, [socket], scenario)
+    assert row(w).intake == 'admitted' and row(w).points == 'awaiting' and row(w).intake_tries == 1
+    assert len(w.store.active()) == 1 and w.catalog.searches == ['synthetic song']
+
+
+def test_an_unknown_live_state_leaves_a_paid_request_as_it_is(live):
+    w = live(prefs=settings(live_only=True))
+    recorded(w)
+    assert w.points.admit_recorded(key()) is None
+    assert row(w).intake == 'received' and row(w).intake_tries == 0 and w.points.reconcile() == []
+    assert 'cannot tell yet' in w.engine.handle('v1', 'fan', '!sr a song')      # chat is answered as before
+    w.engine.stream_live = False
+    assert 'when the stream is live' in w.points.admit_recorded(key())
+    assert row(w).intake == 'refused' and row(w).points == 'refund_pending'
+
+
+def test_a_connection_lost_in_the_middle_of_taking_one_does_not_refuse_it(live, monkeypatch):
+    w = live(prefs=settings(live_only=True))
+    recorded(w)
+    w.engine.stream_live = True
+    begin = w.points.ledger.begin_intake
+
+    def lost(k):
+        w.engine.stream_live = None
+        return begin(k)
+    monkeypatch.setattr(w.points.ledger, 'begin_intake', lost)
+    for _ in range(cp.MAX_INTAKE_TRIES + 2):
+        w.engine.stream_live = True
+        assert w.points.admit_recorded(key()) is None
+        assert row(w).intake == 'received' and row(w).intake_tries == 0
+    monkeypatch.undo()
+
+
+def test_a_paid_request_left_when_the_connection_dropped_is_taken_on_the_next(live, monkeypatch):
+    w = live(prefs=settings(live_only=True))
+    first, second = FakeSocket(), FakeSocket()
+    w.fake.status.update({'redemption-1': 'UNFULFILLED'})
+    hold, busy = threading.Event(), threading.Event()
+    best = w.catalog.best
+
+    def slow(query, **kw):
+        busy.set()
+        assert hold.wait(5)
+        return best(query, **kw)
+    w.catalog.best = slow
+
+    async def scenario(task):
+        first.feed(welcome())
+        await until(lambda: takes(w))
+        first.feed(chat('c1', '!sr something slow', user_id='v9'), notification('n1', redemption()))
+        await until(lambda: busy.is_set() and len(first.delivered) == 3)
+        first.feed(CLOSE)
+        await until(lambda: w.engine.stream_live is None)
+        hold.set()
+        await until(lambda: row(w) is not None)
+        await asyncio.sleep(0.05)
+        assert row(w).intake == 'received' and row(w).intake_tries == 0
+        second.feed(welcome('session-2'))
+        await until(lambda: row(w).intake == 'admitted')
+
+    run_client(w, monkeypatch, [first, second], scenario)
+    assert row(w).points == 'awaiting' and len(w.store.active()) == 2 and w.http.writes() == []
+
+
+def test_a_live_state_twitch_gives_later_releases_what_waited(live, monkeypatch):
+    monkeypatch.setattr(twitch, 'LIVE_RETRY_SECONDS', 0.05)
+    w = live(prefs=settings(live_only=True))
+    w.fake.script['STREAMS'] = [Response(503, {}), requests.ConnectionError('reset')]
+    recorded(w)
+    socket = FakeSocket()
+
+    async def scenario(task):
+        socket.feed(welcome())
+        await until(lambda: row(w).intake == 'admitted')
+
+    run_client(w, monkeypatch, [socket], scenario)
+    assert row(w).intake_tries == 1 and len(w.store.active()) == 1
+    assert any('waits until Twitch says whether the stream is live' in e for e in w.events)     # not in silence
+    kinds = [s['type'] for s in w.fake.subscriptions]
+    assert kinds.count('stream.online') == kinds.count('stream.offline') == 1   # only the reading is repeated
+
+
+@pytest.mark.parametrize('how', ['refused', 'never answers', 'revoked'])
+def test_when_twitch_cannot_say_whether_it_is_live_the_points_go_back(live, monkeypatch, how):
+    monkeypatch.setattr(twitch, 'LIVE_RETRY_SECONDS', 0.01)
+    w = live(prefs=settings(live_only=True))
+    if how == 'refused':
+        w.fake.script['STREAMS'] = [Response(403, {'message': 'no'})] * 9
+    elif how == 'never answers':
+        w.fake.script['STREAMS'] = [Response(503, {})] * 99
+    if how != 'revoked':
+        recorded(w)
+    socket = FakeSocket()
+
+    async def scenario(task):
+        socket.feed(welcome())
+        if how == 'revoked':
+            await until(lambda: w.engine.stream_live is True)
+            socket.feed(stream_revocation('stream.online'))
+            await until(lambda: w.engine.stream_live is None)
+            w.fake.status['redemption-1'] = 'UNFULFILLED'
+            socket.feed(notification('n1', redemption()))
+        await until(lambda: w.fake.status.get('redemption-1') == 'CANCELED')
+
+    run_client(w, monkeypatch, [socket], scenario)
+    assert row(w).intake == 'refused' and w.http.writes() == ['redemption-1']
+    assert any('cannot tell yet' in r and 'points will be returned' in r for r in w.fake.replies)
+
+
+def test_turning_only_while_live_off_releases_what_waited(live, monkeypatch):
+    w = live(prefs=settings(live_only=True))
+    w.fake.script['STREAMS'] = [Response(503, {})] * 99
+    recorded(w)
+    socket = FakeSocket()
+
+    async def scenario(task):
+        socket.feed(welcome())
+        await until(lambda: any('waits until' in e for e in w.events))
+        w.prefs.live_only = False
+        await until(lambda: row(w).intake == 'admitted')
+
+    run_client(w, monkeypatch, [socket], scenario)
+    assert row(w).points == 'awaiting'
+
+
+def test_an_admission_that_failed_is_tried_again_at_the_next_connection_only(live, monkeypatch):
+    w = live()
+    handle, tries = w.engine.handle, []
+
+    def fails(*a, **kw):
+        tries.append(1)
+        if len(tries) == 1:
+            raise RuntimeError('database is locked')
+        return handle(*a, **kw)
+    w.engine.handle = fails
+    w.fake.status['redemption-1'] = 'UNFULFILLED'
+    first, second = FakeSocket(), FakeSocket()
+
+    async def scenario(task):
+        first.feed(welcome(), notification('n1', redemption()))
+        await until(lambda: any('tries again at the next connection' in e for e in w.events))
+        await asyncio.sleep(0.1)
+        assert len(tries) == 1 and row(w).intake == 'received'
+        first.feed(CLOSE)
+        second.feed(welcome('session-2'))
+        await until(lambda: row(w).intake == 'admitted')
+
+    run_client(w, monkeypatch, [first, second], scenario)
+    assert len(tries) == 2 and row(w).intake_tries == 2 and len(w.store.active()) == 1
+
+
+def test_a_request_that_keeps_failing_is_refused_after_the_limit_over_connections(live, monkeypatch):
+    w = live()
+    tries = []
+
+    def fails(*a, **kw):
+        tries.append(1)
+        raise RuntimeError('database is locked')
+    w.engine.handle = fails
+    recorded(w)
+    sockets = [FakeSocket() for _ in range(cp.MAX_INTAKE_TRIES + 1)]
+
+    async def scenario(task):
+        for n, socket in enumerate(list(sockets), 1):
+            socket.feed(welcome(f'session-{n}'))
+            if n <= cp.MAX_INTAKE_TRIES:
+                await until(lambda: len(tries) == n)
+                socket.feed(CLOSE)
+        await until(lambda: w.fake.status['redemption-1'] == 'CANCELED')
+
+    run_client(w, monkeypatch, list(sockets), scenario)
+    assert len(tries) == cp.MAX_INTAKE_TRIES and w.http.writes() == ['redemption-1']
 
 
 # ------------------------------------------------------------------------------- LIFE-3: leaving during a sign-in

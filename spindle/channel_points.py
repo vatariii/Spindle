@@ -466,6 +466,15 @@ class RedemptionLedger:
         row = self.get(key)
         return row.intake_tries if row else 0
 
+    def uncount_intake(self, key) -> None:
+        """The attempt counted by ``begin_intake`` could not be made after all."""
+        with self.store.lock:
+            self.store.conn.execute(
+                "UPDATE reward_redemptions SET intake_tries=MAX(intake_tries-1, 0), updated_at=?, version=version+1 "
+                "WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? AND intake='received'",
+                (_iso(_now()), *tuple(key)))
+            self.store.conn.commit()
+
     def note(self, key, reason: str) -> None:
         with self.store.lock:
             self.store.conn.execute(
@@ -746,7 +755,8 @@ def points_status(row: Redemption, ident: Identity, *, request_present: bool | N
     chosen = row.reason.startswith(STREAMER_CHOICE)
     if row.intake == 'received':
         return PointsStatus('awaiting', 'Recorded from Twitch but not taken into the queue yet; Spindle takes it at '
-                                        f'the next Twitch connection, and nothing has happened to the {pts}.',
+                                        "the next Twitch connection (with 'Only while live' on, once Twitch says "
+                                        f'whether the stream is live), and nothing has happened to the {pts}.',
                             tone='wait')
     if not row.managed and row.points == 'left_to_streamer':
         return PointsStatus('dismissed here', f'You took it off the list here and nothing changed in Twitch; handle the '
@@ -1006,6 +1016,8 @@ class ChannelPoints:
         self._follow_at = None      # Twitch could not do that yet: not asked again before this (monotonic)
         self._follow_asked = False  # ... because Twitch asked to wait, so a new connection waits too
         self._follow_tries = 0
+        self._held = set()          # recorded redemptions waiting to hear whether the stream is live
+        self._held_lock = threading.Lock()
         self._write_refused = False  # Twitch refused the manage permission since the last connection
         self._hold_until = None     # Twitch asked Spindle to slow down: no call about redemptions before this
 
@@ -1327,13 +1339,17 @@ class ChannelPoints:
         words = request_words(item.user_input)      # a pasted "!sr ..." asks for the words after it
         if not refusal and not words:
             refusal = 'Type a song title and artist (or an Apple Music song link) when you redeem.'
+        is_broadcaster = bool(item.user_id and item.user_id == item.broadcaster_id)
+        if not refusal and not is_broadcaster and self._live_unknown():
+            return self._hold_for_live(item)
+        with self._held_lock:
+            self._held.discard(item.key)
         if not refusal and self.ledger.begin_intake(item.key) > MAX_INTAKE_TRIES:
             refusal = 'Spindle could not process this request.'
         if refusal:
             self.ledger.refuse(item.key, refusal)
             self.reconcile()
             return self._reply(item, refusal, admitted=False)
-        is_broadcaster = bool(item.user_id and item.user_id == item.broadcaster_id)
         try:
             with self.store.admission_hook(self.ledger.admission_hook(item.key)):
                 reply = self.engine.handle(item.user_id, name, '!sr ' + words, False, is_broadcaster)
@@ -1353,10 +1369,37 @@ class ChannelPoints:
             return None                     # another window admitted or refused it meanwhile
         if self._closing():
             return None                     # Spindle closed during the search: that is no reason to refuse it
+        if getattr(reply, 'live_unknown', False) and not getattr(self.engine, 'live_given_up', False):
+            self.ledger.uncount_intake(item.key)    # the connection dropped just now: nothing was tried
+            return self._hold_for_live(item)
         text = str(reply or 'Spindle could not take this request.')
         self.ledger.refuse(item.key, text)
         self.reconcile()
         return self._reply(item, text, admitted=False)
+
+    def _live_unknown(self) -> bool:
+        """'Only while live' is on and Spindle does not know yet whether the stream is live, but may still
+        hear it (not connected yet, or Twitch was busy). A paid request waits for that; once Twitch
+        cannot say (``live_given_up``), it is answered as a chat request is and its points go back."""
+        return bool(getattr(self.settings, 'live_only', False) and getattr(self.engine, 'stream_live', None) is None
+                    and not getattr(self.engine, 'live_given_up', False))
+
+    def _hold_for_live(self, item: Redemption) -> None:
+        """Left as it is recorded, no attempt counted; taken by ``released`` or the next connection."""
+        with self._held_lock:
+            known = item.key in self._held
+            self._held.add(item.key)
+        if not known:
+            self.on_status(f'A Channel Points request from @{item.user_name or "viewer"} waits until Twitch says whether '
+                           'the stream is live.')
+
+    def released(self) -> list:
+        """The keys held for the live state, once, now that nothing is to be waited for any more."""
+        with self._held_lock:
+            if not self._held or self._live_unknown():
+                return []
+            keys, self._held = sorted(self._held), set()
+        return keys
 
     def _closing(self) -> bool:
         return getattr(self.engine, 'closed', False) is True
