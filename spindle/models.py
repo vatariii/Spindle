@@ -1,5 +1,5 @@
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 
@@ -19,6 +19,10 @@ class Track:
     clean_requested: bool = False
     # The provider this track belongs to. Its track_id means nothing to any other provider.
     provider: str = 'apple_music'
+    # A song Spotify reports playing: the sign-in id it was read under (never an account identifier),
+    # matched against the one a request was taken under. Not part of what makes two tracks equal,
+    # and never shown or exported.
+    sign_in: str = field(default='', compare=False, repr=False)
 
     @property
     def formatted(self) -> str:

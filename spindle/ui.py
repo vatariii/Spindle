@@ -25,7 +25,7 @@ from .media_monitor import PlaybackMonitor
 from .auto_queue import AutoQueueService
 from .catalog import Catalog
 from .commands import CommandEngine
-from .native_queue import NativeQueueBridge, played_track_match
+from .native_queue import NativeQueueBridge
 from .providers.session import ProviderSession, ensure_usable
 from .queue_store import QueueStore, StoreMigrationError
 from .settings import Settings, data_dir
@@ -235,6 +235,7 @@ class SpindleWindow(QMainWindow):
         self.atmosphere = Atmosphere(self.prefs.atmosphere, self.prefs.listen_atmosphere, self)
         network = given('network') is not False
         self.session = ArtworkSession(self.prefs, parent=self, network=network)
+        self.session.generation_now = self._spotify_cover_generation
         self._given_artwork = given('artwork')
         self.thumbs = Thumbs(data_dir() / 'MotionCache', self, network=network, local=self._local_cover)
         self.thumbs.enabled = self.prefs.artwork_notice_seen
@@ -899,8 +900,7 @@ class SpindleWindow(QMainWindow):
             return own
         links = set()
         for r in list(self._active_requests()) + list(self.history.recent(limit=20)):
-            if (getattr(r, 'provider', 'apple_music') == provider and r.status in ('queued', 'played')
-                    and played_track_match(r.title, r.artist, track)):
+            if views.is_request_for(r, track):
                 links.add(views.safe_link(provider, r.track_id, r.url))
         links.discard('')
         return links.pop() if len(links) == 1 else ''
@@ -1020,7 +1020,7 @@ class SpindleWindow(QMainWindow):
     def on_media(self, track, session=None):
         """The media monitor's report (its thread). ``session`` is the provider session it was read
         from, when the monitor follows sessions (the developer preview)."""
-        if self._stale(session) or not self._from_active_provider(track):
+        if self._stale(session) or not self._from_active_provider(track) or self._left_behind(track):
             return
         self.engine.set_current(track)
         self.bus.track.emit(track, session)
@@ -1032,12 +1032,39 @@ class SpindleWindow(QMainWindow):
             self.bus.details.emit(details, session)
 
     def _apply_track(self, track, session=None):
-        if not self._stale(session):        # checked again here: a switch may have committed since
+        if not self._stale(session) and not self._left_behind(track):
+            # checked again here: a switch or a new sign-in may have come since
+            self._follow_sign_in()
             self.update_track(track)
 
     def _apply_details(self, details, session=None):
         if not self._stale(session):
+            self._follow_sign_in()
             self.update_details(details)
+
+    def _left_behind(self, track) -> bool:
+        """A song Spotify reported under a sign-in that is no longer the one in use (or an account that is
+        closed): whoever is signed in now has nothing to do with it. Any thread."""
+        sign_in = getattr(track, 'sign_in', '')
+        if not sign_in:
+            return False                # Apple Music, or nothing playing
+        account = self.music.account if self.music is not None else None
+        return account is None or account.covers.stopped or account.sign_in_id != sign_in
+
+    def _follow_sign_in(self):
+        """The Spotify sign-in changed since this window last looked: let go of the song, timing, credit
+        and covers of the earlier one, before anything of the new one is shown. Does nothing the second
+        time, whether an answer or the news of the change got here first."""
+        account = self.music.account if self.music is not None else None
+        if (self._spotify_cover_generation() == self._seen_cover_generation
+                or account is not None and account.covers.stopped):
+            return
+        with self.engine._lock:         # the reader may be setting the new sign-in's song meanwhile
+            if self._left_behind(self.engine.get_current()):
+                self.engine.set_current(None)
+        if self._left_behind(self.track):
+            self.update_track(None)
+        self._forget_spotify_artwork()
 
     def _spotify_cover_generation(self):
         """The Spotify cover cache's current generation, or None without a Spotify account."""
@@ -1046,8 +1073,9 @@ class SpindleWindow(QMainWindow):
 
     def _spotify_details_allowed(self, details):
         """Spotify playback details, cover included, are shown only while Spotify is the active provider
-        and still connected; a cover read before the covers were last cleared (disconnect, a new sign-in,
-        a switch away) is dropped even if the answer arrives later. Returns the details to apply, or None."""
+        and still connected; an answer read before the covers were last cleared (disconnect, a new sign-in,
+        a switch away) is dropped whole, timing included, even if it arrives later. A cover with no stamp
+        is not shown. Returns the details to apply, or None."""
         if not details or details.get('provider') != 'spotify':
             return details
         account = self.music.account if self.music is not None else None
@@ -1055,9 +1083,10 @@ class SpindleWindow(QMainWindow):
             return None
         if self.runtime is not None and self.runtime.session.name != 'spotify':
             return None
-        if details.get('thumbnail') and details.get('cover_generation') != account.covers.generation:
-            return dict(details, thumbnail=None)
-        return details
+        generation = details.get('cover_generation')
+        if generation is None:
+            return dict(details, thumbnail=None) if details.get('thumbnail') else details
+        return details if generation == account.covers.generation else None
 
     def update_track(self, track):
         if not self._from_active_provider(track):
@@ -1069,9 +1098,11 @@ class SpindleWindow(QMainWindow):
         self.attribution_now = views.attribution(track, active, self.history.recent(limit=20))
         changed = (track is None) != (previous is None) or (
             track is not None and previous is not None
-            and (track.title, track.artist, track.album) != (previous.title, previous.artist, previous.album))
+            and (track.title, track.artist, track.album, track.provider, track.sign_in)
+            != (previous.title, previous.artist, previous.album, previous.provider, previous.sign_in))
         if changed and track is not None and old_views:
-            match = next((v for v in old_views if played_track_match(v.title, v.artist, track)), None)
+            # The request that is credited, and no other, flies into place.
+            match = next((v for v in old_views if v.id == self.attribution_now.request_id), None)
             if match is not None:
                 image = self.thumbs.image(match.art_key)
                 if image is not None:
@@ -1087,9 +1118,19 @@ class SpindleWindow(QMainWindow):
         if track is None:
             self.now_page.hero.progress.clear()
             self.studio_page.progress.clear()
+            for window in (self.listen_window, self.mini_window, self.micro_window):
+                if window is not None:
+                    window.progress.clear()
         self._update_signals()
         self._refresh_compact()
         self.export_feed.changed()
+
+    def _show_credit(self):
+        """Who asked for the playing song changed while it plays: Now and the Studio say the same."""
+        credit = self.attribution_now
+        self.now_page.hero.attribution.setVisible(credit.kind != 'none')
+        self.now_page.hero.attribution.set(credit.kind, credit.who, credit.detail)
+        self.studio_page.set_song(self.track, credit)
 
     def update_details(self, details):
         allowed = self._spotify_details_allowed(details)
@@ -1192,8 +1233,7 @@ class SpindleWindow(QMainWindow):
             self.settings_page.sync_from_settings()   # e.g. a moderator's !sr on/off
         if self.track is not None:
             self.attribution_now = views.attribution(self.track, pending, self.history.recent(limit=20))
-            self.now_page.hero.attribution.set(self.attribution_now.kind, self.attribution_now.who,
-                                               self.attribution_now.detail)
+            self._show_credit()
         self.thumbs.request([v.artwork_id for v in self._views[:30]] + [v.artwork_id for v in self._past[:5]])
         self._status_redraw.stop()          # drawn now: a pending pass would only repeat it
         self._refresh_status_now()
@@ -1495,8 +1535,7 @@ class SpindleWindow(QMainWindow):
         music = self.music
         if music is not None and music.account is not None and music.account.covers.on_ready is None:
             music.account.covers.on_ready = lambda _id: self.thumbs._landed.emit()
-        if self._spotify_cover_generation() != self._seen_cover_generation:
-            self._forget_spotify_artwork()      # disconnected, signed in again or a new Client ID
+        self._follow_sign_in()                  # disconnected, signed in again or a new Client ID
         if music is not None:
             self.alternate_session = music.session
         self.export_feed.music_changed()
@@ -1506,11 +1545,13 @@ class SpindleWindow(QMainWindow):
 
     def _forget_spotify_artwork(self):
         """Remove every Spotify cover this window holds: the row covers in memory, the still behind the
-        hero and the compact players, each cover view's scaled copies, the last playback details and
-        any thumbnail already drawn into a label. When Spotify is not the active provider its cover
-        cache is emptied too. Apple Music's covers stay. (Python and Qt may keep freed memory until it
+        hero and the compact players, each cover view's scaled copies, a cover in flight, the last
+        playback details and any thumbnail already drawn into a label. When Spotify is not the active
+        provider its cover cache is emptied too. Apple Music's covers stay. (Python and Qt may keep freed memory until it
         is reused; nothing here claims the bytes are overwritten.)"""
+        from PySide6.QtGui import QImage
         from .gui.covers import CoverView
+        from .gui.now import Flight
         account = self.music.account if self.music is not None else None
         spotify_active = self.runtime is not None and self.runtime.session.name == 'spotify'
         if account is not None and not spotify_active:
@@ -1524,6 +1565,9 @@ class SpindleWindow(QMainWindow):
                 views += window.findChildren(CoverView)
         for view in views:
             view.forget_artwork()
+        for flight in self.findChildren(Flight):
+            flight.image = QImage()                  # it deletes itself when its time is up
+            flight.hide()
         if self.details and self.details.get('provider') == 'spotify':
             self.details = None
         self.refresh_queue()
@@ -1616,6 +1660,8 @@ class SpindleWindow(QMainWindow):
         self.update_track(None)
         self.details = None
         if previous is not current:
+            # Nothing of the service left behind stays up, the last song's cover included.
+            self.session.forget_still(previous.name)
             self._forget_spotify_artwork()           # a switch away from Spotify, or a reconnect
         if callable(follow):
             follow(current)

@@ -7,7 +7,8 @@ never sent anywhere. Disconnecting Spotify empties the cache.
 
 Every cache has a generation, unique in this run. Clearing it (disconnect, a new sign-in, a switch
 away from Spotify) or stopping it moves to a new one, and a fetch that started under an earlier
-generation is thrown away when it lands: it is neither kept nor announced.
+generation is thrown away when it lands: it is neither kept nor announced. It does not hold up the
+new generation's covers either: those are fetched on a worker of their own.
 """
 from __future__ import annotations
 
@@ -46,6 +47,7 @@ class SpotifyCovers:
         self._lock = threading.Lock()
         self._queue: queue.Queue = queue.Queue()
         self._thread: Optional[threading.Thread] = None
+        self._busy = False                           # the worker has a fetch out
         self._stopped = False
         self._generation = next(_generations)
 
@@ -53,6 +55,11 @@ class SpotifyCovers:
     def generation(self) -> int:
         """Changes on every clear and stop; a cover or answer stamped with an earlier one is stale."""
         return self._generation
+
+    @property
+    def stopped(self) -> bool:
+        """The account was closed: nothing is fetched or kept any more."""
+        return self._stopped
 
     def remember(self, track_id: str, url: str, generation: Optional[int] = None) -> None:
         """Note where a track's cover is (from a search, link or playback answer). With
@@ -126,15 +133,25 @@ class SpotifyCovers:
                     'failures': self.failures}
 
     def _want(self, track_id: str, url: str, generation: int) -> None:
-        self._queue.put((track_id, url, generation))
         with self._lock:
+            if self._stopped or generation != self._generation:
+                return                                  # cleared since it was asked for
+            self._queue.put((track_id, url, generation))
             if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._run, daemon=True, name='SpotifyCovers')
+                self._thread = threading.Thread(target=self._run, args=(self._queue,), daemon=True,
+                                                name='SpotifyCovers')
                 self._thread.start()
 
-    def _run(self) -> None:
+    def _let_go(self) -> None:
+        """Under the lock, after a clear: a worker whose fetch is still out finishes it on its own (the
+        result is thrown away) and ends; the next cover starts a new one. An idle worker is kept."""
+        if self._busy:
+            self._queue.put((None, None, None))
+            self._queue, self._thread, self._busy = queue.Queue(), None, False
+
+    def _run(self, wanted: queue.Queue) -> None:
         while True:
-            track_id, url, generation = self._queue.get()      # one idle daemon thread; stop() ends it
+            track_id, url, generation = wanted.get()    # one idle daemon thread; stop() ends it
             if track_id is None:
                 return
             with self._lock:
@@ -146,6 +163,7 @@ class SpotifyCovers:
                     self._pending.discard(track_id)
                     continue
                 self.fetches += 1
+                self._busy = True
             try:
                 data = self.fetch(url)
             except Exception:
@@ -155,6 +173,7 @@ class SpotifyCovers:
                     return
                 if generation != self._generation:             # cleared while it was on its way
                     continue
+                self._busy = False
                 self._pending.discard(track_id)
                 if not data:
                     self._fail(track_id)
@@ -175,6 +194,7 @@ class SpotifyCovers:
             self._bytes = 0
             self._failed.clear()
             self._pending.clear()
+            self._let_go()
 
     def stop(self) -> None:
         with self._lock:
@@ -185,4 +205,4 @@ class SpotifyCovers:
             self._bytes = 0
             self._failed.clear()
             self._pending.clear()
-        self._queue.put((None, None, None))
+            self._queue.put((None, None, None))

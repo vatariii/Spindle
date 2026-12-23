@@ -148,7 +148,8 @@ def _optional_ms(value):
 
 
 def _provider_of(item) -> str:
-    return getattr(item, 'provider', APPLE) or APPLE
+    """The provider an item names; one that is there but empty is unknown, never taken for Apple Music."""
+    return getattr(item, 'provider', APPLE) or ''
 
 
 def blank_state(status: str, reason: str | None = None) -> dict:
@@ -171,6 +172,7 @@ def build_state(*, provider, track, details, requests, attribution, config: Expo
     state = blank_state('idle')
     track_ok = track is not None and _provider_of(track) == APPLE and clean_text(getattr(track, 'title', ''), 1)
     playing = False
+    credit = getattr(attribution, 'kind', 'none') if _provider_of(attribution) == APPLE else 'none'
     if track_ok:
         details = details if isinstance(details, dict) and details.get('provider', APPLE) == APPLE else None
         key = (track.title, track.artist, track.album)
@@ -183,7 +185,7 @@ def build_state(*, provider, track, details, requests, attribution, config: Expo
             entry = {'title': clean_text(track.title, MAX_TITLE), 'artist': clean_text(track.artist, MAX_ARTIST),
                      'album': _optional_text(track.album, MAX_ALBUM) if config.album else None,
                      'duration_ms': None, 'position_ms': None,
-                     'is_request': getattr(attribution, 'kind', 'none') in ('viewer', 'you'),
+                     'is_request': credit in ('viewer', 'you'),
                      'requester': None}
             if config.progress:
                 duration = _optional_ms((details or {}).get('duration_ms')) or _optional_ms(
@@ -194,7 +196,7 @@ def build_state(*, provider, track, details, requests, attribution, config: Expo
                 if position is not None and duration:
                     position = min(position, duration)
                 entry['duration_ms'], entry['position_ms'] = duration, position
-            if config.requesters and getattr(attribution, 'kind', '') == 'viewer':
+            if config.requesters and credit == 'viewer':
                 entry['requester'] = _optional_text(str(getattr(attribution, 'who', '')).lstrip('@'), MAX_REQUESTER)
             state['now_playing'] = entry
     if config.queue:

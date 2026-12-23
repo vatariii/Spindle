@@ -831,6 +831,7 @@ class ListenWindow(QWidget):
         retitled = ('Nothing playing' if track is None else track.title) != getattr(self.title, '_full', None)
         self.change.song(song_identity(track))
         self.credit.set_track(track)
+        self.attribution.setToolTip('')     # an earlier song's requester
         if track is None:
             self.title.setText('Nothing playing')
             self._artist_full, self._album_full = f'Play something in {_player(ctx)}.', ''
@@ -863,7 +864,12 @@ class ListenWindow(QWidget):
         self._fit_lines()
         nxt = ctx.next_view()
         self._has_next = nxt is not None
-        if nxt is not None:
+        if nxt is None:
+            self.next_thumb.clear()         # hidden, but not kept: its cover may be gone from Spindle
+            self.next_box.setAccessibleName('')
+            for label in (self.next_who, self.next_title, self.next_artist):
+                label.clear()
+        else:
             accent = 'rgb({},{},{})'.format(*tk.accent[:3])
             muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
             who = f' for <span style="color:{accent}; font-weight:600">{html.escape(nxt.who)}</span>' if nxt.who else ''

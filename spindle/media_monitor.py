@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from typing import Optional
 
 from .apple_media import AppleMusicMonitor
@@ -65,6 +66,7 @@ class PlaybackMonitor:
         factory = apple_factory or AppleMusicMonitor
         self.apple = apple or factory(self._apple_track, on_status, on_details=self._apple_details)
         self._apple_last = (None, None)     # (track, details) last reported by Apple Music
+        self._apple_cover = (None, None)    # (song key, bytes): Windows gives a song's cover once, then only its key
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._stop_event = threading.Event()
@@ -99,6 +101,11 @@ class PlaybackMonitor:
     def _apple_details(self, details):
         with self._lock:
             self._apple_last = (self._apple_last[0], details)
+            key = details.get('key') if details else None
+            if details and details.get('thumbnail'):
+                self._apple_cover = (key, details['thumbnail'])
+            elif key != self._apple_cover[0]:
+                self._apple_cover = (None, None)
             if not self._following_apple() or self.on_details is None:
                 return
             session = self.session
@@ -119,6 +126,9 @@ class PlaybackMonitor:
             self._problem = ''
             self._cover_wait = None
             apple_track, apple_details = self._apple_last
+            key, cover = self._apple_cover
+            if apple_details and cover and key == apple_details.get('key'):
+                apple_details = dict(apple_details, thumbnail=cover)
             spotify = session is not None and not session.is_apple
             if previous is not None and previous is not session:
                 self._detach(previous)
@@ -279,6 +289,8 @@ class PlaybackMonitor:
             self._problem = ''
             self.on_status('Spotify playback reading recovered.')
         track = spotify_track(snapshot)
+        if track is not None:
+            track = replace(track, sign_in=sign_in)     # whose song this is, wherever it is handed on
         thumbnail = None
         if track is not None and snapshot.item.artwork and covers is not None:
             covers.remember(track.track_id, snapshot.item.artwork, generation=cover_generation)
@@ -302,7 +314,8 @@ class PlaybackMonitor:
                 return          # closing, or switched while reading: this answer belongs to nobody now
             if generation is not None and generation != self._generation:
                 return          # followed again while reading (Spotify, Apple Music, Spotify): stale
-            changed = track != self._last
+            # The same song under another sign-in is news: the window forgot it with the earlier one.
+            changed = track != self._last or getattr(track, 'sign_in', '') != getattr(self._last, 'sign_in', '')
             self._last = track
             feed = getattr(session, 'feed', None) if observation is not None else None
             if feed is not None:
