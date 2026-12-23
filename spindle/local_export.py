@@ -458,8 +458,22 @@ class ExportStatus:
     last_update: datetime | None     # the last successful write of state.json (UTC)
     last_status: str                 # the status that write carried ('' before the first)
     last_error: str                  # '' when the last attempt worked
-    cleanup_error: str               # '' when the last removal or blanking worked
+    cleanup_error: str               # '' when no folder holds files that could not be removed or blanked
     note: str                        # something worth saying that is not a failure
+    left: tuple = ()                 # the folders those files are in, oldest first
+
+
+class _FolderRefused(ExportError):
+    """The folder takes no new files at all, so no other file would fare better."""
+
+
+def _full(folder: str) -> str:
+    return os.path.abspath(folder) if os.path.isabs(folder) else folder
+
+
+def _same(folder: str) -> str:
+    """One folder is one key, however it is written."""
+    return os.path.normcase(_full(folder))
 
 
 class LocalExport:
@@ -498,7 +512,7 @@ class LocalExport:
         self._last_update = None
         self._last_status = ''
         self._last_error = ''
-        self._cleanup_error = ''
+        self._left: dict[str, tuple[str, str, str]] = {}    # folder key -> (folder, what failed, why)
         self._note = ''
         self.writes: dict[str, int] = {}        # file name -> successful swaps (tests, stress tool)
         self.dropped_stale = 0                  # pictures dropped because the generation moved on
@@ -543,6 +557,7 @@ class LocalExport:
                 self._queue_cleanup(old.folder)
             if config.enabled and config.folder:
                 self._unqueue_cleanup(config.folder)
+                self._left.pop(_same(config.folder), None)      # in use again: written over, not removed
             reference = self._slot.state if self._slot is not None else self._last_state
             self._bump()
             self._slot = None
@@ -612,16 +627,26 @@ class LocalExport:
         self._ensure_thread()
         return ''
 
-    def remove_files(self) -> None:
-        """Remove Spindle's own files from the chosen folder now (a sample, or old output)."""
+    def remove_files(self) -> bool:
+        """Remove Spindle's own files from the chosen folder now (a sample, or old output), and from every
+        folder an earlier removal could not finish in. While export runs and there is such a folder, the
+        click is about that one alone: the files in use stay. Returns whether they do."""
         with self._lock:
-            self._bump()
-            self._slot = None
-            self._last_job = None
-            if self._config.folder:
-                self._queue_cleanup(self._config.folder)
+            current = self._config.folder
+            others = [folder for key, (folder, _what, _why) in self._left.items()
+                      if not current or key != _same(current)]
+            for folder in others:
+                self._queue_cleanup(folder)
+            spared = bool(others and self._config.enabled)
+            if not spared:
+                self._bump()
+                self._slot = None
+                self._last_job = None
+                if current:
+                    self._queue_cleanup(current)
             self._lock.notify_all()
         self._ensure_thread()
+        return spared
 
     def shutdown(self, timeout: float = 1.5) -> None:
         """Spindle is closing: blank the files with status "stopped", then stop the writer."""
@@ -640,8 +665,12 @@ class LocalExport:
 
     def status(self) -> ExportStatus:
         with self._lock:
-            return ExportStatus(self._last_update, self._last_status, self._last_error, self._cleanup_error,
-                                self._note)
+            current = _same(self._config.folder) if self._config.folder else ''
+            # The folder is named when it is not the one Settings shows.
+            left = ' '.join(f'{what}{"" if key == current else " in " + folder}: {why}'
+                            for key, (folder, what, why) in self._left.items())
+            return ExportStatus(self._last_update, self._last_status, self._last_error, left, self._note,
+                                tuple(folder for folder, _what, _why in self._left.values()))
 
     def idle(self) -> bool:
         """Nothing waiting to be written (a retry or a capped position update counts as waiting)."""
@@ -655,15 +684,12 @@ class LocalExport:
             self._generation += 1
 
     def _queue_cleanup(self, folder):
-        key = os.path.normcase(os.path.abspath(folder)) if os.path.isabs(folder) else os.path.normcase(folder)
-        if key not in self._cleanups:
-            self._cleanups.append(key)
-            del self._cleanups[:-8]       # bounded
+        # Each folder once, and each was chosen by hand: none is dropped, it may hold a viewer's name.
+        if _same(folder) not in map(_same, self._cleanups):
+            self._cleanups.append(_full(folder))
 
     def _unqueue_cleanup(self, folder):
-        key = os.path.normcase(os.path.abspath(folder)) if os.path.isabs(folder) else os.path.normcase(folder)
-        if key in self._cleanups:
-            self._cleanups.remove(key)
+        self._cleanups = [other for other in self._cleanups if _same(other) != _same(folder)]
 
     def _ensure_thread(self):
         if not self._threaded:
@@ -677,7 +703,7 @@ class LocalExport:
     # -------------------------------------------------------------- writer side
 
     def _next(self, block: bool):
-        """The next piece of work: ('cleanup', folder key), ('job', job), ('heartbeat', job) or None."""
+        """The next piece of work: ('cleanup', folder), ('job', job), ('heartbeat', job) or None."""
         with self._lock:
             while True:
                 if self._cleanups:
@@ -841,7 +867,7 @@ class LocalExport:
         try:
             fd, tmp = create_temp(child, TEMP_PREFIX, TEMP_SUFFIX)
         except PermissionError as exc:
-            raise ExportError(_describe(exc)) from None      # the folder, not this file, is refused
+            raise _FolderRefused(_describe(exc)) from None      # the folder, not this file
         try:
             with os.fdopen(fd, 'wb') as handle:
                 handle.write(data)
@@ -916,7 +942,9 @@ class LocalExport:
             self._started_at = now
         key = os.path.normcase(str(child))
         state_changed = (heartbeat or state != self._last_state or job.generation != self._last_state_generation
-                         or (key, STATE) not in self._last_files)
+                         or (key, STATE) not in self._last_files
+                         # A text file that is tried again and again must not hold up the heartbeat.
+                         or self._clock() - self._last_state_at >= HEARTBEAT_SECONDS)
         envelope = {'schema_version': SCHEMA_VERSION, 'revision': self._revision + 1,
                     'generation': job.generation, 'started_at': utc_text(self._started_at),
                     'generated_at': utc_text(now), 'heartbeat_seconds': HEARTBEAT_SECONDS}
@@ -948,9 +976,9 @@ class LocalExport:
                 return
             except Exception as exc:
                 failure = failure or (exc, name)
-                if not state_is_blank(state):
+                if isinstance(exc, _FolderRefused) and not state_is_blank(state):
                     break
-                # Blanking goes on: one file held open must not keep a song or a name in the others.
+                # The rest goes on: one file held open must not keep a song or a name in the others.
         if failure is not None:
             self._failed(job, *failure)
             return
@@ -958,8 +986,7 @@ class LocalExport:
             self._failures = 0
             self._last_error = ''
             self._last_job = job if job.kind == 'publish' else None
-            if state_is_blank(state):
-                self._cleanup_error = ''       # blanking worked
+            self._left.pop(_same(config.folder), None)     # every file there was written, blanked or removed
             if job.kind == 'sample':
                 self._note = 'Sample written with invented songs. Real data replaces it at the next change.' \
                     if config.enabled else 'Sample written with invented songs. Remove files takes it away.'
@@ -993,33 +1020,40 @@ class LocalExport:
             self._last_error = message
             self._last_job = None
             if job.kind == 'stop' or state_is_blank(job.state):
-                self._cleanup_error = 'Could not blank the export files: ' + message
+                folder = _full(job.config.folder)
+                self._left[_same(folder)] = (folder, 'Could not blank the export files', message)
             if self._slot is None and job.kind != 'stop' and not self._stopping:
                 # Try again later, unless something newer arrives first.
                 delay = RETRY_DELAYS[min(self._failures, len(RETRY_DELAYS)) - 1]
+                if name in (NOW_PLAYING, REQUESTER, QUEUE):
+                    # state.json was written: no later than its next heartbeat.
+                    delay = min(delay, self._last_state_at + HEARTBEAT_SECONDS - self._clock())
                 self._slot = replace(job, not_before=self._clock() + delay)
 
-    def _cleanup(self, folder_key: str):
+    def _cleanup(self, folder: str):
         """Remove Spindle's own files from a folder: export turned off, another folder chosen, or
         Remove files. Only names in Spindle's list; the "Spindle export" folder only when empty."""
-        problem = folder_problem(folder_key, self._private)
-        child = Path(os.path.abspath(folder_key)) / CHILD_FOLDER
+        problem = folder_problem(folder, self._private)
+        child = Path(os.path.abspath(folder)) / CHILD_FOLDER
         note = ''
         try:
             if problem:
-                if not os.path.lexists(folder_key):
-                    return                   # the folder is gone, and Spindle's files with it
+                if not os.path.lexists(folder):
+                    self._forget_left(folder)       # the folder is gone, and Spindle's files with it
+                    return
                 raise ExportError(problem + ' Nothing was removed.')
             try:
                 st = os.lstat(child)
             except FileNotFoundError:
+                self._forget_left(folder)
                 return
             if os.path.islink(child) or _is_link(st) or not stat.S_ISDIR(st.st_mode):
                 raise ExportError('"Spindle export" there is a link or not a folder; nothing was removed.')
             self._child_id = (st.st_dev, st.st_ino)
             manifest = self._read_manifest(child)
             if manifest is None:
-                return                       # nothing of Spindle's there
+                self._forget_left(folder)    # nothing of Spindle's there
+                return
             problems = []
             for name in list(manifest['files']):
                 try:
@@ -1043,15 +1077,19 @@ class LocalExport:
             except OSError:
                 note = 'The "Spindle export" folder was kept because it holds other files.'
         except Exception as exc:
-            self._set(cleanup_error='Could not remove the export files: ' + _describe(exc))
+            with self._lock:
+                self._left[_same(folder)] = (_full(folder), 'Could not remove the export files', _describe(exc))
             return
+        self._forget_left(folder)
         with self._lock:
-            self._cleanup_error = ''
             self._note = note
             self._opened.discard(os.path.normcase(str(child)))
-            if self._last_job is not None and os.path.normcase(os.path.abspath(self._last_job.config.folder)) == \
-                    folder_key:
+            if self._last_job is not None and _same(self._last_job.config.folder) == _same(folder):
                 self._last_job = None
+
+    def _forget_left(self, folder: str):
+        with self._lock:
+            self._left.pop(_same(folder), None)
 
 
 def state_is_blank(state) -> bool:

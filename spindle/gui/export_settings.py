@@ -274,7 +274,8 @@ class ExportSection:
         self.copy_button.setEnabled(folder is not None)
         self.open_button.setEnabled(folder is not None)
         self.sample_button.setEnabled(folder is not None)
-        self.remove_button.setEnabled(bool(prefs.export_folder))
+        status = export.status()
+        self.remove_button.setEnabled(bool(prefs.export_folder or status.left))     # also one no longer chosen
         self.lines.setEnabled(bool(prefs.export_queue))
         provider = self.feed.provider()
         if not prefs.export_enabled:
@@ -290,7 +291,6 @@ class ExportSection:
         else:
             sentence = 'On. The files change as soon as the song or the request list does.'
         self.state.setText(self._said or sentence)
-        status = export.status()
         if status.last_update is not None:
             when = status.last_update.astimezone().strftime('%H:%M:%S')
             what = {'sample': 'invented sample', 'stopped': 'blank, Spindle closing',
@@ -339,8 +339,9 @@ class ExportSection:
         self.refresh()
 
     def remove_files(self):
-        self.feed.export.remove_files()
-        self._said = "Removing Spindle's export files."
+        spared = self.feed.export.remove_files()
+        self._said = ('Removing the files left in the earlier folder. The ones in use stay.' if spared
+                      else "Removing Spindle's export files.")
         self.refresh()
 
     def reset(self):

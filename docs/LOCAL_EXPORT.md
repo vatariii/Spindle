@@ -85,8 +85,10 @@ Safety rules (all tested):
   reader that needs consistency reads `state.json` only.
 - One writer thread does all the file work; the interface hands it the latest picture and never
   waits for the disk. Pictures that were not written yet are replaced by newer ones (one slot).
-- When the files are being blanked (another provider, rights withdrawn, Spindle closing), one file
-  that cannot be written does not stop the others: each is tried, then the problem is reported.
+- One file that cannot be written does not stop the others: each is tried, `state.json` first, then the
+  problem is reported and the file tried again. So a held `requester.txt` does not keep viewer names in
+  `queue.txt` once Viewer names is off, and `state.json` keeps its heartbeat while a text file is
+  held. Only a folder that takes no new files at all ends the round early.
 - Unchanged content is not rewritten (per file). A change of song, play/pause or request list is
   written at once. A change that only moves the playing position is written at most once a
   second, and only while **Progress** is chosen and a song plays.
@@ -117,8 +119,12 @@ successful write time is shown too. Spindle never recreates a chosen folder that
 
 Closing is the last chance to blank the files. If another program holds one of them open right
 then, that file keeps its last content until Spindle starts again with export on; `state.json` says
-`stopped` unless it was the one held. When turning export off cannot remove a held file, Settings
-says which one: close it there, then choose **Remove files**.
+`stopped` unless it was the one held. When turning export off, choosing another folder or Reset cannot
+remove a held file, Settings says which one, and in which folder when it is not the one shown: close it
+there, then choose **Remove files**. While export is on, **Remove files** then removes only what was
+left in the earlier folder and leaves the files in use alone; with nothing left behind, or with export
+off, it removes the files in the chosen folder too. Spindle remembers such folders until it closes. After
+that, delete the files by hand, or choose that folder again and then **Remove files**.
 
 ## `state.json`
 
