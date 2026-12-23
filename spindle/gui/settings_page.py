@@ -67,9 +67,9 @@ class Row(QWidget):
             if self._narrow:
                 # Wrapped labels in one column must share a width, or Qt sizes them for the wider one.
                 self.detail_label.setMaximumWidth(560)
-            self.detail_label.setAccessibleName(self.title_label.text() + ': in effect')
             self._col.addWidget(self.detail_label)
         self.detail_label.setText(value)
+        self.detail_label.setAccessibleName(f'{self.title_label.text()}: {value}')
         self.detail_label.setVisible(bool(value))
 
     def reword(self, title: str, description: str) -> None:
@@ -77,6 +77,8 @@ class Row(QWidget):
         self.title_label.setText(title)
         if self.description_label is not None:
             self.description_label.setText(description)
+        if self.detail_label is not None:
+            self.set_detail(self.detail_label.text())       # its name begins with the title
         self.search_text = (title + ' ' + description + ' ' + self._fixed).lower()
 
 

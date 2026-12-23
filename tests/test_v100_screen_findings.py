@@ -319,6 +319,48 @@ def test_a_shortened_name_with_an_ampersand_is_shown_as_it_is(window, qapp):  # 
     line.deleteLater()
 
 
+# ------------------------------------------------------------------ A2, A4, Why: the words are in the name
+
+def test_a_setting_says_its_present_effect_in_its_name(qapp):
+    from spindle.gui.settings_page import Row
+    from spindle.gui.update_notice import NOT_SAVED, NOT_YET
+    from spindle.gui.widgets import Switch
+    row = Row('Check for updates', 'x', Switch())
+    for sentence in (NOT_YET, NOT_SAVED):
+        row.set_detail(sentence)
+        assert row.detail_label.accessibleName() == f'Check for updates: {sentence}'
+        assert 'in effect' not in row.detail_label.accessibleName()
+    row.reword('Look for updates', 'y')
+    assert row.detail_label.accessibleName() == f'Look for updates: {NOT_SAVED}'
+    row.deleteLater()
+
+
+def test_a_channel_points_outcome_is_in_its_name(window):  # noqa: F811
+    from spindle.channel_points import Decision
+    panel = window.studio_page.points_attention
+    names = []
+    for ok, sentence in ((True, 'Dismissed here. Handle the points in Twitch.'),
+                         (False, 'Spindle could not save that choice (disk). Nothing was changed.')):
+        panel._done('key', 'dismiss', Decision(ok, sentence))
+        names.append(panel.result.accessibleName())
+        assert sentence in names[-1]
+    assert names[0] != names[1]
+    window.settings.channel_points_enabled = True
+    panel.render()
+    assert panel.state.text() and panel.state.text() in panel.state.accessibleName()
+
+
+def test_why_a_request_waits_is_in_its_name(window, qapp):  # noqa: F811
+    from dataclasses import replace
+    inspector = window.studio_page.inspector
+    add(window, SONG)
+    window.refresh_queue()
+    v = replace(window.request_views()[0], detail='Apple Music did not answer in time.')
+    inspector.show_view(v)
+    assert 'Apple Music did not answer in time.' in inspector.reason.text()
+    assert inspector.reason.text() in inspector.reason.accessibleName()
+
+
 # ------------------------------------------------------------------ A5: an earlier song's requester
 
 def test_added_by_you_never_names_the_viewer_before(window, qapp):  # noqa: F811

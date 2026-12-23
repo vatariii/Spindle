@@ -846,7 +846,6 @@ class Inspector(Panel):
         self.reason_title = text('Why', 'body_strong')
         col.addWidget(self.reason_title)
         self.reason = text('', 'small', 'muted', wrap=True, selectable=True)
-        self.reason.setAccessibleName('Why')
         self.reason.setMinimumWidth(1)          # one long word never widens the panel past its column
         col.addWidget(self.reason)
         col.addSpacing(4)
@@ -922,6 +921,7 @@ class Inspector(Panel):
         self.note.setText(inspector_note(v))
         why = inspector_reason(v)
         self.reason.setText(why)
+        self.reason.setAccessibleName(f'Why: {why}')
         self.reason_title.setVisible(bool(why))
         self.reason.setVisible(bool(why))
 

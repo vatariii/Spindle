@@ -287,10 +287,8 @@ class PointsAttention(Panel):
         col.addWidget(self.body, 1)
         col = vbox(self.body, spacing=8)
         self.state = text('', 'small', 'muted', wrap=True)
-        self.state.setAccessibleName('Channel Points status')
         col.addWidget(self.state)
         self.result = text('', 'small', None, wrap=True)
-        self.result.setAccessibleName('Last Channel Points choice')
         self.result.hide()
         col.addWidget(self.result)
         self.cases = QWidget()
@@ -387,7 +385,8 @@ class PointsAttention(Panel):
             return
         sentence = self.state_sentence()
         self.state.setText(sentence)
-        self.count.setToolTip(sentence)
+        self.state.setAccessibleName(f'Channel Points status: {sentence}')
+        self.count.setToolTip(plain_tip(sentence))
         decide = sum(1 for row, present in feed.items
                      if points_status(row, feed.identity, request_present=present).actions)
         if feed.total:
@@ -485,6 +484,7 @@ class PointsAttention(Panel):
     def _done(self, key, decision, result):
         self._busy.discard(key)
         self.result.setText(result.sentence)
+        self.result.setAccessibleName(f'Last Channel Points choice: {result.sentence}')
         self.result.setProperty('tone', None if result.ok else 'bad')
         self.result.style().unpolish(self.result)
         self.result.style().polish(self.result)
