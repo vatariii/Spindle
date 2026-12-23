@@ -1,4 +1,5 @@
-"""1.0.0: what Spindle may do with a viewer's points follows the Twitch connection (D-06).
+"""1.0.0: what Spindle may do with a viewer's points follows the Twitch connection (D-06), and
+pasted commands and refused redemptions of other rewards are handled (D-13).
 
 Real parts: the request database, the ledger, the command engine, the Twitch client and the window.
 Fakes: the EventSub socket, the Helix session (it records every call, so "nothing was sent" is
@@ -821,3 +822,209 @@ def test_a_reward_created_as_the_account_changed_is_not_chosen_for_the_next_one(
     go.set()
     assert wait_for(w.qapp, lambda: not section._busy)
     assert w.prefs.channel_points_reward_id == REWARD and 'was not chosen here' in section.state.text()
+
+
+# ------------------------------------------------------------------------------- D-13: pasted request commands
+
+@pytest.mark.parametrize('typed, searched', [
+    ('!sr Paper Comets', 'Paper Comets'),
+    ('!SR Paper Comets', 'Paper Comets'),
+    ('!Request  Paper   Comets', 'Paper   Comets'),
+    ('!songrequest\tPaper Comets', 'Paper Comets'),
+    ('  !sr\nPaper Comets  ', 'Paper Comets'),
+    ('!sr\u00a0Paper Comets', 'Paper Comets'),
+    ('!srlive Paper Comets', '!srlive Paper Comets'),
+    ('!sr: Paper Comets', '!sr: Paper Comets'),
+    ('!requests Paper Comets', '!requests Paper Comets'),
+    ('Paper !sr Comets', 'Paper !sr Comets'),
+    ('sr Paper Comets', 'sr Paper Comets'),
+    ('!sr !sr Paper Comets', '!sr Paper Comets'),
+    ('!sr https://music.apple.com/us/song/x/1234567890?i=1234567890',
+     'https://music.apple.com/us/song/x/1234567890?i=1234567890'),
+    ('!sr https://music.apple.com/us/album/a/1?i=2', 'https://music.apple.com/us/album/a/1?i=2'),
+])
+def test_one_leading_request_command_is_not_part_of_the_song(world, typed, searched):
+    w = world()
+    admit(w, text=typed)
+    assert w.catalog.searches == [searched]
+    assert row(w).intake == 'admitted' and row(w).user_input == typed.strip()   # kept as the viewer typed it
+
+
+@pytest.mark.parametrize('typed', ['!sr Paper Comets (clean)', 'Paper Comets (clean)'])
+def test_a_pasted_command_keeps_the_clean_wish(world, monkeypatch, typed):
+    w = world()
+    wishes, best = [], w.catalog.best
+    monkeypatch.setattr(w.catalog, 'best', lambda query, prefer_clean=False: (
+        wishes.append((query, prefer_clean)), best(query))[1])
+    admit(w, text=typed)
+    assert wishes == [('Paper Comets', True)]
+
+
+@pytest.mark.parametrize('typed', ['!sr', '!SR ', ' !request\n', '!songrequest\u00a0', '!sr (clean)'])
+def test_a_command_with_nothing_after_it_is_refused_and_refunded(world, typed):
+    w = world()
+    client = connect(w)
+    reply = admit(w, text=typed)
+    assert reply and 'points will be returned' in reply
+    assert w.catalog.searches == [] and w.store.active() == [] and row(w).intake == 'refused'
+    w.points.sync_once(client)
+    assert row(w).points == 'refunded' and patches(w) == ['redemption-1']
+
+
+@pytest.mark.parametrize('typed', ['!block artist Paper Comets', '!sr !block artist Paper Comets', '!sr off', 'off',
+                                   '!sr\n!sr off', '!request !remove 1', '!queue', '!sr !unrequest', '!song'])
+@pytest.mark.parametrize('who', ['viewer-1', BROADCASTER])
+def test_a_redemption_can_only_ever_request_a_song(world, tmp_path, typed, who):
+    from spindle.policy import Blocklist
+    w = world()
+    w.engine.policy = Blocklist(tmp_path)
+    w.store.add(Track('Waiting', 'Artist', track_id='w1'), who, 'fan', cooldown_seconds=0, max_per_viewer=10)
+    said = []
+    real = w.engine.handle
+
+    def handle(user_id, name, message, is_moderator=False, is_broadcaster=False, roles=()):
+        said.append((message.split(None, 1)[0], is_moderator))
+        return real(user_id, name, message, is_moderator, is_broadcaster, roles)
+    w.engine.handle = handle
+    admit(w, text=typed, user_id=who)
+    assert said == [('!sr', False)]
+    assert w.prefs.requests_enabled is True and w.engine.policy.rules('artist') == []
+    assert 'Waiting' in [r.title for r in w.store.active()]
+
+
+# ------------------------------------------------------------------------------- D-13: dismissing here
+
+def refused_external(w, rid='redemption-1'):
+    admit(w, rid, 'nothing matches', user_id=f'v-{rid}')
+    assert row(w, rid).points == 'external' and row(w, rid).intake == 'refused'
+    return row(w, rid)
+
+
+@pytest.fixture
+def outside(world):
+    return world(prefs=settings(channel_points_reward_managed=False), scopes=(cp.READ_SCOPE,),
+                 fake=Twitch(managed=False))
+
+
+def test_a_refused_redemption_of_another_reward_can_be_dismissed_here_only(outside):
+    w = outside
+    client = connect(w, scopes={cp.READ_SCOPE})
+    kept, _ = w.store.add(Track('Waiting', 'Artist', track_id='w1'), 'c', 'chatter', cooldown_seconds=0)
+    before_request = request_row(w, kept)
+    item = refused_external(w)
+    status = w.points.status_of(item, None)
+    assert status.dismissable and status.actions == ()                          # nothing about the points
+    calls = len(w.http.calls)
+    done = w.points.dismiss(key(), shown_version=item.version)
+    assert done.ok and done.changed and done.sentence == 'Dismissed here. Handle the points in Twitch.'
+    after = row(w)
+    assert after.points == 'left_to_streamer' and after.intake == 'refused' and not after.managed
+    assert 'dismiss' in after.reason and 'No Apple Music song matched' in after.reason      # both kept
+    assert w.points.ledger.attention() == ([], 0)
+    again = w.points.dismiss(key(), shown_version=item.version)                 # a second click
+    assert again.ok and not again.changed and row(w) == after
+    assert not w.points.status_of(after, None).dismissable and 'Twitch' in w.points.status_of(after, None).sentence
+    # A replay, the outbox, a reconcile and a restart leave it alone.
+    assert w.points.process(redemption(text='nothing matches'), 'msg-replay', broadcaster_user_id=BROADCASTER) is None
+    assert w.points.reconcile() == [] and w.points.ledger.due(later()) == []
+    w.points.sync_once(client, now=later())
+    assert row(w) == after and len(w.http.calls) == calls and request_row(w, kept) == before_request
+    w.store.close()
+    store = QueueStore(w.path)
+    ledger = cp.RedemptionLedger(store)
+    assert ledger.get(key()) == after and ledger.attention() == ([], 0)
+    store.close()
+
+
+def test_dismissing_follows_what_was_shown_and_never_touches_spindle_s_own_reward(world):
+    w = world(prefs=settings(channel_points_auto_refund=False))
+    connect(w)
+    admit(w, text='nothing matches')                                            # Spindle's reward: refund held
+    manual_review(w, 'ask')
+    for rid in ('redemption-1', 'ask'):
+        item = row(w, rid)
+        assert not w.points.status_of(item).dismissable
+        assert not w.points.dismiss(key(rid), shown_version=item.version)
+        assert row(w, rid) == item
+    w.prefs.channel_points_reward_managed = False
+    refused_external(w, 'ext')
+    old = row(w, 'ext').version
+    w.points.ledger.note(key('ext'), 'Something else.')
+    stale = w.points.dismiss(key('ext'), shown_version=old)
+    assert not stale and 'changed since it was shown' in stale.sentence and row(w, 'ext').points == 'external'
+    admit(w, 'taken', 'synthetic song taken', user_id='v7')                     # external and in the queue
+    assert row(w, 'taken').points == 'external' and row(w, 'taken').intake == 'admitted'
+    assert not w.points.dismiss(key('taken'), shown_version=row(w, 'taken').version)
+    assert not w.points.dismiss(key('nowhere'), shown_version=0)
+    assert redemption_calls(w) == []
+
+
+def test_dismissing_needs_no_twitch_connection(outside):
+    w = outside
+    client = connect(w, scopes={cp.READ_SCOPE})
+    item = refused_external(w)
+    client.stop()
+    calls = len(w.http.calls)
+    assert w.points.dismiss(key(), shown_version=item.version).changed
+    assert len(w.http.calls) == calls
+
+
+def test_the_ledger_table_is_the_stage_2_one(tmp_path):
+    """Dismissing and ending a session fit the existing table: a Stage 2 file opens as it is."""
+    path = tmp_path / 'queue.db'
+    store = QueueStore(path)
+    store.conn.execute(cp._CREATE)
+    now = cp._iso(cp._now())
+    rows = [('b', 'r', 'held', 'client-id', 1, 'refused', 'refund_held', 0),
+            ('b', 'r', 'outbox', 'client-id', 1, 'refused', 'refund_pending', 1),
+            ('b', 'r', 'unclear', 'client-id', 1, 'refused', 'refund_sending', 1),
+            ('b', 'o', 'ext', '', 0, 'refused', 'external', 0)]
+    store.conn.executemany('INSERT INTO reward_redemptions (broadcaster_id, reward_id, redemption_id, client_id, '
+                           'managed, intake, points, writes, reason, created_at, updated_at, version) VALUES '
+                           f"(?,?,?,?,?,?,?,?,'why','{now}','{now}',2)", rows)
+    store.conn.commit()
+    columns = [r[1] for r in store.conn.execute('PRAGMA table_info(reward_redemptions)')]
+    before = [tuple(r) for r in store.conn.execute('SELECT * FROM reward_redemptions ORDER BY redemption_id')]
+    version = store.schema_version()
+    store.close()
+    for _ in range(2):                                                          # the first start, and the next
+        store = QueueStore(path)
+        ledger = cp.RedemptionLedger(store)
+        assert store.backup is None and store.schema_version() == version
+        assert [r[1] for r in store.conn.execute('PRAGMA table_info(reward_redemptions)')] == columns
+        assert [tuple(r) for r in
+                store.conn.execute('SELECT * FROM reward_redemptions ORDER BY redemption_id')] == before
+        assert ledger.attention()[1] == 3
+        store.close()
+    # What a dismissal writes is a state Stage 2 already knows and does not list.
+    store = QueueStore(path)
+    assert cp.RedemptionLedger(store).dismiss(('b', 'o', 'ext'), expect_version=2)
+    points = store.conn.execute("SELECT points FROM reward_redemptions WHERE redemption_id='ext'").fetchone()[0]
+    assert points in cp.POINTS_DONE
+    store.close()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+
+
+def test_dismiss_here_in_studio_asks_nothing_and_sends_nothing(desk, monkeypatch):
+    w = desk
+    w.refused_external()
+    monkeypatch.setattr(points_attention, 'open_url', lambda url: pytest.fail('opened Twitch without a click'))
+    monkeypatch.setattr(w.window, 'confirm', lambda *a, **k: pytest.fail('nothing to confirm'))
+    section = studio(w.window, w.qapp)
+    (case,) = section.rows
+    assert set(case.buttons) == {'dismiss', 'twitch'}
+    button = case.buttons['dismiss']
+    assert button.text() == 'Dismiss here' and 'Handle the points in Twitch' in button.toolTip()
+    assert button.accessibleName() == 'Dismiss the redemption of @fan here'
+    calls = len(w.http.calls)
+    button.click()
+    button.click()
+    assert wait_for(w.qapp, lambda: not section._busy and section.rows == [])
+    assert section.result.text() == 'Dismissed here. Handle the points in Twitch.'
+    assert section.count.text() == 'nothing needs you'
+    assert row(w, 'ext-1').points == 'left_to_streamer' and row(w, 'ext-1').version == 2
+    assert sum('Dismissed here' in line for line in w.window.activity) == 1
+    w.points.process(redemption('ext-1'), 'again', broadcaster_user_id=BROADCASTER)
+    w.window.points_feed.reload()
+    assert section.rows == [] and len(w.http.calls) == calls

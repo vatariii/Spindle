@@ -8,7 +8,8 @@ changes, or when a request not seen yet is inspected; nothing is read while pain
 A choice (Refund, Complete, Leave to me) is sent with the state and identity it was shown with,
 so a stale dialog, a reconnect, another account or another reward is refused by the engine and
 nothing is changed. Refund and Complete are confirmed first: Twitch does not let either be undone.
-The decision is saved on a worker thread and leaves through the ledger's outbox.
+The decision is saved on a worker thread and leaves through the ledger's outbox. "Dismiss here" is
+not one of them: it only takes a refused redemption of a reward Spindle does not manage off the list.
 """
 from __future__ import annotations
 
@@ -214,6 +215,13 @@ class CaseRow(QWidget):
             b.setEnabled(not busy)
             b.clicked.connect(lambda _=False, n=name, r=row: owner.decide(r, n))
             self.buttons[name] = b
+            flow.addWidget(b)
+        if status.dismissable:
+            b = button('Dismiss here', tip='Take it off this list. Nothing changes in Twitch. Handle the points in Twitch.')
+            b.setAccessibleName(f'Dismiss the redemption of {who} here')
+            b.setEnabled(not busy)
+            b.clicked.connect(lambda _=False, r=row: owner.dismiss(r))
+            self.buttons['dismiss'] = b
             flow.addWidget(b)
         if status.twitch_link:
             b = button('Open Twitch reward queue', icon='open',
@@ -435,6 +443,14 @@ class PointsAttention(Panel):
         points = self.feed.points
         self._save(row, decision, lambda: points.streamer_decides(
             row.key, decision, shown_points=row.points, shown_version=row.version, identity=shown_identity))
+
+    def dismiss(self, row) -> None:
+        """Take a refused redemption of a reward Spindle does not manage off the list. Nothing is
+        asked: it says nothing to Twitch and changes no points."""
+        if row.key in self._busy or self._asking or self.feed is None:
+            return
+        points = self.feed.points
+        self._save(row, 'dismiss', lambda: points.dismiss(row.key, shown_version=row.version))
 
     def _save(self, row, decision: str, work) -> None:
         self._busy.add(row.key)

@@ -64,6 +64,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from .commands import request_words
 from .queue_store import QueueError, QueueStore
 
 _log = logging.getLogger(__name__)
@@ -619,6 +620,23 @@ class RedemptionLedger:
             self.changed()
         return done
 
+    def dismiss(self, key, *, expect_version: int) -> bool:
+        """The streamer took a refused redemption of a reward Spindle does not manage off the list.
+        Only a note here: such a row is never in the outbox, and its request (there is none) and
+        Twitch are not touched. The row stays, with why it was refused, so a replay of the event
+        still finds it. Applies only to the row as it was shown (``expect_version``)."""
+        with self.store.lock:
+            cur = self.store.conn.execute(
+                "UPDATE reward_redemptions SET points='left_to_streamer', reason=substr(? || reason, 1, 500), "
+                "updated_at=?, version=version+1 WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? "
+                "AND managed=0 AND points='external' AND intake='refused' AND version=?",
+                (f'{STREAMER_CHOICE} dismiss it here: ', _iso(_now()), *tuple(key), int(expect_version)))
+            self.store.conn.commit()
+            done = cur.rowcount == 1
+        if done:
+            self.changed()
+        return done
+
     def prune(self, now: datetime | None = None) -> int:
         cutoff = _iso((now or _now()) - timedelta(days=RETENTION_DAYS))
         done = ','.join(f"'{p}'" for p in POINTS_DONE)
@@ -662,11 +680,13 @@ class Identity:
 @dataclass(frozen=True)
 class PointsStatus:
     label: str                  # awaiting / completing / refunding / refunded / completed / held for you /
-                                # needs a look / external, read only / permission unavailable / left to you
+                                # needs a look / external, read only / permission unavailable / left to you /
+                                # dismissed here
     sentence: str               # what is known, whose reward it is, what can happen to the points, why
     actions: tuple = ()         # what the streamer may choose now: 'refund', 'fulfil', 'leave'
     twitch_link: bool = False   # offer "Open Twitch reward queue" (opened only on a click)
     tone: str = 'muted'         # ok / wait / bad / muted; the label always says it in words too
+    dismissable: bool = False   # it can be taken off the list here (says nothing about the points)
 
 
 @dataclass(frozen=True)
@@ -725,6 +745,10 @@ def points_status(row: Redemption, ident: Identity, *, request_present: bool | N
         return PointsStatus('awaiting', 'Recorded from Twitch but not taken into the queue yet; Spindle takes it at '
                                         f'the next Twitch connection, and nothing has happened to the {pts}.',
                             tone='wait')
+    if not row.managed and row.points == 'left_to_streamer':
+        return PointsStatus('dismissed here', f'You took it off the list here and nothing changed in Twitch; handle the '
+                                              f'{pts.removeprefix("the ")} in your Twitch reward queue.',
+                            twitch_link=True, tone='muted')
     if not row.managed or row.points == 'external':
         if row.twitch_status in ('FULFILLED', 'CANCELED') and row.reason.startswith('Twitch completed'):
             sentence = (f'Twitch completed it at once (the reward skips the request queue), so the {pts} are spent '
@@ -738,7 +762,8 @@ def points_status(row: Redemption, ident: Identity, *, request_present: bool | N
         else:
             sentence = ('The reward was not created by Spindle, so Spindle cannot complete or refund it; complete it '
                         f'or return the {pts} in your Twitch reward queue.')
-        return PointsStatus('external, read only', sentence, twitch_link=True, tone='muted')
+        return PointsStatus('external, read only', sentence, twitch_link=True, tone='muted',
+                            dismissable=row.points == 'external' and row.intake == 'refused')
     state = row.points
     if state == 'awaiting':
         if request_present is False:
@@ -1185,7 +1210,8 @@ class ChannelPoints:
             refusal = 'Channel Points requests are off right now.'
         elif session is not None and not getattr(session, 'is_apple', True):
             refusal = 'Channel Points requests work with Apple Music only.'
-        elif not item.user_input:
+        words = request_words(item.user_input)      # a pasted "!sr ..." asks for the words after it
+        if not refusal and not words:
             refusal = 'Type a song title and artist (or an Apple Music song link) when you redeem.'
         if not refusal and self.ledger.begin_intake(item.key) > MAX_INTAKE_TRIES:
             refusal = 'Spindle could not process this request.'
@@ -1196,7 +1222,7 @@ class ChannelPoints:
         is_broadcaster = bool(item.user_id and item.user_id == item.broadcaster_id)
         try:
             with self.store.admission_hook(self.ledger.admission_hook(item.key)):
-                reply = self.engine.handle(item.user_id, name, '!sr ' + item.user_input, False, is_broadcaster)
+                reply = self.engine.handle(item.user_id, name, '!sr ' + words, False, is_broadcaster)
         except Exception as exc:
             self.ledger.note(item.key, f'{type(exc).__name__}: {str(exc)[:160]}')
             _log.warning('Channel Points admission failed: %s', exc)
@@ -1481,6 +1507,22 @@ class ChannelPoints:
             'fulfil': f'Completing the redemption of @{row.user_name or "the viewer"} in Twitch.',
             'leave': 'Left to you: Spindle no longer changes this redemption.',
         }[decision], changed=True)
+
+    def dismiss(self, key, *, shown_version: int) -> Decision:
+        """Take a refused redemption of a reward Spindle does not manage off the list, as it was
+        shown. Only that: it is kept apart from the choices about points, needs no Twitch connection
+        and can never write to Twitch, change a request or bring the redemption back."""
+        if self.ledger.dismiss(key, expect_version=shown_version):
+            return Decision(True, 'Dismissed here. Handle the points in Twitch.', changed=True)
+        row = self.ledger.get(key)
+        if row is None:
+            return Decision(False, 'Spindle no longer has this redemption, so nothing was changed.')
+        if not row.managed and row.points == 'left_to_streamer':
+            return Decision(True, 'That was already done; nothing more was changed.')
+        if row.version != int(shown_version):
+            return Decision(False, 'This redemption changed since it was shown, so nothing was changed. Look at it '
+                                   'again.')
+        return Decision(False, 'Only a refused redemption of a reward Spindle does not manage can be dismissed here.')
 
 
 def _already(row: Redemption, decision: str) -> bool:
