@@ -122,13 +122,43 @@ class BlocklistError(ValueError):
     """A rule that cannot be added, with a sentence to show."""
 
 
+class _Index:
+    """The rules as they were published, and where the first rule for each thing to match stands.
+
+    Never changed once made: a change to the list publishes a new one, so whoever reads it sees the
+    list before the change or after it. Only first places are kept, because the first rule wins."""
+
+    __slots__ = ('rules', 'viewers', 'songs', 'tracks', 'artists')
+
+    def __init__(self, rules=()):
+        self.rules = tuple(rules)
+        self.viewers = {}             # Twitch user id -> place
+        self.songs = {}               # song key -> place
+        self.tracks = {}              # (provider, song ID) -> place
+        self.artists = {}             # normalised name -> place
+        for place, rule in enumerate(self.rules):
+            if rule.kind == 'song':
+                if rule.key:
+                    self.songs.setdefault(rule.key, place)
+                if rule.track_id:
+                    self.tracks.setdefault((rule.provider, rule.track_id), place)
+            else:
+                (self.viewers if rule.kind == 'viewer' else self.artists).setdefault(rule.key, place)
+
+    def first(self, places) -> Rule | None:
+        """The rule that stands first among these places (None for each thing no rule names)."""
+        place = min((p for p in places if p is not None), default=None)
+        return None if place is None else self.rules[place]
+
+
 class Blocklist:
     """Thread-safe: chat, the interface and the delivery worker use it at the same time."""
 
     def __init__(self, directory: Path | None = None):
         self.path = Path(directory or data_dir()) / FILE_NAME
         self._lock = threading.RLock()
-        self._rules: list[Rule] = []
+        self._rules: list[Rule] = []  # the list being changed; a rule in it is replaced, never altered
+        self._index = _Index()        # what is matched against: set by _publish() after every change
         self.load_problem = ''
         self.listeners = []           # called with no arguments after every change
         self.revision = 0             # goes up by one with every saved change (for views that redraw)
@@ -159,6 +189,11 @@ class Blocklist:
                 self.load_problem = 'The blocklist could not be read, so Spindle started with an empty one.'
             _log.warning('blocklist unreadable: %s', type(exc).__name__)
             self._rules = []
+        self._publish()
+
+    def _publish(self):
+        """Make the list as it stands now the one matched against (under the lock, once it is saved)."""
+        self._index = _Index(self._rules)
 
     def _save(self):
         data = {'version': 1, 'rules': [asdict(rule) for rule in self._rules]}
@@ -209,12 +244,16 @@ class Blocklist:
         if not viewer_id or viewer_id in LOCAL_IDS:
             return None
         with self._lock:
-            rule = next((r for r in self._rules if r.kind == 'viewer' and r.key == viewer_id), None)
-            if rule is None:
+            place = self._index.viewers.get(viewer_id)
+            if place is None:
                 return None
+            rule = self._index.rules[place]
             if viewer_name and rule.label != viewer_name:
                 # Seen under a new name: the rule follows the ID, and shows the name in use now.
+                rule = copy(rule)
                 rule.label = str(viewer_name)[:MAX_LABEL_CHARS]
+                self._rules[place] = rule
+                self._publish()           # shown under the new name even if it cannot be saved
                 self.revision += 1
                 try:
                     self._save()
@@ -226,13 +265,14 @@ class Blocklist:
         names = credited_names(artist, title)
         key = song_key(title, artist)
         with self._lock:
-            for rule in self._rules:
-                if rule.kind == 'song' and ((rule.provider == provider and track_id and rule.track_id == track_id)
-                                            or (key and rule.key == key)):
-                    return Match(Rule(**asdict(rule)), f'{title} — {artist} is on the streamer\'s blocklist.')
-            for rule in self._rules:
-                if rule.kind == 'artist' and rule.key in names:
-                    return Match(Rule(**asdict(rule)), f'{rule.label} is on the streamer\'s blocklist.')
+            index = self._index
+        # Empty keys and song IDs are not in the index, so they match nothing.
+        rule = index.first((index.songs.get(key), index.tracks.get((provider, track_id))))
+        if rule is not None:
+            return Match(Rule(**asdict(rule)), f'{title} — {artist} is on the streamer\'s blocklist.')
+        rule = index.first(index.artists.get(name) for name in names)
+        if rule is not None:
+            return Match(Rule(**asdict(rule)), f'{rule.label} is on the streamer\'s blocklist.')
         return None
 
     def link_match(self, provider: str, track_id: str) -> Match | None:
@@ -240,8 +280,8 @@ class Blocklist:
         if not track_id:
             return None
         with self._lock:
-            rule = next((r for r in self._rules if r.kind == 'song' and r.provider == provider
-                         and r.track_id == track_id), None)
+            index = self._index
+        rule = index.first((index.tracks.get((provider, track_id)),))
         return Match(Rule(**asdict(rule)), 'That song is on the streamer\'s blocklist.') if rule else None
 
     def request_match(self, request) -> Match | None:
@@ -290,6 +330,7 @@ class Blocklist:
             except OSError as exc:
                 self._rules.remove(rule)
                 raise BlocklistError(f'The blocklist could not be saved: {exc}') from None
+            self._publish()
             self.revision += 1
         self._changed()
         return Rule(**asdict(rule)), True
@@ -306,6 +347,7 @@ class Blocklist:
             except OSError as exc:
                 self._rules.insert(index, rule)
                 raise BlocklistError(f'The blocklist could not be saved: {exc}') from None
+            self._publish()
             self.revision += 1
         self._changed()
         return rule
@@ -349,6 +391,7 @@ class Blocklist:
             except OSError as exc:
                 self._rules[index] = old
                 raise BlocklistError(f'The blocklist could not be saved: {exc}') from None
+            self._publish()
             self.revision += 1
         self._changed()
         return copy(new)
