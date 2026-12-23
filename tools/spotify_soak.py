@@ -109,6 +109,8 @@ def main():
     from spindle.models import Track
     from spindle.native_queue import Delivery
     from spindle.providers.session import ProviderSession
+    from spindle.queue_store import QueueStore
+    from spindle.settings import data_dir
     UiPrefs(artwork_notice_seen=True, reduce_motion='off').save()
     fonts.load_fonts()
     app.setFont(fonts.font('body'))
@@ -169,6 +171,8 @@ def main():
             on_track, on_status, on_details, apple=SilentApple()))
         network = False
         twitch = False
+        # This tool's own, so it can still be read once the window has closed: Qt closes the window on quit().
+        store = QueueStore(data_dir() / 'requests.db')
 
     window = ui.SpindleWindow(start_services=False, services=Services())
     window.thumbs.enabled = False
