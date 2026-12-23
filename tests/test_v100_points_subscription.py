@@ -448,7 +448,7 @@ def test_a_wait_that_cannot_be_meant_is_not_for_ever_and_can_be_shown(live, name
     w.fake.script['SUB'] = [Response(429, {}, {'Retry-After': named})]
     connect(w)
     assert 'tries again' in sentence(w)
-    assert w.points._follow_at - cp.time.monotonic() <= 24 * 3600
+    assert w.points._follow_at <= cp.time.monotonic() + 24 * 3600       # a difference of the two is rounded
 
 
 def test_a_rate_limit_while_checking_the_reward_waits_too(live):

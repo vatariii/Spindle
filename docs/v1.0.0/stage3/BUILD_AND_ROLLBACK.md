@@ -105,6 +105,9 @@ change the verdict. Run them from a clean checkout of the candidate.
   `time.monotonic`, which steps by about 15.6 ms on Windows with Python 3.12: a 99th percentile near
   30 ms or a maximum near 100 ms from such a run settles nothing. Its memory, handle, CPU and
   correctness results are not affected.
+- **Start the four-hour run as a module**, `python -m tools.stage3_soak OUT_DIR`, from the root of the checkout.
+  Started by its path, Python keeps the tool's own parsed text for the whole run and 3 MB of it count as
+  Spindle's. `started_as` in the result says which it was.
 - **`stage3_soak.py` writes as it goes:** raw tick times every 5 seconds, samples every 30, everything else
   every minute and after each problem. `summary.json` says `INCOMPLETE` until the run has finished, so a
   crash, a kill or a power cut leaves what was collected, marked as such.

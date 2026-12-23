@@ -443,12 +443,13 @@ def test_the_long_runs_can_still_read_their_database_after_the_window_closed(tmp
     """Qt closes the window as part of quit(), so what a soak checks at its end is read after that."""
     root = Path(__file__).resolve().parent.parent
     out = tmp_path / 'soak'
-    done = subprocess.run([sys.executable, str(root / 'tools' / 'stage3_soak.py'), str(out), '--minutes', '60',
+    done = subprocess.run([sys.executable, '-m', 'tools.stage3_soak', str(out), '--minutes', '60',
                            '--fast', '600', '--rules', '10'], cwd=root, capture_output=True, text=True, timeout=180)
     crash = out / 'crash.txt'
     assert not crash.exists(), crash.read_text(encoding='utf-8')
     summary = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
     assert summary['requests_by_state'] and not summary['exceptions'], done.stdout
+    assert summary['started_as'] == 'module'            # started by its path, it would count its own parsed text
 
 
 def test_settings_that_could_not_be_saved_are_not_written_after_the_window_closed(live, monkeypatch):

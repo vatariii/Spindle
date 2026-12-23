@@ -522,16 +522,19 @@ class Field(QWidget):
                            text_everywhere=self.surface != 'listen')
         cover, texts, rings = self._geometry()
         centre, first = rings if rings else (None, 0.0)
+        # Each of these images is as large as the window (4 MB at 1280 x 800), so the old one goes before the
+        # new one is made. One that fades out is kept in _previous_*.
+        self._static = self._overlay = None
         overlay = render_overlay(self.size(), self.devicePixelRatioF(), atmos.target, model, self.mode, cover, texts,
                                  centre, first)
         if self.surface == 'compact' and atmos.target.high_contrast:
             self._outline(overlay)
         self._model = model
-        self._overlay = QPixmap.fromImage(overlay)
         self._frame = model.render(self._now(), self.size())
-        self._static = None if self.animated() else self._composite(self._frame, self._overlay)
-        if self._static is not None:
-            self._overlay = None        # it is in the finished image; a second one of that size is not kept
+        if self.animated():
+            self._overlay = QPixmap.fromImage(overlay)
+        else:
+            self._static = self._composite(self._frame, overlay)
         self._key = (self.size().toTuple(), self.devicePixelRatioF(), atmos.generation, self.mode)
         self._unplaced = not self.isVisible()
         self._sync_timer()
@@ -545,17 +548,14 @@ class Field(QWidget):
         p.drawRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1))
         p.end()
 
-    def _composite(self, frame: QImage, overlay: QPixmap) -> QImage:
-        dpr = self.devicePixelRatioF()
-        img = QImage(int(self.width() * dpr), int(self.height() * dpr), QImage.Format.Format_ARGB32_Premultiplied)
-        img.setDevicePixelRatio(dpr)
-        p = QPainter(img)
+    def _composite(self, frame: QImage, overlay: QImage) -> QImage:
+        """The colours painted under what the overlay already shows: the same sum, without a second image."""
+        p = QPainter(overlay)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        rect = QRectF(0, 0, self.width(), self.height())
-        p.drawImage(rect, frame)
-        p.drawPixmap(rect, overlay, QRectF(overlay.rect()))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOver)
+        p.drawImage(QRectF(0, 0, self.width(), self.height()), frame)
         p.end()
-        return img
+        return overlay
 
     def _now(self) -> float:
         return time.monotonic() - self._t0

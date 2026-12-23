@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import linecache
 import logging
 import re
 import sys
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (QAbstractAnimation, QCoreApplication, QEvent, QObject, QPointF, QRectF, QTimer, QUrl, Qt,
                             Signal)
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QPixmapCache, QShortcut
 from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout, QMainWindow, QMenu,
                                QStackedWidget, QSystemTrayIcon, QWidget)
 
@@ -50,6 +51,10 @@ from .gui.settings_page import SettingsPage
 from .gui.studio import StudioPage
 from .gui.system import dark_title_bar, set_app_user_model_id
 from .gui.widgets import stylesheet
+
+# Run from source, PySide6 looks at the text of every file imported, and Python keeps them all: 11 MB. A
+# traceback reads the file it needs again. Spindle.exe has no source files, so there it changes nothing.
+linecache.clearcache()
 
 log = logging.getLogger(__name__)
 
@@ -154,6 +159,9 @@ class SpindleWindow(QMainWindow):
         self.preview_short = getattr(services, 'preview_short', None) or None
         if sys.getswitchinterval() > INTERFACE_SWITCH_INTERVAL:
             sys.setswitchinterval(INTERFACE_SWITCH_INTERVAL)
+        # 2 MB, not 10: small pictures are still kept, but not one of the whole page (4 MB) for every step of
+        # its fade, which the next step cannot use.
+        QPixmapCache.setCacheLimit(2048)
         # Album colours are applied one page or window per pass of the event loop (_style_soon).
         self._style_queue = []
         self._style_timer = QTimer(self, singleShot=True, interval=0)

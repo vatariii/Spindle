@@ -318,6 +318,10 @@ idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so 
   saved the whole file 5,000 times.
 - Five minutes of tick times stay in memory, and the rest is read back from the disk at the end. Before,
   a four-hour run would have counted about 7 MB of them as Spindle's.
+- The tool is started as a module (`python -m tools.stage3_soak`). By its path, 3 MB of its own parsed text
+  counted as Spindle's. The text of the imported source files, 11 MB, is no longer kept either:
+  `spindle/ui.py` drops it after its imports. A small PyInstaller test build held none of it, so this
+  makes a run from source closer to the package and saves nothing in the package.
 - The result names the heap Python used. `Spindle.exe` asks Windows for another one, the segment heap,
   so memory measured on a plain `python.exe` is not the memory of the package. Each sample also has the
   heap's allocated and committed memory and the step of the Windows timer.

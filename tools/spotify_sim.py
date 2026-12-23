@@ -61,6 +61,11 @@ def png(seed: int, side: int = 8) -> bytes:
             + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
 
 
+# This service answers at once; the real one is some 20 to 100 ms away. A call that another thread sends within
+# this time of a 429 left before Spindle could know of it. One sent again by the thread that was told never does.
+CROSSING_SECONDS = 0.05
+
+
 class FakeSpotifyAPI:
     """The simulated service. Thread-safe; ``handler`` is the ScriptedTransport callable."""
 
@@ -92,7 +97,9 @@ class FakeSpotifyAPI:
         self.calls: dict = {}
         self.requests: dict = {}        # 'GET /v1/me/player', 'POST /v1/me/player/queue', ...: calls that arrived
         self.wait_until = 0.0           # the end of the last wait Spotify asked for (429 Retry-After)
-        self.early_calls = 0            # Web API calls that arrived before that wait was over
+        self.told = (0, 0.0)            # the thread that was told to wait, and when
+        self.early_calls = 0            # Web API calls sent in spite of that wait
+        self.crossed_calls = 0          # calls of another thread already on their way when the answer came
 
     # Faults and playback ------------------------------------------------------------------
     def fail_next(self, fault: str, times: int = 1) -> None:
@@ -150,15 +157,21 @@ class FakeSpotifyAPI:
             if host == 'accounts.spotify.com':
                 return self._token(data or {})
             if host == 'api.spotify.com' and self.clock() < self.wait_until:
-                self.early_calls += 1
+                thread, since = self.told
+                if threading.get_ident() != thread and self.clock() - since <= CROSSING_SECONDS:
+                    self.crossed_calls += 1
+                else:
+                    self.early_calls += 1
             if headers.get('Authorization') != f'Bearer {self.access}' or not self.access:
                 return Response(401, {}, b'{"error":{"status":401,"message":"The access token expired"}}')
             fault = self._fault(method)
             if fault == 'rate_limited':
                 self.wait_until = max(self.wait_until, self.clock() + 3)
+                self.told = (threading.get_ident(), self.clock())
                 return Response(429, {'retry-after': '3'}, b'{"error":{"status":429}}')
             if fault == 'quota':
                 self.wait_until = max(self.wait_until, self.clock() + 60)
+                self.told = (threading.get_ident(), self.clock())
                 return Response(429, {'retry-after': '60'}, b'{"error":{"status":429,"reason":"QUOTA_EXCEEDED"}}')
             if fault == 'expired':
                 self.access = ''

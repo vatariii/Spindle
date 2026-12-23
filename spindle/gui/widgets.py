@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import re
 import time
 
 from PySide6 import QtGui
@@ -23,6 +24,12 @@ def tone_color(tk, tone: str) -> QColor:
         'accent': qcolor(tk.accent),
         'ok': qcolor(tk.ok), 'wait': qcolor(tk.wait), 'bad': qcolor(tk.bad), 'hair': qcolor(tk.hair),
     }.get(tone, qcolor(theme.ink(1.0, tk)))
+
+
+def compact(css: str) -> str:
+    """The same stylesheet without the spaces it does not need. Qt keeps the list of words of every sheet it
+    was given, spaces included: 5 MB with Settings open, and half of that with this and theme.css()."""
+    return re.sub(r'\s*([{};,:>])\s*', r'\1', re.sub(r'\s+', ' ', css)).strip()
 
 
 def stylesheet(tk) -> str:
@@ -47,7 +54,7 @@ def stylesheet(tk) -> str:
     panel_hover = wash(0.07)
     base = theme.css(tk.base)
     menu = theme.css(theme.over(theme.wash(0.06, tk), tk.base))
-    return f'''
+    return compact(f'''
 QWidget {{ color: {text}; }}
 QLabel {{ background: transparent; }}
 QLabel[tone="muted"] {{ color: {muted}; }}
@@ -108,7 +115,7 @@ QDialog {{ background: {base}; }}
 QFrame[panel="true"] {{ background: {panel}; border: 1px solid {hair}; border-radius: 12px; }}
 QFrame[rule="true"] {{ background: {hair}; border: none; max-height: 1px; min-height: 1px; }}
 QCheckBox {{ spacing: 9px; color: {text}; }}
-''' + (theme.contrast_rules(tk) if tk.high_contrast else '') + theme.focus_rules(tk)   # last: a ring on every kind
+''' + (theme.contrast_rules(tk) if tk.high_contrast else '') + theme.focus_rules(tk))   # last: a ring on every kind
 
 
 def text(value: str = '', role: str = 'body', tone: str | None = None, wrap: bool = False,
