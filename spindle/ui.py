@@ -318,8 +318,13 @@ class SpindleWindow(QMainWindow):
             self._retry_undeleted_twitch_logins()
         if start_services and self.music is not None:
             self.music.compact_if_pending()      # an earlier Spotify deletion's file clean-up, if unfinished
+        # Watching the player loads Windows' media library on its own thread, and that competes with
+        # this one for Python: started before the window was drawn it held the first paint up by about
+        # half a second. It starts once the event loop has had time to paint.
+        self._monitor_start = QTimer(self, singleShot=True, interval=150)
+        self._monitor_start.timeout.connect(self.start_monitor)
         if start_services:
-            self.start_monitor()
+            self._monitor_start.start()
             self.auto_queue.start()
             self.settings_page.updates.start()   # asks nothing until its notice was seen in an earlier run
 
@@ -2064,6 +2069,7 @@ class SpindleWindow(QMainWindow):
         self.settings_page.flush()      # a settings edit still waiting to save is kept
         self.settings_page.updates.stop()
         self.export_feed.shutdown()     # local export files are blanked ("stopped"), never left half-written
+        self._monitor_start.stop()      # closed before the player was ever watched: do not start now
         self.monitor.stop()
         if self.music is not None:
             self.music.close()

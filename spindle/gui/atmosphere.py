@@ -271,15 +271,11 @@ def dither_tile() -> QImage:
     """Fine, static specks of one or two levels either way: invisible, they only break up banding."""
     global _DITHER
     if _DITHER is None:
-        rng = random.Random(11)
-        img = QImage(128, 128, QImage.Format.Format_ARGB32_Premultiplied)
-        img.fill(Qt.GlobalColor.transparent)
-        for y in range(128):
-            for x in range(128):
-                a = rng.randint(0, 2)
-                if a:
-                    v = 255 if rng.random() < 0.5 else 0
-                    img.setPixelColor(x, y, QColor(v, v, v, a))
+        # Six equally likely pixels (nothing twice, white or black at alpha 1 or 2), premultiplied, picked
+        # by one run of seeded bytes. Drawing 16,384 pixels one by one held up the first paint.
+        pixels = [bytes(4), bytes(4), bytes((1, 1, 1, 1)), bytes((0, 0, 0, 1)), bytes((2, 2, 2, 2)), bytes((0, 0, 0, 2))]
+        data = b''.join([pixels[b % 6] for b in random.Random(11).randbytes(128 * 128)])
+        img = QImage(data, 128, 128, 512, QImage.Format.Format_ARGB32_Premultiplied).copy()
         _DITHER = img
     return _DITHER
 
