@@ -1220,8 +1220,7 @@ class SpindleWindow(QMainWindow):
     def _show_credit(self):
         """Who asked for the playing song changed while it plays: Now and the Studio say the same."""
         credit = self.attribution_now
-        self.now_page.hero.attribution.setVisible(credit.kind != 'none')
-        self.now_page.hero.attribution.set(credit.kind, credit.who, credit.detail)
+        self.now_page.set_credit(credit)
         self.studio_page.set_song(self.track, credit)
 
     def update_details(self, details):
@@ -1683,7 +1682,8 @@ class SpindleWindow(QMainWindow):
         if self.details and self.details.get('provider') == 'spotify':
             self.details = None
         self.refresh_queue(unseen_too=True)
-        self.studio_page.refresh()                   # the inspector's thumbnail is redrawn without it
+        self.studio_page.refresh()
+        self.studio_page.inspector.repaint_thumb()   # also for a request that reads the same as before
         for window in (self.listen_window, self.mini_window, self.micro_window):
             if window is not None:
                 window.refresh()                     # hidden ones too: Listen's next-up thumbnail
@@ -2075,12 +2075,23 @@ class SpindleWindow(QMainWindow):
         ``allow_points``: the sign-in also asks Twitch for the Channel Points permission (the streamer
         clicked to allow it); a login that already has it is used without asking."""
         self._allow_points = bool(allow_points)
+        self._leave_twitch()
+        self.connect_twitch()
+
+    def _leave_twitch(self) -> None:
+        """Let go of the Twitch client, if there is one, and everything the window says about its connection.
+        A client that was left says nothing more about it (_twitch_status), so nobody else clears this."""
         client, self.twitch = self.twitch, None
         if client is not None:
             client.stop()
         self.twitch_state = 'offline'
+        self.twitch_connected_at = None
         self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
-        self.connect_twitch()
+        guide = getattr(self, 'guide', None)
+        if guide is not None:
+            guide.twitch_problem = ''       # its last words ("Reconnecting in 5 s.") are no longer true
+            guide.refresh_soon()
+        self._status_soon()
 
     def twitch_has_login(self) -> bool:
         from .twitch import saved_login_exists
@@ -2106,11 +2117,8 @@ class SpindleWindow(QMainWindow):
         if old == new or not old:
             return
         from .twitch import forget_saved_login
-        client, self.twitch = self.twitch, None
-        if client is not None:
-            client.stop()
-            self.twitch_state = 'offline'
-            self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
+        if self.twitch is not None:
+            self._leave_twitch()
             self._update_signals()
         if forget_saved_login(old):
             self.log('The Twitch Client ID changed. The login saved for the previous one was deleted from this PC.')
@@ -2139,11 +2147,7 @@ class SpindleWindow(QMainWindow):
 
     def _disconnect_twitch(self) -> bool:
         from .twitch import forget_saved_login
-        client, self.twitch = self.twitch, None
-        if client is not None:
-            client.stop()
-        self.twitch_state = 'offline'
-        self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
+        self._leave_twitch()
         gone = forget_saved_login(self.settings.twitch_client_id)
         self.log('Disconnected from Twitch. The saved Twitch login was deleted from this PC.' if gone else
                  'Disconnected from Twitch, but the saved login could not be deleted. Remove "Spindle Twitch" in '

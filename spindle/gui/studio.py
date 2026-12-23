@@ -16,8 +16,8 @@ from .data import action_text, duration_text, player_of
 from .points_attention import PointsAttention, RequestPointsLine
 from .theme import TEXT
 from .thread import ACTION_LABELS, VIEW_ROLE, RequestModel, request_menu, spoken, status_tone
-from .widgets import (ElidedLabel, Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox, rule,
-                      text, tone_color, vbox)
+from .widgets import (ElidedLabel, Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox,
+                      plain_tip, rule, text, tone_color, vbox)
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230), ('More', 30))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
@@ -251,7 +251,7 @@ class TwoLineLabel(QLabel):
         if value == self._full:
             return
         self._full = value
-        self.setToolTip(value)
+        self.setToolTip(plain_tip(value))
         self.setAccessibleName(value)
         self._fit()
 
@@ -330,7 +330,8 @@ class StudioModel(RequestModel):
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.ToolTipRole and index.isValid() and index.row() < len(self.views):
-            return spoken(self.views[index.row()]) + '\nActions: right-click, the Menu key or Shift+F10.'
+            return plain_tip(spoken(self.views[index.row()])
+                             + '\nActions: right-click, the Menu key or Shift+F10.')
         return super().data(index, role)
 
 
@@ -787,7 +788,7 @@ class PlayingLine(QLabel):
         if shown != self.text():
             self.setText(shown)
         cut = (artist, who) != (self.artist, self.who)
-        self.setToolTip(html.escape(self.accessibleName()) if cut else '')
+        self.setToolTip(plain_tip(self.accessibleName()) if cut else '')
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -845,7 +846,6 @@ class Inspector(Panel):
         self.reason_title = text('Why', 'body_strong')
         col.addWidget(self.reason_title)
         self.reason = text('', 'small', 'muted', wrap=True, selectable=True)
-        self.reason.setAccessibleName('Why')
         self.reason.setMinimumWidth(1)          # one long word never widens the panel past its column
         col.addWidget(self.reason)
         col.addSpacing(4)
@@ -875,6 +875,8 @@ class Inspector(Panel):
         self.empty = text('Select a request to see its journey and actions.', 'small', 'muted', wrap=True)
         col.addWidget(self.empty)
         col.addStretch(1)                # the actions follow the journey; spare room stays below
+        if ctx.thumbs is not None:
+            ctx.thumbs.ready.connect(self.repaint_thumb)
         self.show_view(None)
 
     def _act(self, name):
@@ -899,6 +901,7 @@ class Inspector(Panel):
                     b.setAccessibleName(label)
                 b.setToolTip(tip)
         if not has:
+            self.thumb.clear()          # hidden, but not kept: its cover may be gone from Spindle
             self.reason_title.setVisible(False)
             self.reason.setVisible(False)
             return
@@ -914,11 +917,11 @@ class Inspector(Panel):
         self.chat.setText(f'Chat message: {message}' if message else '')
         self.chat.setVisible(bool(message))
         self.journey.set_steps(journey_steps(v, self.ctx.background_line()))
-        image = self.ctx.thumbs.image(v.art_key) if self.ctx.thumbs else None
-        self._paint_thumb(image, v)
+        self.repaint_thumb()
         self.note.setText(inspector_note(v))
         why = inspector_reason(v)
         self.reason.setText(why)
+        self.reason.setAccessibleName(f'Why: {why}')
         self.reason_title.setVisible(bool(why))
         self.reason.setVisible(bool(why))
 
@@ -936,7 +939,7 @@ class Inspector(Panel):
             who = QFontMetrics(bold).elidedText(v.who, Qt.TextElideMode.ElideRight, max(60, room))
             when = f' at {v.created}' if v.created else ''
             shown = f'Requested by <span style="color:{accent}; font-weight:600">{html.escape(who)}</span>{when}'
-            self.who.setToolTip(html.escape(v.who) if who != v.who else '')
+            self.who.setToolTip(plain_tip(v.who) if who != v.who else '')
             self.who.setAccessibleName(f'Requested by {v.who}{when}')
         else:
             shown = 'Added by you in Spindle' if v.who == 'you' else ''
@@ -948,6 +951,12 @@ class Inspector(Panel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._show_who()
+
+    def repaint_thumb(self):
+        """The cover is a picture of its own: drawn with the request, and again when covers land or go."""
+        v = self.view
+        if v is not None:
+            self._paint_thumb(self.ctx.thumbs.image(v.art_key) if self.ctx.thumbs else None, v)
 
     def _paint_thumb(self, image, v):
         from PySide6.QtGui import QPixmap
@@ -1472,6 +1481,10 @@ class StudioPage(QWidget):
         if self.current_tab == 'chat':
             entries = [e for e in chat if not query or query in e['who'].lower() or query in e['message'].lower()]
             self.chat_full.model_.set_entries(entries)
+            # The request beside the chat, and the list behind it, stay true: what changed shows, and a
+            # request that was deleted goes. No other request joins the list until its tab is back.
+            now = {v.id: v for v in (*everything_past, *active)}
+            self.table.set_views([now[v.id] for v in self.table.model_.views if v.id in now])
         else:
             player = ctx.player_name() if hasattr(ctx, 'player_name') else 'Apple Music'
             status = self.status_filter if self.current_tab == 'next' else 'all'

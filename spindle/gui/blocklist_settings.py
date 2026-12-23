@@ -26,7 +26,7 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QAbstractItemView, QLineEdit, QListView, QMenu, QWidget
 
 from . import fonts
-from .widgets import Segmented, button, hbox, text, vbox
+from .widgets import Segmented, button, hbox, plain_tip, text, vbox
 from ..policy import KINDS, MAX_LABEL_CHARS, MAX_REASON_CHARS, BlocklistError, id_key, normalize, song_key
 
 KIND_WORDS = {'artist': 'Artist', 'song': 'Song', 'viewer': 'Viewer'}
@@ -100,8 +100,10 @@ class RuleModel(QAbstractListModel):
         if not index.isValid() or not 0 <= index.row() < len(self._rows):
             return None
         row = self._rows[index.row()]
-        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ToolTipRole, Qt.ItemDataRole.AccessibleTextRole):
+        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole):
             return row.line
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return plain_tip(row.line)
         if role == self.IdentRole:
             return row.ident
         if role == self.RuleRole:

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QPushButton, QSizePolicy, QWidget
 
 from . import fonts, icons, theme
 from .atmosphere import qcolor
-from .widgets import Badge, IconButton, Panel, button, flow_row, hbox, text, tone_color, vbox
+from .widgets import Badge, IconButton, Panel, button, flow_row, hbox, plain_tip, text, tone_color, vbox
 
 TWITCH_CONSOLE_URL = 'https://dev.twitch.tv/console/apps'
 TWITCH_CONSOLE_TEXT = 'dev.twitch.tv/console/apps'
@@ -321,7 +321,7 @@ class StepHeader(QPushButton):
         word = STATE_WORDS.get(step.state, step.state)
         self.setAccessibleName(f'Step {step.number}, {step.title}: {word}. {step.status}')
         self.setAccessibleDescription(step.detail)
-        self.setToolTip('' if opened else step.detail)
+        self.setToolTip('' if opened else plain_tip(step.detail))     # it can quote Twitch's answer
 
     def sizeHint(self):
         fm_h = max(self.title.sizeHint().height(), 22)

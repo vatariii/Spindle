@@ -17,8 +17,8 @@ from .atmosphere import qcolor
 from .covers import CoverView, rounded
 from .theme import TEXT
 from .thread import ThreadView
-from .widgets import (Avatar, ElidedLabel, Panel, Progress, SignalLine, button, clear_scroll, hbox, rule, text,
-                      tone_color, vbox)
+from .widgets import (Avatar, ElidedLabel, Panel, Progress, SignalLine, button, clear_scroll, hbox, plain_tip, rule,
+                      text, tone_color, vbox)
 from .widgets import wrapped_lines as _wrapped_lines
 
 ACTIVITY_ICONS = {'request': 'chat', 'confirmed': 'check', 'accepted': 'delivery', 'playing': 'now', 'attention': 'retry',
@@ -189,7 +189,7 @@ class TitleLabel(QLabel):
         shown = full if fits else _elide_lines(full, font, width, lines)
         if shown != QLabel.text(self):
             QLabel.setText(self, shown)
-        self.setToolTip(full if shown != full else '')
+        self.setToolTip(plain_tip(full) if shown != full else '')
 
     def setText(self, value):
         self._full = value or ''
@@ -245,6 +245,8 @@ class Attribution(QWidget):
         accent = 'rgb({},{},{})'.format(*tk.accent[:3])
         serif_css = f"font-family:'{serif.family()}'; font-style:italic; font-size:{serif.pixelSize()}px; color:{muted};"
         sans_css = f"font-family:'{sans.family()}'; font-weight:600; font-size:{sans.pixelSize() - 1}px; color:{accent};"
+        if self.kind != 'viewer':
+            self.line.setToolTip('')        # an earlier song's requester
         if self.kind == 'viewer':
             who = self.who
             room = self.line.width()
@@ -253,7 +255,7 @@ class Attribution(QWidget):
                 handle.setPixelSize(max(1, sans.pixelSize() - 1))
                 lead = QFontMetrics(serif).horizontalAdvance('requested by ')
                 who = QFontMetrics(handle).elidedText(who, Qt.TextElideMode.ElideRight, max(40, room - lead - 6))
-            self.line.setToolTip(self.who if who != self.who else '')
+            self.line.setToolTip(plain_tip(self.who) if who != self.who else '')
             self.line.setText(f'<span style="{serif_css}">requested by </span>'
                               f'<span style="{sans_css}">{html.escape(who)}</span>')
             self.avatar.set_letter(self.who.lstrip('@'))
@@ -340,7 +342,7 @@ class Hero(QWidget):
         shown = self.album.fontMetrics().elidedText(full, Qt.TextElideMode.ElideRight, max(0, int(width)))
         if shown != self.album.text():
             self.album.setText(shown)
-        self.album.setToolTip(full if shown != full else '')
+        self.album.setToolTip(plain_tip(full) if shown != full else '')
         self.album.setAccessibleName(full)
 
     def cover_center_in(self, widget) -> QPointF:
@@ -1009,11 +1011,15 @@ class NowPage(QWidget):
         self.hero.title.setText(track.title)
         self.hero.artist.setText(track.artist or 'Unknown artist', lines=self.hero.ARTIST_LINES)
         self.hero.set_album(track.album or '')
-        # Only a request says who asked for it; the streamer's own music needs no line.
+        self.set_credit(attribution)
+        self._changed()
+
+    def set_credit(self, attribution):
+        """Who asked for the playing song. Only a request says so; the streamer's own music needs no line.
+        The words are placed again: the line's height is the title's when it is not there."""
         self.hero.attribution.setVisible(attribution.kind != 'none')
         self.hero.attribution.set(attribution.kind, attribution.who, attribution.detail)
         self.hero.fit_text()
-        self._changed()
 
     # Drawing that waits while Now is on no screen (another page, minimised, in the tray, or under a
     # full-screen Listen): what it shows is kept here and drawn once, by draw_unseen(), on return.
