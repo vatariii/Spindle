@@ -12,7 +12,7 @@ from .catalog import (Catalog, CatalogError, CatalogUnavailable, MAX_LINK_CHARS,
                       split_clean_request, is_song_url, apple_song_id)
 from .matching import VARIANT_CHOSEN_AT_DELIVERY, admission_refusal, explicit_policy
 from .models import Track
-from .policy import Blocklist, BlocklistError, credited_names, normalize, song_key
+from .policy import Blocklist, BlocklistError, credited_names, id_key, normalize, song_key
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
 from .native_queue import NativeQueueBridge, played_track_match
@@ -497,6 +497,13 @@ class CommandEngine:
             if not value or len(parts) != 2:
                 return 'Usage: !unblock song TITLE - ARTIST'
             rule = self.policy.remove('song', song_key(parts[0], parts[1]))
+            if rule is None:
+                # A name with no letters or digits: blocked by its song ID, so found by the name shown.
+                shown = f'{parts[0]} — {parts[1]}'.casefold()
+                found = [r for r in self.policy.rules('song') if r.key == id_key(r.provider, r.track_id)
+                         and r.label.casefold() == shown]
+                if len(found) == 1:
+                    rule = self.policy.remove('song', found[0].key)
         if rule is None:
             return 'That is not on the blocklist.'
         self.on_change()

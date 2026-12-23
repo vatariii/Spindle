@@ -1,6 +1,7 @@
-"""New temporary files beside the file they will replace (support bundles and local export).
+"""New temporary files beside the file they will replace (preferences, support bundles and local
+export).
 
-``tempfile.mkstemp`` is not used for folders the streamer chose: on Windows it takes a refused
+``tempfile.mkstemp`` is not used: on Windows it takes a refused
 creation for a name clash and tries again, two billion times, so a folder without write permission
 would hold the caller for good. Here a refusal is an answer at once.
 """

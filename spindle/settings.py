@@ -1,11 +1,12 @@
 """Plain preferences in JSON; tokens are stored in Windows Credential Manager by keyring."""
 import json
 import os
-import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from .temp_files import create_temp
 
 # One writer at a time within Spindle (chat commands and the interface save from
 # different threads). Each save writes its own temporary file, then replaces
@@ -20,7 +21,7 @@ def write_atomically(path: Path, text: str) -> None:
     target for a moment (a virus scanner, a backup tool): the swap is tried a few times."""
     path = Path(path)
     with _SAVE_LOCK:
-        fd, tmp = tempfile.mkstemp(prefix=path.stem + '.', suffix='.tmp', dir=path.parent)
+        fd, tmp = create_temp(path.parent, path.stem + '.', '.tmp')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as handle:
                 handle.write(text)

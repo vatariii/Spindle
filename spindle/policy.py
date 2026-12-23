@@ -92,6 +92,12 @@ def song_key(title: str, artist: str) -> str:
     return f'{t}␟{a}' if t and a else ''
 
 
+def id_key(provider: str, track_id: str) -> str:
+    """The key of a song rule whose title or artist has no letters or digits, so only its ID can match.
+    It tells such rules apart, and starts as no song_key can."""
+    return f'␟{provider}␟{track_id}' if track_id else ''
+
+
 @dataclass
 class Rule:
     kind: str                     # 'artist', 'song' or 'viewer'
@@ -173,10 +179,13 @@ class Blocklist:
             raw = json.loads(self.path.read_text(encoding='utf-8'))
             rules = []
             for item in raw.get('rules', []):
-                if not isinstance(item, dict) or item.get('kind') not in KINDS or not item.get('key'):
+                if not isinstance(item, dict) or item.get('kind') not in KINDS:
                     continue
-                known = {k: str(item.get(k) or '') for k in Rule.__dataclass_fields__}
-                rules.append(Rule(**known))
+                rule = Rule(**{k: str(item.get(k) or '') for k in Rule.__dataclass_fields__})
+                if rule.kind == 'song':
+                    rule.key = rule.key or id_key(rule.provider, rule.track_id)     # saved so before 1.0.0
+                if rule.key:
+                    rules.append(rule)
             self._rules = rules[:MAX_RULES]
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             # Never overwrite a file Spindle could not read: it is kept beside, and the streamer told.
@@ -305,6 +314,7 @@ class Blocklist:
             key = song_key(title, artist) if (title or artist) else (key or '')
             if not key and not track_id:
                 raise BlocklistError('A song needs its title and artist.')
+            key = key or id_key(provider, track_id)
             label = label or f'{title} — {artist}'
         else:
             key = str(key or '').strip()

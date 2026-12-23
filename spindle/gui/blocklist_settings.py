@@ -27,7 +27,7 @@ from PySide6.QtWidgets import QAbstractItemView, QLineEdit, QListView, QMenu, QW
 
 from . import fonts
 from .widgets import Segmented, button, hbox, text, vbox
-from ..policy import KINDS, MAX_LABEL_CHARS, MAX_REASON_CHARS, BlocklistError, normalize, song_key
+from ..policy import KINDS, MAX_LABEL_CHARS, MAX_REASON_CHARS, BlocklistError, id_key, normalize, song_key
 
 KIND_WORDS = {'artist': 'Artist', 'song': 'Song', 'viewer': 'Viewer'}
 PLURALS = {'artist': 'artists', 'song': 'songs', 'viewer': 'viewers'}
@@ -61,7 +61,7 @@ def rule_line(rule) -> str:
 
 def _sort_name(rule) -> str:
     # Artist and song keys are already the normalised name; a viewer's key is an account number.
-    if rule.kind in ('artist', 'song') and rule.key:
+    if rule.kind in ('artist', 'song') and rule.key and rule.key != id_key(rule.provider, rule.track_id):
         return rule.key
     return rule.label.casefold()
 
