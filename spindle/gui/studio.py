@@ -901,9 +901,15 @@ class Inspector(Panel):
                     b.setAccessibleName(label)
                 b.setToolTip(tip)
         if not has:
-            self.thumb.clear()          # hidden, but not kept: its cover may be gone from Spindle
             self.reason_title.setVisible(False)
             self.reason.setVisible(False)
+            # Hidden, but not kept: the request, or its cover, may be gone from Spindle.
+            self.thumb.clear()
+            for words in (self.title, self.artist, self.album, self.who, self.chat, self.reason):
+                words.setText('')
+                words.setAccessibleName('')
+                words.setToolTip('')
+            self.journey.set_steps([])
             return
         tk = self.ctx.tokens()
         self.title.setText(v.title)

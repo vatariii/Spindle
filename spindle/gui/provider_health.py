@@ -247,6 +247,7 @@ class ProviderHealthPanel(QWidget):
         self.tokens = tokens
         self.compact = compact
         self.report = None
+        self._refresh_needed = False
         col = vbox(self, spacing=8 if not compact else 4)
         head = hbox(spacing=8)
         self.dot = Dot(tokens, 'ok', 8)
@@ -285,7 +286,9 @@ class ProviderHealthPanel(QWidget):
         self.setAccessibleName('Provider diagnostics')
 
     def show_report(self, report: ProviderHealth, refresh_needed: bool = False):
-        self.report = report
+        if report == self.report and refresh_needed == self._refresh_needed:
+            return                         # the same again, as at almost every redraw of the queue
+        self.report, self._refresh_needed = report, refresh_needed
         self.dot.set(report.tone)          # a still light: it never breathes here
         title = report.headline if self.compact else f'{report.name}: {report.headline[:1].lower()}{report.headline[1:]}'
         self.headline.setText(title)

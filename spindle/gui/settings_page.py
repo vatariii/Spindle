@@ -506,7 +506,8 @@ class SettingsPage(QWidget):
 
     def set_provider_panel(self, panel):
         self.provider_box.addWidget(panel)
-        self.provider_row.setVisible(True)
+        # Built ahead of a switch, it waits with its row until another provider is active.
+        self.provider_row.setVisible(getattr(self.inspect_row, 'suppressed', False))
 
     def refresh_music(self):
         self.music_section.refresh()
