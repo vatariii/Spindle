@@ -21,22 +21,33 @@ The plan, in minutes (``--fast N`` divides every interval by N, for short checks
 - faults: 401, 429 with Retry-After, 503, no device, a lost answer after a write, failed reads, late
   covers; for Channel Points 429, an unclear answer after the change landed, and a lost connection.
 
-What is recorded:
-- ticks.bin: the monotonic time (ns) of every 20 ms interface tick, raw, with the plan phase beside
-  it (phases.bin). How late a tick is: the gap since the previous tick minus 20 ms, as in the Stage 2
+What is recorded, on disk while the run goes:
+- ticks.bin: the time (ns, time.perf_counter_ns) of every 20 ms interface tick, raw, with the plan phase
+  beside it (phases.bin). time.monotonic is not used for this: on Windows it steps by about 15.6 ms.
+  How late a tick is: the gap since the previous tick minus 20 ms, as in the Stage 2
   report. A stall also swallows the ticks that should have fired during it, so the "corrected"
   percentiles add those back (a 100 ms stall counts as ticks 80, 60, 40 and 20 ms late).
-  Percentiles are nearest-rank over all values.
+  Percentiles are nearest-rank over all values. A thread appends both files every 5 s; after a power
+  cut one may be a block longer than the other, and only the common length counts.
 - samples.jsonl: every 30 s from a separate thread: private bytes, working set, threads, handles,
   write-ahead log size, queue depth, CPU seconds.
-- summary.json: checkpoints at 0, 30, 60, 120, 180 and 240 minutes (60 to 240 fall at the same point
-  of the plan: the end of a Spotify period, before the deletion), counts, checks and the verdicts.
+- summary.json: the commit and any change to the app's files, checkpoints at 0, 30, 60, 120, 180 and 240
+  minutes (60 to 240 fall at the same point of the plan: the end of a Spotify period, before the
+  deletion), counts, checks and the verdicts. It exists from the start, is saved again every minute and
+  after each problem or exception, and says INCOMPLETE until the finished run replaces it. So a run that crashed or
+  was killed keeps what it had. Ctrl+C ends the run in order, as the --stop file does.
 
 ``--trace`` runs the same plan with tracemalloc and Qt object counts. Both change memory use and
 timing, so its figures are never used for the targets: run it as a second process.
 
-Exit code: 0 when the run is complete and every correctness check holds (the targets are reported
-separately), 1 for a failed check, 3 for a run that stopped early or did not finish its plan.
+The verdict and exit code (the targets are reported separately and do not change them):
+- CORRECT, 0: the run is complete, every correctness check ran and holds, and app.py and spindle/ were
+  those of the named commit from start to end;
+- FAILED, 1: a correctness check failed;
+- INCOMPLETE, 3: it stopped early, did not finish its plan, or a check had nothing to look at
+  ("not_exercised" says which). --fast above about 120 is too short for some of them;
+- CHANGED TREE, 4: as CORRECT, but the app's files were not those of the commit, so it proves nothing
+  about one.
 """
 from __future__ import annotations
 
@@ -50,6 +61,7 @@ import os
 import platform
 import random
 import shutil
+import signal
 import sqlite3
 import sys
 import threading
@@ -65,6 +77,7 @@ sys.path[:0] = [str(ROOT), str(HERE)]
 
 import soak_ui  # noqa: E402  (process metrics and the network and exception guards)
 import spotify_sim  # noqa: E402
+from source_state import judge, source_state, still  # noqa: E402
 
 TICK_MS = 20
 PERIOD = 30.0                       # minutes on one service
@@ -124,6 +137,119 @@ def slope_per_hour(points):
     return round(sum((p[0] - mx) * (p[1] - my) for p in points) / below * 60, 3) if below else None
 
 
+def settled_text(path: Path, seconds=10.0):
+    """A finished file's text. Another program (a virus scanner) may hold it for a moment. None when it
+    is not there or could not be read: that is not the same as blank."""
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            return path.read_text(encoding='utf-8')
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if time.monotonic() >= until:
+                return None
+            time.sleep(0.1)
+
+
+class Record:
+    """The run on disk while it goes. The interface thread only stores two numbers a tick; ``pump`` does
+    the rest on a thread of its own. Until ``finish``, summary.json says INCOMPLETE."""
+    EVERY, SUMMARY_EVERY = 5.0, 60.0            # seconds
+
+    def __init__(self, out: Path, about: dict, room: int):
+        self.out, self.about = out, about
+        # Memory reserved now, so recording a tick can never look like growth.
+        self.ticks, self.phases = array.array('q', bytes(8 * room)), array.array('B', bytes(room))
+        self.room, self.used, self.kept, self.lost = room, 0, 0, 0
+        self.collected = dict                   # what the run knows so far; set once there is something
+        self.lock, self.wake = threading.RLock(), threading.Event()
+        self.finished, self.longest_pass_ms = False, 0.0
+        self.files = [(out / name).open('ab', buffering=0) for name in ('ticks.bin', 'phases.bin')]
+        self.save()
+
+    def tick(self, now: int, phase: int):
+        n = self.used
+        if n < self.room:
+            self.ticks[n], self.phases[n] = now, phase
+            self.used = n + 1
+        else:
+            self.lost += 1
+
+    def soon(self):
+        """Something worth keeping happened: save it at once, not at the next minute."""
+        self.wake.set()
+
+    def flush(self):
+        with self.lock:
+            n = self.used
+            if n > self.kept:
+                for file, values in zip(self.files, (self.ticks, self.phases)):
+                    file.write(values[self.kept:n].tobytes())
+                self.kept = n
+
+    def _write(self, summary: dict, seconds: float, **layout):
+        text = json.dumps(summary, default=str, **layout)
+        fresh = self.out / 'summary.tmp'
+        with fresh.open('w', encoding='utf-8') as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())             # on the disk itself, for a power cut
+        until = time.monotonic() + seconds
+        while True:                             # a reader may hold the old one for a moment
+            try:
+                return os.replace(fresh, self.out / 'summary.json')
+            except PermissionError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(0.05)
+
+    def save(self, **more):
+        with self.lock:
+            if self.finished:
+                return
+            self.flush()
+            for file in self.files:
+                os.fsync(file.fileno())
+            self._write({**self.about, 'complete': False, 'verdict': 'INCOMPLETE', **self.collected(),
+                         'ticks_on_disk': self.kept, 'saved_utc': datetime.now(timezone.utc)
+                         .isoformat(timespec='seconds'), **more}, 2.0)
+
+    def pump(self, stop: threading.Event, every=None):
+        every = every or self.EVERY
+        saved = time.monotonic()
+        while not stop.is_set():
+            asked = self.wake.wait(every)
+            self.wake.clear()
+            began = time.perf_counter()
+            self.flush()
+            if asked or time.monotonic() - saved >= self.SUMMARY_EVERY:
+                try:
+                    self.save()
+                    saved = time.monotonic()
+                except (PermissionError, RuntimeError):     # held by a reader, or changed while it was copied
+                    pass                                    # the next pass writes it
+            self.longest_pass_ms = max(self.longest_pass_ms, (time.perf_counter() - began) * 1000)
+
+    def finish(self, summary: dict):
+        with self.lock:
+            self.flush()
+            self._write(summary, 15.0, indent=2)
+            self.finished = True
+
+    def fail(self, text: str):
+        """The run broke: everything collected so far, marked incomplete. Never raises."""
+        for keep in (self.flush, lambda: self.save(stopped_by=text[-4000:])):
+            try:
+                keep()
+            except Exception:
+                traceback.print_exc()
+
+    def close(self):
+        for file in self.files:
+            file.close()
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('out')
@@ -146,20 +272,37 @@ def main(argv=None) -> int:
     os.environ['LOCALAPPDATA'] = str(data)
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     os.environ.setdefault('QT_QPA_FONTDIR', r'C:\Windows\Fonts')
+    clock = time.get_clock_info('perf_counter')
+    record = Record(out, {
+        'kind': 'trace run: not for the targets' if args.trace else 'measured run',
+        'source_only': 'Runs this source tree, not the packaged Spindle.exe.', 'source': source_state(ROOT),
+        'python': platform.python_version(), 'windows': platform.version(), 'cpu': platform.processor(),
+        'logical_processors': os.cpu_count(), 'heap': soak_ui.heap_kind(), 'seed': args.seed, 'fast': args.fast,
+        'planned_minutes': args.minutes,
+        'tick_clock': {'name': 'time.perf_counter_ns', 'implementation': clock.implementation,
+                       'resolution_s': clock.resolution, 'monotonic': clock.monotonic, 'adjustable': clock.adjustable}},
+        room=int(args.minutes * 60 / args.fast * 1000 / TICK_MS * 1.2) + 2000)
     try:
-        code = run(args, out, data)
+        code = run(args, out, data, record)
     except BaseException:
         text = traceback.format_exc()
+        record.fail(text)
         (out / 'crash.txt').write_text(text, encoding='utf-8')
-        print(text, flush=True)
+        print(text, 'INCOMPLETE: what was collected is in', out, flush=True)
         os._exit(3)
     finally:
         sys.stdout.flush()
     os._exit(code)                  # daemon threads of the app are still alive, as when it closes
 
 
-def run(args, out: Path, data: Path) -> int:
+def run(args, out: Path, data: Path, record: Record) -> int:
     counters = soak_ui.Counters()
+    count_exception = counters.exception
+
+    def exception(text):                # on disk at once: a crash may follow
+        count_exception(text)
+        record.soon()
+    counters.exception = exception
     soak_ui.guard_network(counters)
     soak_ui.guard_exceptions(counters)
     import keyring
@@ -183,12 +326,6 @@ def run(args, out: Path, data: Path) -> int:
         tracemalloc.start(12)
 
     fast = args.fast
-    total_s = args.minutes * 60 / fast
-    # Raw ticks go into memory reserved now, so recording them can never look like growth.
-    room = int(total_s * 1000 / TICK_MS * 1.2) + 2000
-    ticks = array.array('q', bytes(8 * room))
-    phases = array.array('B', bytes(room))
-    used = [0]
 
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, QTimer
     from PySide6.QtGui import QColor, QImage
@@ -223,6 +360,7 @@ def run(args, out: Path, data: Path) -> int:
         with problem_lock:
             if len(problems) < 200:
                 problems.append(f'{minute():.2f}: {text}')
+        record.soon()
 
     def note(text):
         if len(events) < 2000:
@@ -664,7 +802,7 @@ def run(args, out: Path, data: Path) -> int:
                 if 'locked' not in str(exc) and 'busy' not in str(exc):
                     note(f'sample read failed: {exc}')
         wal = Path(str(db_path) + '-wal')
-        entry = {'minute': round(minute(), 3), 'mono_ns': time.monotonic_ns(), 'label': label,
+        entry = {'minute': round(minute(), 3), 'tick_clock_ns': time.perf_counter_ns(), 'label': label,
                  'private_mb': round(private, 2), 'working_mb': round(working, 2), 'threads': soak_ui.thread_count(),
                  'handles': soak_ui.handle_count(), 'cpu_s': round(cpu_seconds(), 3),
                  'wal_kb': round(wal.stat().st_size / 1024) if wal.exists() else 0,
@@ -700,7 +838,7 @@ def run(args, out: Path, data: Path) -> int:
                              'cpu_percent_of_one_core': round((cpu_seconds() - c0) / wall * 100, 2)})
 
     hitches = []
-    last_tick = [time.monotonic_ns()]
+    last_tick = [time.perf_counter_ns()]
     main_id = threading.main_thread().ident
 
     def watchdog():
@@ -708,7 +846,7 @@ def run(args, out: Path, data: Path) -> int:
         seen = 0
         while not stop.wait(0.025):
             stamp = last_tick[0]
-            if time.monotonic_ns() - stamp > 120e6 and stamp != seen:
+            if time.perf_counter_ns() - stamp > 120e6 and stamp != seen:
                 seen = stamp
                 if len(hitches) < 60:
                     frame = sys._current_frames().get(main_id)
@@ -837,7 +975,8 @@ def run(args, out: Path, data: Path) -> int:
         for point in CHECKPOINTS:
             if now_m >= point and point not in plan['done_checkpoints'] and point <= args.minutes:
                 plan['done_checkpoints'].add(point)
-                threading.Thread(target=take_checkpoint, args=(point,), daemon=True).start()
+                checkpoint_threads.append(threading.Thread(target=take_checkpoint, args=(point,), daemon=True))
+                checkpoint_threads[-1].start()
         if plan['deleting']:
             return
         period = int(now_m // PERIOD)
@@ -888,6 +1027,7 @@ def run(args, out: Path, data: Path) -> int:
             tidy()
 
     trace_state = {'first': None, 'last': None}
+    checkpoint_threads = []
 
     def take_checkpoint(point):
         try:
@@ -913,29 +1053,60 @@ def run(args, out: Path, data: Path) -> int:
                         {'where': str(x.traceback[0]).replace(str(ROOT) + os.sep, '').replace(sys.prefix, '<python>'),
                          'size_diff_kb': round(x.size_diff / 1024, 1), 'count_diff': x.count_diff} for x in top]
             checkpoints[f'{point:g}'] = entry
+            record.soon()
         except Exception:
             counters.exception('checkpoint: ' + traceback.format_exc())
 
     def tick():
-        now = time.monotonic_ns()
+        now = time.perf_counter_ns()
         last_tick[0] = now
-        n = used[0]
-        if n < room:
-            ticks[n] = now
-            phases[n] = phase_now[0]
-            used[0] = n + 1
+        record.tick(now, phase_now[0])
 
     stop_file = Path(args.stop) if args.stop else out / 'STOP'
     stopped_early = [False]
 
+    def interrupted(*_):                # Ctrl+C, Ctrl+Break: end in order, and say so
+        stopped_early[0] = True
+    for name in ('SIGINT', 'SIGBREAK'):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), interrupted)
+
     def watch_stop():
-        if stop_file.exists():
+        if stopped_early[0] or stop_file.exists():
             stopped_early[0] = True
             app.quit()
 
+    def collected():
+        """Everything the run knows by itself: saved as it goes, and part of the finished summary."""
+        with stats_lock:
+            workload = {**stats, 'spells': dict(stats['spells']), 'faults': dict(stats['faults'])}
+            told = dict(sorted(refusals.items(), key=lambda kv: -kv[1]))
+        return {
+            'ran_minutes': round(minute(), 2), 'problems': list(problems), 'exceptions': counters.exceptions[:20],
+            'exception_count': len(counters.exceptions), 'network_attempts': counters.network_blocked,
+            'network_stacks': counters.network_stacks[:], 'qt_messages': dict(counters.qt),
+            'workload': workload, 'refusals': told,
+            'apple_bridge': {'calls': bridge.calls, 'verified': bridge.verified, 'uncertain': bridge.unclear,
+                             'refused': bridge.refused},
+            'spotify': {'adds_landed': api.adds, 'calls': dict(api.calls)},
+            'twitch_rewards': {'writes': twitch.writes, 'reads': twitch.reads, 'changed': len(twitch.applied),
+                               'changed_twice': sum(len(v) > 1 for v in list(twitch.applied.values()))},
+            'status_lines': dict(statuses),
+            'blocklist': {'rules': args.rules, 'load_seconds': round(rules_seconds, 2),
+                          'miss_lookup_us': round(match_us, 2)},
+            'chat_command_ms': {k: spread(v[:]) for k, v in chat_ms.items()},
+            'stalls': hitches[:],
+            'garbage_collection': {f'gen{k}': {'runs': v[0], 'longest_ms': round(v[1], 1)}
+                                   for k, v in collections.items()},
+            'idle_spells': idle[:], 'start': baseline_entry, 'checkpoints': dict(checkpoints), 'events': events[:]}
+
     window.auto_queue.start()
-    began = time.monotonic()
+    began, began_ns = time.monotonic(), time.perf_counter_ns()
+    record.about.update(spindle_version=__version__,
+                        started_utc=datetime.now(timezone.utc).isoformat(timespec='seconds'))
     baseline_entry = measure('start')
+    record.collected = collected
+    record.save()
     timers = []
     for interval, slot, kind in ((TICK_MS, tick, Qt.TimerType.PreciseTimer), (500, step, Qt.TimerType.CoarseTimer),
                                  (1000, watch_stop, Qt.TimerType.CoarseTimer)):
@@ -947,7 +1118,8 @@ def run(args, out: Path, data: Path) -> int:
     feeds = [guarded(name, work) for name, work in (
         ('soak-chat', chat_feed), ('soak-spotify-player', spotify_player), ('soak-apple-player', apple_player),
         ('soak-faults', fault_feed), ('soak-points', points_feed), ('soak-export', export_watch),
-        ('soak-metrics', sampler), ('soak-idle', idle_watch), ('soak-watchdog', watchdog))]
+        ('soak-metrics', sampler), ('soak-idle', idle_watch), ('soak-watchdog', watchdog),
+        ('soak-record', lambda: record.pump(stop)))]
     for thread in feeds:
         thread.start()
     app.exec()
@@ -957,32 +1129,38 @@ def run(args, out: Path, data: Path) -> int:
     stop.set()
     for timer in timers:
         timer.stop()
-    for thread in feeds:
-        thread.join(15)
+    record.soon()                       # its thread is waiting for the next pass
+    for threads, seconds in ((feeds, 15), (checkpoint_threads, 120)):       # a trace snapshot takes a while
+        for thread in threads:
+            thread.join(seconds)
+            if thread.is_alive():       # it stopped working at some point, so what it checks was not checked
+                problem(f'{thread.name} did not end within {seconds} s')
+    record.save()                       # all of it is on disk before anything below can go wrong
     gc.callbacks.remove(gc_watch)
     check_no_double_add()
     final = measure('end')
     window.close()
     app.processEvents()
     folder = export_dir / 'Spindle export'
-    for name in ('now_playing.txt', 'queue.txt'):
-        path = folder / name
-        if path.exists() and path.read_text(encoding='utf-8').strip():
+    not_exercised = []
+    for name in ('now_playing.txt', 'queue.txt', 'requester.txt'):
+        text = settled_text(folder / name)
+        if text is None:
+            not_exercised.append(f'{name} after closing: it could not be read')
+        elif text.strip():
             problem(f'{name} was not blanked when Spindle closed')
-    n = used[0]
-    (out / 'ticks.bin').write_bytes(ticks[:n].tobytes())
-    (out / 'phases.bin').write_bytes(phases[:n].tobytes())
     samples_file.close()
 
-    stamps = ticks[:n]
+    n = record.used
+    stamps = record.ticks[:n]
     late, corrected, missed = lateness(stamps)
     by_phase = {}
     names = {v: k for k, v in PHASES.items()}
-    for value, phase in zip(late, phases[1:n]):
+    for value, phase in zip(late, record.phases[1:n]):
         by_phase.setdefault(names.get(phase, '?'), []).append(value)
     by_hour = {}
     for value, stamp in zip(late, stamps[1:]):
-        by_hour.setdefault(f'hour {int((stamp / 1e9 - began) / 3600 * fast) + 1}', []).append(value)
+        by_hour.setdefault(f'hour {int((stamp - began_ns) / 3600e9 * fast) + 1}', []).append(value)
     with store.lock:
         states = [dict(zip(('provider', 'status', 'outcome', 'count'), row)) for row in store.conn.execute(
             'SELECT provider, status, delivery_outcome, COUNT(*) FROM song_requests GROUP BY 1, 2, 3')]
@@ -994,7 +1172,19 @@ def run(args, out: Path, data: Path) -> int:
     if twice:
         problem(f'{twice} requests are tied to more than one redemption')
 
-    complete = not stopped_early[0] and plan['finishing'] and ran_minutes >= args.minutes
+    # A check that had nothing to look at proves nothing, so the run does not count as finished.
+    exercised = {'chat requests': stats['song_requests'], 'redemptions': stats['redemptions'],
+                 'reward decisions': twitch.writes, 'adds to Apple Music': bridge.calls,
+                 'looks for a double add': stats['double_add_checks'], 'reads of the exported files':
+                 stats['export_checks'], 'interface ticks': len(late), 'samples': len(samples)}
+    if args.minutes > PERIOD:
+        exercised.update({'adds to Spotify': api.adds, 'Disconnect and delete': stats['deletes']})
+    not_exercised += [name for name, times in exercised.items() if not times]
+    not_exercised += [f'checkpoint {point:g}' for point in CHECKPOINTS
+                      if point <= args.minutes and f'{point:g}' not in checkpoints]
+    if record.lost:
+        not_exercised.append(f'{record.lost} interface ticks: there was no room left for them')
+    complete = not stopped_early[0] and plan['finishing'] and ran_minutes >= args.minutes and not not_exercised
     after_hour = [x for x in samples if x['minute'] >= 60]
 
     def at(point, key):
@@ -1038,44 +1228,28 @@ def run(args, out: Path, data: Path) -> int:
         'problems': len(problems), 'exceptions': len(counters.exceptions), 'network_attempts': counters.network_blocked,
         'spotify_calls_during_retry_after': api.early_calls, 'twitch_calls_during_rate_limit': twitch.early,
         'requests_tied_to_two_redemptions': twice}
+    correct = not any(correctness.values())
+    source = still(ROOT, record.about['source'])
+    verdict, code = judge(complete, correct, source)
     summary = {
-        'kind': 'trace run: not for the targets' if args.trace else 'measured run',
-        'source_only': 'Runs this source tree, not the packaged Spindle.exe.',
-        'spindle_version': __version__, 'python': platform.python_version(), 'windows': platform.version(),
-        'cpu': platform.processor(), 'logical_processors': os.cpu_count(), 'heap': soak_ui.heap_kind(),
-        'seed': args.seed, 'fast': fast, 'planned_minutes': args.minutes, 'ran_minutes': round(ran_minutes, 2),
-        'started_utc': datetime.fromtimestamp(time.time() - (time.monotonic() - began), timezone.utc)
-        .isoformat(timespec='seconds'),
-        'complete': complete, 'stopped_early': stopped_early[0],
+        **record.about, 'source': source, 'verdict': verdict, **collected(), 'ran_minutes': round(ran_minutes, 2),
+        'complete': complete, 'stopped_early': stopped_early[0], 'not_exercised': not_exercised,
         'correctness': correctness, 'targets': targets, 'gpu': 'not measured: offscreen rendering uses no GPU',
-        'problems': problems, 'exceptions': counters.exceptions[:20], 'network_stacks': counters.network_stacks,
-        'qt_messages': counters.qt,
-        'workload': stats, 'refusals': dict(sorted(refusals.items(), key=lambda kv: -kv[1])),
-        'apple_bridge': {'calls': bridge.calls, 'verified': bridge.verified, 'uncertain': bridge.unclear,
-                         'refused': bridge.refused},
-        'spotify': {'adds_landed': api.adds, 'calls': api.calls},
-        'twitch_rewards': {'writes': twitch.writes, 'reads': twitch.reads, 'changed': len(twitch.applied),
-                           'changed_twice': sum(len(v) > 1 for v in twitch.applied.values())},
-        'requests_by_state': states, 'redemptions_by_state': ledger, 'status_lines': statuses,
-        'blocklist': {'rules': args.rules, 'load_seconds': round(rules_seconds, 2),
-                      'miss_lookup_us': round(match_us, 2)},
-        'chat_command_ms': {k: spread(v) for k, v in chat_ms.items()},
+        'requests_by_state': states, 'redemptions_by_state': ledger,
         'interface_late_ms': {
             'method': 'gap between ticks minus 20 ms; corrected adds back the ticks a stall swallowed',
             'all': late_all, 'corrected': spread(corrected), 'missed_intervals': missed,
             'over_50_ms': sum(v > 50 for v in late), 'over_100_ms': sum(v > 100 for v in late),
             'by_phase': {k: spread(v) for k, v in sorted(by_phase.items())},
             'by_hour': {k: spread(v) for k, v in sorted(by_hour.items())}},
-        'stalls': hitches, 'garbage_collection': {f'gen{k}': {'runs': v[0], 'longest_ms': round(v[1], 1)}
-                                                  for k, v in collections.items()},
-        'idle_cpu_percent_of_one_core': {k: spread(v) for k, v in idle_by.items()}, 'idle_spells': idle,
-        'start': baseline_entry, 'checkpoints': checkpoints, 'end': final, 'events': events}
-    (out / 'summary.json').write_text(json.dumps(summary, indent=2, default=str), encoding='utf-8')
+        'idle_cpu_percent_of_one_core': {k: spread(v) for k, v in idle_by.items()}, 'end': final,
+        'recording': {'ticks_not_kept': record.lost, 'longest_pass_ms': round(record.longest_pass_ms, 1)}}
+    record.finish(summary)
+    record.close()
     shutil.rmtree(data, ignore_errors=True)
-    correct = not any(correctness.values())
-    verdict = ('INCOMPLETE' if not complete else 'CORRECT' if correct else 'FAILED')
-    print(verdict, json.dumps({'correctness': correctness, 'targets': targets}, indent=1), flush=True)
-    return 3 if not complete else 0 if correct else 1
+    print(verdict, json.dumps({'source': source, 'not_exercised': not_exercised, 'correctness': correctness,
+                               'targets': targets}, indent=1), flush=True)
+    return code
 
 
 if __name__ == '__main__':

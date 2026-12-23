@@ -94,7 +94,8 @@ _psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PMC), w
 def memory_mb():
     c = _PMC()
     c.cb = ctypes.sizeof(c)
-    _psapi.GetProcessMemoryInfo(_k32.GetCurrentProcess(), ctypes.byref(c), c.cb)
+    if not _psapi.GetProcessMemoryInfo(_k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+        raise OSError('Windows gave no memory figures.')            # 0 MB would meet every limit
     return c.PrivateUsage / 1048576, c.WorkingSetSize / 1048576
 
 
@@ -176,7 +177,8 @@ def thread_names():
 
 def handle_count():
     n = ctypes.c_ulong()
-    _k32.GetProcessHandleCount(ctypes.c_void_p(_k32.GetCurrentProcess()), ctypes.byref(n))
+    if not _k32.GetProcessHandleCount(ctypes.c_void_p(_k32.GetCurrentProcess()), ctypes.byref(n)):
+        raise OSError('Windows gave no handle count.')
     return n.value
 
 
@@ -257,7 +259,17 @@ def guard_network(counters):
 
 
 def guard_exceptions(counters):
+    """Count every unhandled exception, and every error Spindle caught and only logged."""
+    import logging
     import traceback
+
+    class Logged(logging.Handler):
+        def emit(self, record):
+            text = self.format(record)
+            print(text, file=sys.stderr, flush=True)
+            if record.levelno >= logging.ERROR:
+                counters.exception(f'logged by {record.name}: {text}')
+    logging.getLogger().addHandler(Logged(logging.WARNING))
 
     def hook(kind, value, tb):
         counters.exception(''.join(traceback.format_exception(kind, value, tb)))

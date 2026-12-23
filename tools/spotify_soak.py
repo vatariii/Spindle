@@ -21,7 +21,13 @@ What it checks:
 - no Web API call arrives while Spotify has asked Spindle to wait;
 - no outbound network connection, no unhandled exception;
 - every Spotify request is gone after each Disconnect and delete;
-- memory, threads, handles and interface responsiveness over time (samples.jsonl, summary.json).
+- memory, threads, handles and interface responsiveness over time (samples.jsonl, summary.json). The
+  interface tick is timed with time.perf_counter; until 23 December 2026 it was time.monotonic, which
+  steps by about 15.6 ms on Windows, so older lateness figures are only that exact.
+
+Verdict and exit code: PASS 0 (every check ran and holds, and app.py and spindle/ were those of the
+commit named in summary.json), FAIL 1, INCOMPLETE 3 (stopped early, or a check had nothing to look at:
+"not_exercised"), CHANGED TREE 4 (as PASS, but the app's files were not those of the commit).
 
 Safety: LOCALAPPDATA points at a fresh folder under --out (the real data folder is never opened);
 Twitch is never started; Apple Music is a fake bridge and a fake catalog; outbound connections are
@@ -48,6 +54,7 @@ sys.path[:0] = [str(ROOT), str(HERE)]
 
 import soak_ui  # noqa: E402  (process metrics and the network and exception guards)
 import spotify_sim  # noqa: E402
+from source_state import judge, source_state, still  # noqa: E402
 
 PLAY_SPEED = 3                  # simulated playback runs this many times faster than real time
 CHAT_SECONDS = (25, 70)         # a chat line every 25 to 70 s
@@ -77,7 +84,10 @@ def main():
         SWITCH_EVERY, APPLE_FOR, DELETE_EVERY = (x / args.fast for x in (SWITCH_EVERY, APPLE_FOR, DELETE_EVERY))
     spotify_sim.refuse_if_frozen()
     out = Path(args.out)
+    if (out / 'summary.json').exists():     # if this run broke, that one would read as its result
+        raise SystemExit(f'{out} holds the result of an earlier run: choose a new folder.')
     out.mkdir(parents=True, exist_ok=True)
+    source = source_state(ROOT)
     data = out / 'data'
     if data.exists():
         shutil.rmtree(data)
@@ -311,7 +321,7 @@ def main():
             if ok:
                 plan['back_at'] = now + APPLE_FOR
             else:
-                plan['switch_at'] = now + 60        # something unresolved: try again in a minute
+                plan['switch_at'] = now + 60 / args.fast       # something unresolved: try again in a minute
         elif plan['back_at'] is not None and now >= plan['back_at']:
             ok, why = music.switch_to('spotify')
             checks['switches' if ok else 'switches_refused'] += 1
@@ -319,7 +329,7 @@ def main():
             if ok:
                 plan['back_at'], plan['switch_at'] = None, now + SWITCH_EVERY
             else:
-                plan['back_at'] = now + 60
+                plan['back_at'] = now + 60 / args.fast
         if now >= plan['delete_at'] and plan['back_at'] is None:
             check_no_double_add()
             result = music.disconnect_and_delete()
@@ -339,17 +349,19 @@ def main():
             else:
                 checks['deletes_refused'] += 1
                 note(f'delete refused: {result[:120]}')
-                plan['delete_at'] = now + 30
+                plan['delete_at'] = now + 30 / args.fast
 
     # ---- measurements ----------------------------------------------------------------------
     samples = []
     lateness = []           # (minute, ms late) of the interface tick
-    expected = [time.monotonic() + TICK_MS / 1000]
+    # Not time.monotonic: on Windows it steps by about 15.6 ms.
+    tick_began = time.perf_counter() - (time.monotonic() - began)
+    expected = [time.perf_counter() + TICK_MS / 1000]
 
     def tick():
-        now = time.monotonic()
+        now = time.perf_counter()
         late = (now - expected[0]) * 1000
-        lateness.append((round((now - began) / 60, 3), round(max(late, 0.0), 1)))
+        lateness.append((round((now - tick_began) / 60, 3), round(max(late, 0.0), 1)))
         expected[0] = now + TICK_MS / 1000
 
     def sample():
@@ -407,10 +419,29 @@ def main():
     responsiveness = {f'hour {h + 1}': {'ticks': len(v), 'p50_ms': soak_ui.pct(v, 50), 'p99_ms': soak_ui.pct(v, 99),
                                         'max_ms': max(v), 'over_100ms': sum(x > 100 for x in v)}
                       for h, v in sorted(hourly.items())}
+    planned = args.minutes * 60
+    exercised = {'Spotify requests from chat': checks['chat'].get('!sr', 0) + checks['chat'].get('!sr link', 0),
+                 'adds to Spotify': api.adds, 'looks for a double add': checks['double_add_checks'],
+                 'interface ticks': len(lateness)}
+    if planned >= 1.5 * SWITCH_EVERY:
+        exercised['switches'] = checks['switches']
+    if planned >= 1.5 * DELETE_EVERY:
+        exercised['Disconnect and delete'] = checks['deletes']
+    not_exercised = [name for name, times in exercised.items() if not times]
+    stopped_early = stop_file.exists()
+    complete = not stopped_early and time.monotonic() >= end and not not_exercised
+    correct = not problems and not api.early_calls and not counters.network_blocked and not counters.exceptions
+    source = still(ROOT, source)
+    word, code = judge(complete, correct, source)
+    verdict = {'CORRECT': 'PASS', 'FAILED': 'FAIL'}.get(word, word)
+    clock = time.get_clock_info('perf_counter')
     summary = {
+        'verdict': verdict, 'source': source, 'not_exercised': not_exercised,
+        'tick_clock': {'name': 'time.perf_counter', 'implementation': clock.implementation,
+                       'resolution_s': clock.resolution},
         'started': datetime.fromtimestamp(time.time() - (time.monotonic() - began)).isoformat(timespec='seconds'),
         'minutes': round((time.monotonic() - began) / 60, 1), 'planned_minutes': args.minutes, 'fast': args.fast,
-        'warmup_minutes': args.warmup, 'stopped_early': stop_file.exists(),
+        'warmup_minutes': args.warmup, 'stopped_early': stopped_early,
         'problems': problems[:50], 'problem_count': len(problems),
         'early_calls_during_a_wait': api.early_calls,
         'network_blocked': counters.network_blocked, 'network_stacks': counters.network_stacks,
@@ -431,11 +462,10 @@ def main():
     window.session.shutdown()
     window.store.close()
     shutil.rmtree(data, ignore_errors=True)
-    verdict = 'PASS' if not problems and not api.early_calls and not counters.network_blocked \
-        and not counters.exceptions else 'FAIL'
     print(verdict, json.dumps({k: summary[k] for k in ('minutes', 'problem_count', 'early_calls_during_a_wait',
-                                                       'network_blocked', 'exception_count')}), flush=True)
-    os._exit(0 if verdict == 'PASS' else 1)
+                                                       'network_blocked', 'exception_count', 'not_exercised',
+                                                       'source')}), flush=True)
+    os._exit(code)
 
 
 if __name__ == '__main__':
