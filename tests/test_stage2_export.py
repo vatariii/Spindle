@@ -91,7 +91,15 @@ def out(folder):
 
 
 def read(folder, name):
-    return (out(folder) / name).read_text(encoding='utf-8')
+    """As a reader such as OBS does it: Windows refuses to open a file in the instant it is replaced, so again."""
+    end = time.monotonic() + 5
+    while True:
+        try:
+            return (out(folder) / name).read_text(encoding='utf-8')
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.005)
 
 
 def state_of(folder):

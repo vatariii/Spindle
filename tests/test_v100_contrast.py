@@ -390,9 +390,11 @@ def test_a_change_reaches_a_dashboard_in_the_tray(qapp, stage):
     assert ground in win.stats_page.styleSheet() and ground in win.rail.styleSheet()
 
 
-def test_a_change_never_takes_the_focus_or_animates(qapp, stage):
+def test_a_change_never_takes_the_focus_or_animates(qapp, stage, monkeypatch):
     from spindle.gui.anim import MOTION
     win = stage.win
+    # A cover's colours that come late, from their worker, do fade in. Here only the change itself counts.
+    monkeypatch.setattr(win.atmosphere, 'set_album', lambda *_a: None)
     MOTION.set_preference('off')                                 # motion allowed: a contrast change still jumps
     try:
         win.open_mini()

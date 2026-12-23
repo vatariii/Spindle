@@ -262,9 +262,10 @@ stage3_soak.Record.save = held""")
     assert not (out / 'crash.txt').exists(), said
     ticks, _, summary = read(out)
     assert 'correctness' in summary and summary['interface_late_ms']['all']['n'] == len(ticks) - 1
-    # And the clock is really a fine one: with time.monotonic every gap is a multiple of 15.625 ms.
+    # And the clock is really a fine one: with time.monotonic every gap is a multiple of 15.625 ms, so one that
+    # is not is enough (a busy PC makes many that are).
     gaps = [(b - a) / 1e6 for a, b in zip(ticks, ticks[1:])]
-    assert sum(min(g % 15.625, 15.625 - g % 15.625) > 1 for g in gaps) > len(gaps) / 2
+    assert any(min(g % 15.625, 15.625 - g % 15.625) > 1 for g in gaps), gaps
 
 
 def test_a_killed_run_keeps_its_raw_values(tmp_path):
