@@ -1785,6 +1785,7 @@ class SpindleWindow(QMainWindow):
         else:
             self.log(f'Requests now go to {name}. Requests for {previous.profile.display_name} wait here until '
                      f'you switch back.')
+        self.points.follow_reward()     # Channel Points: Twitch is asked for redemptions only with Apple Music
         self._apply_provider_diagnostics()
         self.refresh_queue(unseen_too=True)
         self._update_numbers()

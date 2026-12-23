@@ -240,9 +240,12 @@ class ChannelPointsSection:
         # Unknown (not connected yet) shows the button too: with the permission already given,
         # signing in again is skipped and the saved login is used.
         refused = points is not None and points.permission_refused      # taken back since it connected
-        self.allow_button.setVisible(on and (granted is None or refused or not has_scope(granted, points_scope(s))))
+        allow = on and (granted is None or refused or not has_scope(granted, points_scope(s)))
+        self.allow_button.setVisible(allow)
+        # Twitch refused something other than the permission: a new connection asks it again.
+        turned_off = on and not allow and state is not None and state.state == 'disabled'
         self.reconnect_button.setVisible(client is not None and getattr(client, 'running', False)
-                                         and on != applied)
+                                         and (on != applied or turned_off))
         connected = account is not None
         for widget in (self.load_button, self.create_button, self.cost):
             widget.setVisible(on)
@@ -284,6 +287,8 @@ class ChannelPointsSection:
             return
         self.settings.channel_points_enabled = bool(on)
         self._save()
+        if on and self._points() is not None:
+            self._points().follow_reward()      # it may have connected while this was off
         self.refresh()
 
     def _toggle_refund(self, on):
