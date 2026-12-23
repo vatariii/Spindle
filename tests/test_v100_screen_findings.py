@@ -361,6 +361,66 @@ def test_why_a_request_waits_is_in_its_name(window, qapp):  # noqa: F811
     assert inspector.reason.text() in inspector.reason.accessibleName()
 
 
+# ------------------------------------------------------------------ A3 and the comment while saving
+
+@pytest.fixture
+def saving(qapp, tmp_path, monkeypatch):
+    """A support dialog whose save waits for ``go``. ``written`` is what each save was given."""
+    from spindle import support_bundle as sb
+    from spindle.gui.support import SupportBundleDialog
+    go, written = threading.Event(), []
+
+    def write(destination, _payload, comment, **_):
+        written.append(comment)
+        assert go.wait(10)
+        return tmp_path / 'mine.zip'
+    monkeypatch.setattr(sb, 'write_bundle', write)
+    dialog = SupportBundleDialog(sb.collect, choose_path=lambda *_: '')
+    dialog.show()
+    dialog.activateWindow()
+    until(dialog.isActiveWindow)
+    dialog.save_button.setFocus()
+    assert dialog.save_button.hasFocus()
+
+    def finish():
+        go.set()
+        until(lambda: not dialog.saving)
+    yield SimpleNamespace(dialog=dialog, written=written, finish=finish, path=tmp_path / 'mine.zip')
+    go.set()
+    until(lambda: not dialog.saving)
+    dialog.close()
+    dialog.deleteLater()
+
+
+def test_a_finished_save_does_not_take_the_focus_back(saving):
+    dialog = saving.dialog
+    assert dialog.save_to(saving.path)
+    chosen = dialog.cancel_button if dialog.focusWidget() is not dialog.cancel_button else dialog.preview
+    chosen.setFocus()
+    saving.finish()
+    assert dialog.focusWidget() is chosen
+
+
+def test_a_finished_save_gives_the_focus_back_when_nobody_moved_it(saving):
+    dialog = saving.dialog
+    assert dialog.save_to(saving.path)
+    assert not dialog.save_button.hasFocus()
+    saving.finish()
+    assert dialog.save_button.hasFocus()
+
+
+def test_the_comment_cannot_change_while_it_is_being_saved(saving):
+    dialog = saving.dialog
+    QTest.keyClicks(dialog.comment, 'before')
+    assert dialog.save_to(saving.path)
+    dialog.comment.setFocus()
+    QTest.keyClicks(dialog.comment, ' and during')
+    saving.finish()
+    assert saving.written == [dialog.comment_text()] == ['before'] and 'before' in dialog.preview_text()
+    QTest.keyClicks(dialog.comment, ' and after')
+    assert dialog.comment_text() == 'before and after'      # and it can be changed for the next save
+
+
 # ------------------------------------------------------------------ A5: an earlier song's requester
 
 def test_added_by_you_never_names_the_viewer_before(window, qapp):  # noqa: F811

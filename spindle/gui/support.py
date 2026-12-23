@@ -98,6 +98,7 @@ class SupportBundleDialog(QDialog):
         self.saving = False
         self._closing = False
         self._refocus = False
+        self._waiting_focus = None      # where Qt put the focus while Save, which had it, is disabled
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
         self._written.connect(self._save_done, Qt.ConnectionType.QueuedConnection)
@@ -216,6 +217,8 @@ class SupportBundleDialog(QDialog):
         self._stop = stop = threading.Event()
         self._refocus = self.save_button.hasFocus()
         self.save_button.setEnabled(False)
+        self._waiting_focus = self.focusWidget()
+        self.comment.setReadOnly(True)      # what is shown stays what is being saved
         self._say('Saving…', None)
         payload, comment = self.payload, self.comment_text()
 
@@ -237,7 +240,8 @@ class SupportBundleDialog(QDialog):
     def _save_done(self, path, problem: str):
         self.saving = False
         self.save_button.setEnabled(True)
-        if self._refocus:
+        self.comment.setReadOnly(False)
+        if self._refocus and self.focusWidget() is self._waiting_focus:     # nobody has moved it since
             self.save_button.setFocus(Qt.FocusReason.OtherFocusReason)      # back where the keyboard was
         closing, self._closing = self._closing, False
         if path is None:
