@@ -3,10 +3,10 @@
 Everything Spindle ships is built by one script, `tools/build_candidate.py`: a release, the main
 branch's preview and the Stage 3 check in CI. This page is the runbook for it.
 
-**State of this page:** the zip path has been built and inspected on a development PC. The installer
-script has never been compiled or run: Inno Setup is not installed there. The CI job described
-below is written to do both on a throwaway machine, and has not run yet. No package has been
-started, signed or published.
+**State of this page:** the zip has been built, inspected and started on a development PC. The installer
+has been compiled and tried only by the CI job described below, on its throwaway machine: Inno Setup
+is not installed on the development PC. No package has been signed or published. The results for one
+exact package belong in its evidence, not here.
 
 ## Build
 
@@ -178,10 +178,9 @@ a new folder. Never patch a built package: its checksums and manifest would no l
 
 ## Not verified yet
 
-- The installer: compiling it, installing, upgrading, uninstalling.
-- Starting the packaged app, and seeing the version and commit in its About and support bundle.
-  They were read from the package's files instead.
+- The installer on a person's own Windows account, with the screens it shows, and an upgrade with a
+  real 0.9.0 folder beside it.
+- Starting an installed copy, and seeing the version and commit in its About and support bundle.
 - Real signing.
-- The CI jobs.
 - Whether Spindle's own licence should be included: there is no `LICENSE` in the repository. The
   build packages one as `LICENSE.txt` once the owner adds it.
