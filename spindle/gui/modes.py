@@ -974,6 +974,7 @@ class Compact(QWidget):
 
     def hideEvent(self, event):
         self.change.finish()            # nothing animates for a hidden player
+        self.field.release_images()     # nor is its background kept; showing it builds it before the first frame
         super().hideEvent(event)
 
     def mousePressEvent(self, event):
