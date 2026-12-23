@@ -287,7 +287,7 @@ EXPORT_BOOLS = ('export_enabled', 'export_rights_confirmed', 'export_progress', 
 _SETTING_INT = Int(-1, 10 ** 6)
 _COUNT = Int(0, 10 ** 9)
 
-APP_SPEC = Section((('version', Token(_VERSION, 32)), ('build', Token(r'^(unknown|[0-9a-f]{7,40})$', 40)),
+APP_SPEC = Section((('version', Token(_VERSION, 32)), ('build', Token(r'^(development|unknown|[0-9a-f]{40})$', 40)),
                     ('frozen', Bool()), ('python', Token(_VERSION, 16))))
 PLATFORM_SPEC = Section((
     ('os', Enum(('windows', 'macos', 'linux', 'other'))),
@@ -500,14 +500,9 @@ def _version(value) -> str:
 
 def collect_app() -> dict:
     from . import __version__
-    try:
-        from . import _build    # baked by a release build: BUILD_SHA = '<git sha>'
-        build = getattr(_build, 'BUILD_SHA', '')
-    except ImportError:
-        build = ''
-    build = build.lower() if isinstance(build, str) and re.fullmatch(r'[0-9a-fA-F]{7,40}', build) else 'unknown'
+    from .build_info import build_id
     version = __version__ if re.fullmatch(_VERSION, __version__ or '') else '0'
-    return {'available': True, 'version': version, 'build': build, 'frozen': bool(getattr(sys, 'frozen', False)),
+    return {'available': True, 'version': version, 'build': build_id(), 'frozen': bool(getattr(sys, 'frozen', False)),
             'python': _version(platform.python_version())}
 
 

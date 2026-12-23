@@ -6,6 +6,7 @@ from PySide6.QtGui import QGuiApplication, QPainter
 from PySide6.QtWidgets import QDialog, QLabel, QScrollArea, QWidget
 
 from .. import __version__
+from ..build_info import build_line
 from . import brand
 from .settings_form import CoreSettingsForm
 from .widgets import Panel, button, clear_scroll, hbox, rule, text, vbox
@@ -168,6 +169,7 @@ class AboutDialog(QDialog):
         names.addWidget(WordmarkLabel(28))
         names.addWidget(text(f'Twitch song requests for Apple Music and Spotify · version {__version__}',
                              'small', 'muted', wrap=True))
+        names.addWidget(text(build_line(), 'small', 'muted', wrap=True, selectable=True))
         head.addLayout(names, 1)
         outer.addLayout(head)
         outer.addSpacing(6)

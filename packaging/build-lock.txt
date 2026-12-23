@@ -1,0 +1,30 @@
+# The exact versions a Spindle package is built with, on Python 3.12 (x64) for Windows. requirements.txt
+# says what Spindle works with; tools/build_candidate.py refuses to build when the installed
+# versions differ from these. Everything a package bundles must be named here.
+altgraph==0.17.5
+certifi==2026.11.20
+charset-normalizer==3.5.3
+comtypes==1.5.0
+idna==3.20
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+keyring==25.7.0
+more-itertools==11.2.1
+packaging==26.4
+pefile==2024.8.26
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+PySide6==6.12.0
+PySide6_Addons==6.12.0
+PySide6_Essentials==6.12.0
+PySide6_Pdf==6.12.0.140
+PySide6_WebEngine==6.12.0.140
+pywin32-ctypes==0.2.3
+requests==2.34.2
+setuptools==84.2.1
+shiboken6==6.12.0
+uiautomation==2.0.29
+urllib3==2.8.0
+websockets==16.1.1
+winsdk==1.0.0b10

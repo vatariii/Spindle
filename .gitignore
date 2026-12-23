@@ -12,3 +12,5 @@ __pycache__/
 build/
 dist/
 .env
+# Written by a build into its own copy of a commit, never here.
+spindle/_build.py
