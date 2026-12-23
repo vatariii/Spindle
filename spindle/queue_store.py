@@ -432,11 +432,20 @@ class QueueStore:
         return outcome
 
     @staticmethod
+    def _requests(rows) -> list[Request]:
+        """Rows of one SELECT * as requests. Every delivery step and queue redraw converts the whole
+        line, so the columns a request has are looked up once per result, not once per row."""
+        rows = list(rows)
+        if not rows:
+            return []
+        names = [k for k in rows[0].keys() if k in Request.__dataclass_fields__ and k != 'clean_requested']
+        clean = 'clean_requested' in rows[0].keys()
+        return [Request(clean_requested=clean and bool(row['clean_requested']), **{k: row[k] for k in names})
+                for row in rows]
+
+    @staticmethod
     def _request(row) -> Request:
-        data = dict(row)
-        data['clean_requested'] = bool(data.get('clean_requested', 0))
-        fields = Request.__dataclass_fields__
-        return Request(**{k: v for k, v in data.items() if k in fields})
+        return QueueStore._requests((row,))[0]
 
     def _select(self, where: str, params=(), provider: str | None = None) -> list[Request]:
         if provider is not None:
@@ -444,7 +453,7 @@ class QueueStore:
             params = (*params, provider)
         with self.lock:
             rows = self.conn.execute(f'SELECT * FROM song_requests WHERE {where} ORDER BY id ASC', params).fetchall()
-            return [self._request(row) for row in rows]
+        return self._requests(rows)         # the rows are read: chat and delivery need not wait for this part
 
     def pending(self, provider: str | None = None) -> list[Request]:
         return self._select("status='pending'", provider=provider)

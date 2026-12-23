@@ -346,6 +346,8 @@ class Thumbs(QObject):
         gone = [k for k in self._memory if str(k).startswith(prefix)]
         for key in gone:
             del self._memory[key]
+        if gone:
+            self.ready.emit()       # rows on screen that read the same are not drawn again on their own
         return len(gone)
 
     def request(self, track_ids):

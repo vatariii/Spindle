@@ -998,12 +998,42 @@ class NowPage(QWidget):
         self.hero.fit_text()
         self._changed()
 
-    def set_requests(self, views, earlier):
+    # Drawing that waits while Now is on no screen (another page, minimised, in the tray, or under a
+    # full-screen Listen): what it shows is kept here and drawn once, by draw_unseen(), on return.
+    _requests_unseen = None         # how many of the requests are held for another provider
+    _activity_unseen = None         # the latest entries
+
+    def draw_unseen(self) -> bool:
+        """Draw what changed while Now could not be seen. True if anything had."""
+        held, self._requests_unseen = self._requests_unseen, None
+        entries, self._activity_unseen = self._activity_unseen, None
+        if held is not None:
+            self._draw_requests(held)
+        if entries is not None:
+            self._draw_activity(entries)
+        return held is not None or entries is not None
+
+    def set_requests(self, views, earlier, seen: bool = True):
+        """The queue and Earlier tonight. The lists hold these requests at once, seen or not (so one
+        that was deleted is gone from Now too); laying them out waits until Now can be seen."""
         # Requests held for a provider that is not active wait in Studio's Held tab; Now shows
         # only how many there are, so the thread stays about what plays here.
         held = sum(v.key == 'held' for v in views)
         views = [v for v in views if v.key != 'held']
-        self.thread.set_views(views)
+        self.thread.set_views(views, seen)
+        self._earlier_shown = list(earlier[:3])
+        self.earlier.set_views(self._earlier_now(), seen)
+        if seen:
+            self._requests_unseen = None
+            self._draw_requests(held)
+        else:
+            self._requests_unseen = held
+        self._sync_intake()
+        self._changed()
+
+    def _draw_requests(self, held: int):
+        self.thread.lay_out()
+        views = self.thread.model_.views
         has = bool(views)
         self.thread.setVisible(has)
         self.empty.setVisible(not has)
@@ -1014,22 +1044,33 @@ class NowPage(QWidget):
         self.summary.setVisible(parts)
         self.summary_gap.changeSize(0, 10 if parts else 2, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.up_next_column.invalidate()
-        self._earlier_shown = list(earlier[:3])
         self._show_earlier()
-        self._sync_intake()
-        self._changed()
+
+    def _earlier_now(self):
+        # While the setup guide is open, Up next keeps the room: Earlier tonight waits until it closes.
+        return [] if not self.guide_scroll.isHidden() else self._earlier_shown
 
     def _show_earlier(self):
-        # While the setup guide is open, Up next keeps the room: Earlier tonight waits until it closes.
-        shown = [] if not self.guide_scroll.isHidden() else self._earlier_shown
+        shown = self._earlier_now()
         self.earlier.set_views(shown)
         self.earlier.setFixedHeight(self.earlier.delegate.past_row_height() * len(shown))
         self.earlier_title.setVisible(bool(shown))
 
     ACTIVITY_LINES = 4
 
-    def set_activity(self, entries):
-        """The latest entries, in four lines made once and reused: nothing is rebuilt per event."""
+    def set_activity(self, entries, seen: bool = True):
+        """The latest entries. The setup guide and the notes hear of each one at once."""
+        shown = list(entries[:self.ACTIVITY_LINES])
+        if shown:
+            self._changed(shown[0][1])
+        if seen:
+            self._activity_unseen = None
+            self._draw_activity(shown)
+        else:
+            self._activity_unseen = shown
+
+    def _draw_activity(self, shown):
+        """Four lines made once and reused: nothing is rebuilt per event."""
         if not hasattr(self, '_activity_lines'):
             while self.activity_box.count():
                 item = self.activity_box.takeAt(0)
@@ -1045,9 +1086,6 @@ class NowPage(QWidget):
                 line.hide()
                 self.activity_box.addWidget(line)
                 self._activity_lines.append(line)
-        shown = list(entries[:self.ACTIVITY_LINES])
-        if shown:
-            self._changed(shown[0][1])
         self._activity_empty.setVisible(not shown)
         for n, line in enumerate(self._activity_lines):
             if n < len(shown):

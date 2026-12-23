@@ -360,7 +360,7 @@ class MusicService(QObject):
         window.settings.music_service = APPLE
         window.settings.compaction_pending = True          # cleared once the file is compacted
         window.settings.save()
-        window.refresh_queue()
+        window.refresh_queue(unseen_too=True)
         # The interface's read-only connection is closed while the file is rewritten; it opens again
         # on the next read, which sees the requests already deleted.
         history = getattr(window, 'history', None)

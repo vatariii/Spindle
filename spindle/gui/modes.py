@@ -728,6 +728,12 @@ class ListenWindow(QWidget):
         self._fading.start(1.0, 1.0)        # ends at once, fully shown
         self.unsetCursor()
         self.field.release_images()   # a full-screen background is not kept while Listen is closed
+        self.geometryChanged.emit()   # however it went, it covers nothing now
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.ActivationChange):
+            self.geometryChanged.emit()     # minimised, or behind the dashboard: it may no longer cover it
 
     def moveEvent(self, event):
         super().moveEvent(event)

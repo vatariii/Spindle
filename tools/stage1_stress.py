@@ -64,7 +64,8 @@ def main(argv=None) -> int:
         shutil.rmtree(data, ignore_errors=True)
 
 
-def run(args, out: Path) -> int:
+def run(args, out: Path, probe=None) -> int:
+    """``probe`` (tools/profile_ui.py) is given the window once it is shown, and the time of every tick."""
     import soak_ui
     counters = soak_ui.Counters()
     soak_ui.guard_network(counters)
@@ -98,6 +99,8 @@ def run(args, out: Path) -> int:
     window = ui.SpindleWindow(start_services=False)
     window.resize(1280, 800)
     window.show()
+    if probe is not None:
+        probe.window(window)
     store, engine = window.store, window.engine
     s = window.settings
     s.max_queue, s.max_per_viewer, s.cooldown_seconds = 10_000, 3, 0
@@ -227,6 +230,8 @@ def run(args, out: Path) -> int:
         now = time.perf_counter()
         late.append((now - last[0]) * 1000 - 20)
         last[0] = now
+        if probe is not None:
+            probe.tick(now)
         if done.is_set():
             loop.quit()
 
@@ -288,8 +293,10 @@ def run(args, out: Path) -> int:
     result['clear_pending'] = clears
     result['marked_played'] = played[0]
     result['ui_tick_late_ms'] = {'p50': round(soak_ui.pct(late, 50), 1), 'p95': round(soak_ui.pct(late, 95), 1),
+                                 'p99': round(soak_ui.pct(late, 99), 1),
                                  'max': round(max(late), 1) if late else None, 'ticks': len(late),
-                                 'over_50ms': sum(x > 50 for x in late)}
+                                 'over_30ms': sum(x > 30 for x in late), 'over_50ms': sum(x > 50 for x in late),
+                                 'over_100ms': sum(x > 100 for x in late)}
     result['ui_hitches'] = hitches
 
     # ---- 3. Channel Points: redemptions admitted, replayed, cleared, reconciled.

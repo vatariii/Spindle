@@ -18,7 +18,7 @@ from . import anim, fonts, icons
 from .anim import MOTION
 from .atmosphere import qcolor
 from .covers import placeholder, rounded
-from .data import ACTION_ORDER, action_text, duration_text
+from .data import ACTION_ORDER, action_text, duration_text, runs
 from .theme import TEXT
 
 VIEW_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -133,9 +133,9 @@ class RequestModel(QAbstractListModel):
         old = [v.id for v in self.views]
         new = [v.id for v in views]
         if old == new:
-            self.views = list(views)
-            if views:
-                self.dataChanged.emit(self.index(0), self.index(len(views) - 1))
+            was, self.views = self.views, list(views)
+            for first, last in runs([n for n, (a, b) in enumerate(zip(was, self.views)) if a != b]):
+                self.dataChanged.emit(self.index(first), self.index(last))
             return
         self.beginResetModel()
         self.views = list(views)
@@ -165,6 +165,8 @@ class ThreadDelegate(QStyledItemDelegate):
         self.thumbs = thumbs
         self.compact = compact
         self.past = past
+        self._wrapped = {}          # request id -> (status words, {width: their lines}): rows in the list only
+        self._fixed = None          # (title and artist height, status line height), measured once
 
     DURATION_FROM = 340     # a narrower Up next gives the length's room to the title (the Inspector keeps it)
 
@@ -182,19 +184,40 @@ class ThreadDelegate(QStyledItemDelegate):
         text_h = 10 + QFontMetrics(fonts.font('song_small')).height() + 1 + QFontMetrics(fonts.font('small')).height()
         return max(12 + self._thumb_side() + 8, text_h + 10)
 
+    def status_of(self, v, width) -> list[str]:
+        """The status of one request wrapped to ``width``, measured again only when its words or the
+        width change: a list lays out every row at every change of the queue."""
+        words = now_status(v)[1]
+        kept = self._wrapped.get(v.id)
+        if kept is None or kept[0] != words or len(kept[1]) > 4:      # paint and the row height: two widths
+            kept = self._wrapped[v.id] = (words, {})
+        lines = kept[1].get(width)
+        if lines is None:
+            lines = kept[1][width] = status_lines(words, fonts.font('small'), width)
+        return lines
+
+    def forget_all_but(self, ids):
+        for gone in self._wrapped.keys() - ids:
+            del self._wrapped[gone]             # its words may name a song: not kept after it left
+
+    def row_height(self, v, width: int) -> int:
+        """Title, artist line and status line, as paint() lays them out, or the thumbnail if taller."""
+        if self._fixed is None:
+            from PySide6.QtGui import QFontMetrics
+            fm = QFontMetrics(fonts.font('small'))
+            self._fixed = (10 + QFontMetrics(fonts.font('song')).height() + 1 + fm.height() + 2, fm.lineSpacing())
+        text_h = self._fixed[0] + len(self.status_of(v, width - self._text_left() - 14)) * self._fixed[1]
+        thumb_h = 12 + self._thumb_side() + 12
+        return max(thumb_h, text_h + 10) + (0 if self.compact else 4)
+
+    def row_width(self) -> int:
+        return max(200, self.view.viewport().width())
+
     def sizeHint(self, option, index):
-        v = index.data(VIEW_ROLE)
-        width = max(200, self.view.viewport().width())
+        width = self.row_width()
         if self.past:
             return QSize(width, self.past_row_height())
-        status_w = width - self._text_left() - 14
-        from PySide6.QtGui import QFontMetrics
-        fm = QFontMetrics(fonts.font('small'))
-        lines = len(status_lines(now_status(v)[1], fonts.font('small'), status_w))
-        # Title, artist line and status line, as paint() lays them out, or the thumbnail if taller.
-        text_h = 10 + QFontMetrics(fonts.font('song')).height() + 1 + fm.height() + 2 + lines * fm.lineSpacing()
-        thumb_h = 12 + self._thumb_side() + 12
-        return QSize(width, max(thumb_h, text_h + 10) + (0 if self.compact else 4))
+        return QSize(width, self.row_height(self.view.model_.views[index.row()], width))
 
     def action_rects(self, rect: QRectF, v):
         names = [a for a in ACTION_ORDER if a in v.actions]
@@ -293,7 +316,7 @@ class ThreadDelegate(QStyledItemDelegate):
             from .widgets import tone_color
             p.setPen(tone_color(tk, status_tone(v)))
             status_w = rect.right() - 14 - left
-            for n, part in enumerate(status_lines(now_status(v)[1], fonts.font('small'), status_w)):
+            for n, part in enumerate(self.status_of(v, status_w)):
                 p.drawText(QRectF(left, y + n * fm.lineSpacing(), status_w, fm.lineSpacing()),
                            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), part)
         p.setOpacity(1.0)
@@ -433,18 +456,27 @@ class ThreadView(QListView):
         self._timer.timeout.connect(self._tick)
         self._known = None
         self._keys = {}
+        self._layout_due = False      # rows changed while nobody could see them: see lay_out()
         if thumbs is not None:
             thumbs.ready.connect(self.viewport().update)
         self.selectionModel().currentChanged.connect(
             lambda cur, _prev: self.selected.emit(cur.data(VIEW_ROLE) if cur.isValid() else None))
 
-    def set_views(self, views):
+    def set_views(self, views, seen: bool = True):
+        """Show these requests. With ``seen`` off (the list is on no screen) the model, the selection
+        and what is remembered of each row are current at once; laying the rows out waits for
+        lay_out(), and nothing is animated: on return the rows are simply there."""
+        views = list(views)
+        was = self.model_.views
+        if self._known is not None and views == was and not (seen and self._layout_due):
+            self._sync_timer()
+            return
         ids = [v.id for v in views]
         now = time.monotonic()
         present = set(ids)
         for key in [k for k in self.effects if k[0] not in present]:
             del self.effects[key]                 # effects of requests that left the list
-        if self._known is not None and not MOTION.reduced:
+        if self._known is not None and not MOTION.reduced and seen:
             for v in views:
                 if v.id not in self._known:
                     self.effects[(v.id, 'appear')] = now
@@ -453,14 +485,32 @@ class ThreadView(QListView):
                         self.effects[(v.id, 'confirm')] = now
                     elif v.key == 'look':
                         self.effects[(v.id, 'attention')] = now
-        self._known = set(ids)
+        self._known = present
         self._keys = {v.id: v.key for v in views}
+        due = self._layout_due or ids != [v.id for v in was] or self._height_changed(was, views)
+        self.delegate.forget_all_but(present)
         current = self.currentIndex().data(VIEW_ROLE) if self.currentIndex().isValid() else None
         self.model_.set_views(views)
         if current is not None and current.id in ids:
             self.setCurrentIndex(self.model_.index(ids.index(current.id)))
-        self.doItemsLayout()
+        self._layout_due = due
+        if seen:
+            self.lay_out()
         self._sync_timer()
+
+    def _height_changed(self, was, views) -> bool:
+        """The same requests in the same order: is any row taller or shorter than it was?"""
+        if self.past:
+            return False
+        width = self.delegate.row_width()
+        return any(a != b and self.delegate.row_height(a, width) != self.delegate.row_height(b, width)
+                   for a, b in zip(was, views))
+
+    def lay_out(self):
+        """Place the rows, if they changed in a way that moves them."""
+        if self._layout_due:
+            self._layout_due = False
+            self.doItemsLayout()
 
     def effect_progress(self, request_id, kind) -> float:
         start = self.effects.get((request_id, kind))
@@ -477,12 +527,25 @@ class ThreadView(QListView):
         return any(v.key == 'placing' for v in self.model_.views)
 
     def _expire_effects(self):
-        """Effects end on time, whether or not their row was ever painted."""
+        """Effects end on time, whether or not their row was ever painted. Its row is drawn once more
+        whoever ends it: a redraw of the queue that came before the next frame would otherwise leave
+        the row as its last frame showed it, part of the way in."""
         now = time.monotonic()
         lengths = {'appear': anim.BASE, 'confirm': anim.BASE, 'attention': anim.PULSE * 2}
-        for key, start in list(self.effects.items()):
-            if now - start >= lengths[key[1]] / 1000:
-                del self.effects[key]
+        ended = [key for key, start in self.effects.items() if now - start >= lengths[key[1]] / 1000]
+        for key in ended:
+            del self.effects[key]
+        self._redraw_rows({key[0] for key in ended})
+
+    def _redraw_rows(self, ids):
+        if not ids or self._layout_due or not self.isVisible():
+            return                    # the whole list is drawn when it is laid out or shown
+        viewport = self.viewport()
+        for row, v in enumerate(self.model_.views):
+            if v.id in ids:
+                rect = self.visualRect(self.model_.index(row))
+                if rect.intersects(viewport.rect()):
+                    viewport.update(rect.adjusted(0, 0, 0, 12))     # an appearing row starts 10 px lower
 
     def _sync_timer(self):
         self._expire_effects()
@@ -491,13 +554,17 @@ class ThreadView(QListView):
             self._timer.start()
         else:
             self._timer.stop()
-            self.pulse_phase = 0.0
+            if self.pulse_phase:
+                self.pulse_phase = 0.0          # and no half-grown ring stays where a row was pulsing
+                self._redraw_rows({v.id for v in self.model_.views if v.key == 'placing'})
 
     def _tick(self):
         self._expire_effects()
         if self._placing():
             self.pulse_phase = (self.pulse_phase + 16 / anim.PULSE) % 1.0
-        self.viewport().update()
+        # Only the rows that move: a new request appearing below the fold used to redraw every row on
+        # screen sixty times a second.
+        self._redraw_rows({key[0] for key in self.effects} | {v.id for v in self.model_.views if v.key == 'placing'})
         if not self.effects and not self._placing():
             self._sync_timer()
         elif self.window().isMinimized():
