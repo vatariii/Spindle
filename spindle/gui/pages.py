@@ -1,9 +1,10 @@
 """Activity and Stats pages."""
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRectF, QSize, Qt
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QAbstractItemView, QGridLayout, QListView, QStyledItemDelegate, QWidget
+from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QListView, QSizePolicy, QStyledItemDelegate,
+                               QWidget)
 
 from . import data as requests_data, fonts, icons
 from .atmosphere import qcolor
@@ -94,7 +95,9 @@ class ActivityDelegate(QStyledItemDelegate):
         when, message, kind = index.data(ROLE)
         message = friendly(message)
         width = max(200, self.view.viewport().width() - self._text_left() - 6)
-        lines = min(4, max(1, -(-self.fm.horizontalAdvance(message) // width)))
+        # Measured as it is painted, wrapped between words: a row one line short drops the sentence's end.
+        wrapped = self.fm.boundingRect(QRect(0, 0, width, 4000), int(Qt.TextFlag.TextWordWrap), message)
+        lines = min(4, max(1, -(-wrapped.height() // self.fm.lineSpacing())))
         return QSize(width, lines * self.fm.lineSpacing() + 18)
 
     def paint(self, p, option, index):
@@ -143,6 +146,8 @@ class ActivityPage(QWidget):
         left.addSpacing(8)
         self.filter = Segmented(self.FILTERS, 'all', 'Show')
         self.filter.changed.connect(lambda _v: self.refresh())
+        # Its own height whatever the page has to spare: with no list to take the room, it was stretched.
+        self.filter.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         row = hbox()
         row.addWidget(self.filter)
         row.addStretch(1)
@@ -161,7 +166,8 @@ class ActivityPage(QWidget):
         left.addWidget(self.list, 1)
         self.empty = text('Nothing yet. Requests, deliveries and anything that needs you will be listed here.',
                           'small', 'muted', wrap=True)
-        left.addWidget(self.empty)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        left.addWidget(self.empty, 1)       # in the list's place: the spare room is under its words
         outer.addLayout(left, 1)
         side = Panel()
         side.setMaximumWidth(380)

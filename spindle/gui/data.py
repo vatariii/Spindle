@@ -806,17 +806,21 @@ ACTIVITY_KINDS = {
 }
 ACTIVITY_FILTERS = (('all', 'Everything'), ('requests', 'Requests'), ('delivery', 'Delivery'),
                     ('owner', 'Your decisions'), ('attention', 'Needs attention'))
-_OWNER_WORDS = (' marked played', ' marked removed', ' marked resolved', 'cleared ', 'goes back in line at your request',
-                'was not sent again', 'requests are paused', 'requests are open again', 'sending is paused',
-                'sending resumed')
+# The lines the window logs for the streamer's own actions (ui.py), as whole sentences from the
+# start of the line. Song titles, viewers' words, a service's wait and an error can hold the same
+# words further in ("Cleared Skies", "sending paused for 30 s"): those are not a decision.
+_OWNER_LINES = re.compile(
+    r'Request #\d+ (?:marked (?:played|removed|resolved)|was not sent again|goes back in line at your request)\.'
+    r'|Cleared \d+ waiting requests?\.'
+    r'|Requests are open again\.|Requests are paused: new requests in chat are refused\.'
+    r'|Sending requests is on\.|Sending paused: requests are taken and wait until you resume\.')
 
 
 def activity_kind(message: str, kind: str) -> str:
     """The kind shown for an activity line: the stored kind, except that the streamer's own
-    decisions (marked played, removed, resolved, cleared, intake paused) are told apart from
-    what Spindle saw happen."""
-    lower = (message or '').lower()
-    if kind in ('info', 'settings', 'confirmed') and any(w in lower for w in _OWNER_WORDS):
+    decisions (marked played, removed, resolved, cleared, requests or sending paused and resumed)
+    are told apart from what Spindle saw happen."""
+    if kind in ('info', 'settings', 'confirmed') and _OWNER_LINES.match(message or ''):
         return 'owner'
     return kind if kind in ACTIVITY_KINDS else 'info'
 
