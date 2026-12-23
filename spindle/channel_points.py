@@ -1203,6 +1203,8 @@ class ChannelPoints:
         return True
 
     def _admit(self, item: Redemption) -> str | None:
+        if self._closing():
+            return None                     # recorded, and neither admitted nor refused: resumed at the next start
         name = item.user_name or 'viewer'
         session = getattr(self.engine, 'session', None)
         refusal = ''
@@ -1237,10 +1239,15 @@ class ChannelPoints:
             return self._reply(item, str(reply), admitted=True)
         if after is not None and after.intake != 'received':
             return None                     # another window admitted or refused it meanwhile
+        if self._closing():
+            return None                     # Spindle closed during the search: that is no reason to refuse it
         text = str(reply or 'Spindle could not take this request.')
         self.ledger.refuse(item.key, text)
         self.reconcile()
         return self._reply(item, text, admitted=False)
+
+    def _closing(self) -> bool:
+        return getattr(self.engine, 'closed', False) is True
 
     def _reply(self, item: Redemption, text: str, *, admitted: bool) -> str:
         reply = f'@{item.user_name} (Channel Points) {text}'

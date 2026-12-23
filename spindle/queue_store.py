@@ -184,6 +184,7 @@ class QueueStore:
         Apple Music one, so the release notes say to go back to 0.8.0, not 0.7.0."""
         self.path = str(path)
         self.lock = RLock()
+        self._closed = False
         self._admission_hooks = threading.local()     # see admission_hook()
         self.backup: Path | None = None     # the copy made before an upgrade, if one was needed
         # A restore that was interrupted is finished or undone from its record before anything opens
@@ -1037,8 +1038,10 @@ class QueueStore:
     def close(self) -> bool:
         """Write the log back into the database file (wal_checkpoint TRUNCATE, result checked) and
         close. Returns True when the log was emptied; False is logged, never hidden: the next start
-        replays the log, so nothing is lost either way."""
+        replays the log, so nothing is lost either way. Closing again does nothing."""
         with self.lock:
+            if self._closed:
+                return self.last_close_checkpoint
             emptied = False
             try:
                 busy, _frames, _done = self.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
@@ -1046,6 +1049,7 @@ class QueueStore:
             except sqlite3.Error:
                 pass
             self.conn.close()
+            self._closed = True
             self.last_close_checkpoint = emptied
             if not emptied:
                 _log.warning('The request database log could not be written back at close; it is replayed at '

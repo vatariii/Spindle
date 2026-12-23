@@ -121,6 +121,7 @@ class ArtworkSession(QObject):
         self._views = []
         self._serial = 0
         self._resolver = None
+        self._closed = False
         self._player = None
         self._sink = None
         self._motion_release = ''     # release whose video is loaded
@@ -412,7 +413,7 @@ class ArtworkSession(QObject):
 
     def _request_motion(self):
         track = self.track
-        if track is None or not track.album or not track.artist:
+        if self._closed or track is None or not track.album or not track.artist:
             return
         if self._from_spotify():
             self._set_status('Cover from Spotify')
@@ -575,6 +576,7 @@ class ArtworkSession(QObject):
     # ------------------------------------------------------------------ lifetime
 
     def shutdown(self):
+        self._closed = True             # no lookup is started again by a cover that changes later
         self._release_timer.stop()
         self._extract_timer.stop()
         if self._resolver is not None:

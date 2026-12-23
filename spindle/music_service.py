@@ -22,7 +22,6 @@ Spotify's own Web API.
 """
 from __future__ import annotations
 
-import threading
 import logging
 from dataclasses import dataclass
 
@@ -173,8 +172,12 @@ class MusicService(QObject):
                 worker._attempt_lock.release()
 
     def close(self) -> None:
-        if self.account is not None:
-            self.account.close()
+        """Spindle is closing. What the account still finishes (a sign-in, a cover) is told to nobody."""
+        account = self.account
+        if account is not None:
+            account.close()
+            account.on_change = lambda: None
+            account.covers.on_ready = None
 
     # What Settings shows ------------------------------------------------------------------
     @property
@@ -367,8 +370,7 @@ class MusicService(QObject):
         if on_done is None:
             return self._finish_delete(report, self._compact_safely())
         self._delete_reports.append((report, on_done))
-        threading.Thread(target=lambda: self.compacted.emit(self._compact_safely()), daemon=True,
-                         name='SpindleCompact').start()
+        window.start_worker(lambda: self.compacted.emit(self._compact_safely()), 'SpindleCompact')
         n = done['deleted']
         self.message = (self._signed_out(unlinked) + f' Deleted {n} Spotify request{"s" if n != 1 else ""} from this '
                         'PC. Cleaning them out of the database file now…')
@@ -434,7 +436,7 @@ class MusicService(QObject):
             outcome = self._compact_safely()
             if outcome.get('compacted') and outcome.get('wal_cleared'):
                 self.compaction_retried.emit()
-        threading.Thread(target=run, daemon=True, name='SpindleCompact').start()
+        self.window.start_worker(run, 'SpindleCompact')
 
     def _compaction_retried(self) -> None:
         self.window.settings.compaction_pending = False

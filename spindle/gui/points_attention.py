@@ -32,6 +32,15 @@ def open_url(url: str) -> None:
     QDesktopServices.openUrl(QUrl(url))
 
 
+def start_worker(ctx, body, name: str) -> None:
+    """Run ``body`` on its own thread, one the window knows about: it may use the request database."""
+    start = getattr(ctx, 'start_worker', None)
+    if start is not None:
+        start(body, name)
+    else:                           # no window around the panel (tests)
+        threading.Thread(target=body, daemon=True, name=name).start()
+
+
 def _feed(ctx):
     return getattr(ctx, 'points_feed', None)
 
@@ -65,6 +74,11 @@ class PointsFeed(QObject):
         points.add_listener(listener)
         self.destroyed.connect(lambda *_a, p=points, f=listener: p.remove_listener(f))
         self._timer.start()
+
+    def stop(self) -> None:
+        """Spindle is closing: the ledger no longer tells this feed anything, and nothing is read again."""
+        self.points.remove_listener(self._listener)
+        self._timer.stop()
 
     def schedule(self) -> None:
         self._timer.start()
@@ -466,7 +480,7 @@ class PointsAttention(Panel):
                 bridge.done.emit(key, decision, result)
             except RuntimeError:
                 pass                        # the window closed meanwhile; the choice is saved or not, as said
-        threading.Thread(target=body, daemon=True, name='Channel Points choice').start()
+        start_worker(self.ctx, body, 'Channel Points choice')
 
     def _done(self, key, decision, result):
         self._busy.discard(key)
