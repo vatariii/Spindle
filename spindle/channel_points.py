@@ -1016,7 +1016,7 @@ class ChannelPoints:
         self._follow_at = None      # Twitch could not do that yet: not asked again before this (monotonic)
         self._follow_asked = False  # ... because Twitch asked to wait, so a new connection waits too
         self._follow_tries = 0
-        self._held = set()          # recorded redemptions waiting to hear whether the stream is live
+        self._held = {}             # recorded redemptions waiting to hear whether the stream is live, in order
         self._held_lock = threading.Lock()
         self._write_refused = False  # Twitch refused the manage permission since the last connection
         self._hold_until = None     # Twitch asked Spindle to slow down: no call about redemptions before this
@@ -1343,7 +1343,7 @@ class ChannelPoints:
         if not refusal and not is_broadcaster and self._live_unknown():
             return self._hold_for_live(item)
         with self._held_lock:
-            self._held.discard(item.key)
+            self._held.pop(item.key, None)
         if not refusal and self.ledger.begin_intake(item.key) > MAX_INTAKE_TRIES:
             refusal = 'Spindle could not process this request.'
         if refusal:
@@ -1388,7 +1388,7 @@ class ChannelPoints:
         """Left as it is recorded, no attempt counted; taken by ``released`` or the next connection."""
         with self._held_lock:
             known = item.key in self._held
-            self._held.add(item.key)
+            self._held[item.key] = True
         if not known:
             self.on_status(f'A Channel Points request from @{item.user_name or "viewer"} waits until Twitch says whether '
                            'the stream is live.')
@@ -1398,7 +1398,7 @@ class ChannelPoints:
         with self._held_lock:
             if not self._held or self._live_unknown():
                 return []
-            keys, self._held = sorted(self._held), set()
+            keys, self._held = list(self._held), {}
         return keys
 
     def _closing(self) -> bool:

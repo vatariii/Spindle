@@ -611,6 +611,39 @@ def test_when_twitch_cannot_say_whether_it_is_live_the_points_go_back(live, monk
     assert any('cannot tell yet' in r and 'points will be returned' in r for r in w.fake.replies)
 
 
+def test_what_waited_for_the_live_state_is_taken_in_the_order_it_came(live):
+    w = live(prefs=settings(live_only=True))
+    for rid in ('zz-first', 'mm-second', 'aa-third'):
+        recorded(w, rid)
+        assert w.points.admit_recorded(key(rid)) is None
+    w.engine.stream_live = True
+    assert w.points.released() == [key('zz-first'), key('mm-second'), key('aa-third')]
+    assert w.points.released() == []
+
+
+@pytest.mark.parametrize('lost', [Response(503, {}), requests.ConnectionError('reset')])
+def test_a_last_look_that_ends_after_the_connection_dropped_refuses_nothing(live, lost):
+    w = live(prefs=settings(live_only=True))
+    recorded(w)
+    client = connect(w)
+    client._watch_connection, client._live_tries = client._connection, twitch.LIVE_TRIES - 1
+
+    def dropped():
+        client._session_id = None                                               # the reading loop, meanwhile
+        client._set_live(None)
+        if isinstance(lost, Exception):
+            raise lost
+        return lost
+    w.fake.script['STREAMS'] = [dropped]
+    client._look_whether_live()
+    assert w.points.admit_recorded(key()) is None and row(w).intake == 'received'   # the next connection may know
+    client._connection += 1                                                     # and it does
+    client._session_id = 'session-2'
+    client._look_whether_live()
+    assert w.points.released() == [key()] and w.points.admit_recorded(key())
+    assert row(w).intake == 'admitted'
+
+
 def test_turning_only_while_live_off_releases_what_waited(live, monkeypatch):
     w = live(prefs=settings(live_only=True))
     w.fake.script['STREAMS'] = [Response(503, {})] * 99

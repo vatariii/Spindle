@@ -763,6 +763,8 @@ class TwitchClient:
     def _live_unanswered(self, exc):
         """Twitch did not say whether the stream is live. Asked again only for paid requests, a few times;
         after that they are answered as chat requests are, and Spindle's own reward returns the points."""
+        if self._session_id is None:
+            return                              # the connection was lost or is being moved: asked again on the next
         self._live_tries += 1
         wait = getattr(exc, 'wait', None)
         if wait is None:
