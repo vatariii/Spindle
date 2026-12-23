@@ -2087,6 +2087,10 @@ class SpindleWindow(QMainWindow):
         self.twitch_state = 'offline'
         self.twitch_connected_at = None
         self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
+        guide = getattr(self, 'guide', None)
+        if guide is not None:
+            guide.twitch_problem = ''       # its last words ("Reconnecting in 5 s.") are no longer true
+            guide.refresh_soon()
         self._status_soon()
 
     def twitch_has_login(self) -> bool:

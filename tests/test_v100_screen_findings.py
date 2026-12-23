@@ -198,6 +198,22 @@ def test_leaving_chat_stops_its_minutes(window, qapp, monkeypatch, leave):  # no
     assert w.connect_button.text() == 'Connect Twitch' and w.connect_button.isEnabled()
 
 
+def test_leaving_while_twitch_reconnects_says_nothing_about_reconnecting(window, qapp, monkeypatch):  # noqa: F811
+    """The guide and Now's notes kept the left connection's last words: "Reconnecting in 5 s." for good."""
+    from spindle import twitch
+    w = window
+    monkeypatch.setattr(twitch, 'forget_saved_login', lambda _client_id: True)
+    w.prefs.setup_guide = 'closed'
+    w.settings.twitch_client_id = w._twitch_id_seen = 'sample'
+    w.twitch = SimpleNamespace(stop=lambda: None, running=True)
+    w.on_status('Twitch disconnected: the network went away. Reconnecting in 5 s.')
+    assert w.guide.signals().twitch == 'reconnecting' and 'Reconnecting in 5 s.' in w.guide.twitch_problem
+    assert w._disconnect_twitch()
+    settle(qapp)
+    assert w.guide.signals().twitch_problem == ''
+    assert not [n.text for n in w.guide.notes() if 'Reconnecting' in n.text]
+
+
 # ------------------------------------------------------------------ screen-3: a credit that comes late
 
 def test_a_credit_that_comes_while_the_song_plays_gets_its_room(window, qapp):  # noqa: F811
