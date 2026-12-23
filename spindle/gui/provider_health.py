@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QGridLayout, QWidget
 
-from .widgets import Dot, button, hbox, text, vbox
+from .widgets import Dot, button, hbox, plain_tip, text, vbox
 
 CONNECTION_WORDS = {
     'connected': 'Connected',
@@ -299,4 +299,4 @@ class ProviderHealthPanel(QWidget):
         self.refresh_row.setVisible(refresh_needed)
         spoken = '; '.join(f'{label}: {value}' for label, value in report.rows)
         self.setAccessibleDescription(f'{report.headline}. {spoken}. {report.remedy}')
-        self.setToolTip('' if not self.compact else '\n'.join(f'{l}: {v}' for l, v in report.rows))
+        self.setToolTip('' if not self.compact else plain_tip('\n'.join(f'{l}: {v}' for l, v in report.rows)))

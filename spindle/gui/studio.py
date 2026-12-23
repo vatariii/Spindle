@@ -16,8 +16,8 @@ from .data import action_text, duration_text, player_of
 from .points_attention import PointsAttention, RequestPointsLine
 from .theme import TEXT
 from .thread import ACTION_LABELS, VIEW_ROLE, RequestModel, request_menu, spoken, status_tone
-from .widgets import (ElidedLabel, Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox, rule,
-                      text, tone_color, vbox)
+from .widgets import (ElidedLabel, Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox,
+                      plain_tip, rule, text, tone_color, vbox)
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230), ('More', 30))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
@@ -251,7 +251,7 @@ class TwoLineLabel(QLabel):
         if value == self._full:
             return
         self._full = value
-        self.setToolTip(value)
+        self.setToolTip(plain_tip(value))
         self.setAccessibleName(value)
         self._fit()
 
@@ -330,7 +330,8 @@ class StudioModel(RequestModel):
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if role == Qt.ItemDataRole.ToolTipRole and index.isValid() and index.row() < len(self.views):
-            return spoken(self.views[index.row()]) + '\nActions: right-click, the Menu key or Shift+F10.'
+            return plain_tip(spoken(self.views[index.row()])
+                             + '\nActions: right-click, the Menu key or Shift+F10.')
         return super().data(index, role)
 
 
@@ -787,7 +788,7 @@ class PlayingLine(QLabel):
         if shown != self.text():
             self.setText(shown)
         cut = (artist, who) != (self.artist, self.who)
-        self.setToolTip(html.escape(self.accessibleName()) if cut else '')
+        self.setToolTip(plain_tip(self.accessibleName()) if cut else '')
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -938,7 +939,7 @@ class Inspector(Panel):
             who = QFontMetrics(bold).elidedText(v.who, Qt.TextElideMode.ElideRight, max(60, room))
             when = f' at {v.created}' if v.created else ''
             shown = f'Requested by <span style="color:{accent}; font-weight:600">{html.escape(who)}</span>{when}'
-            self.who.setToolTip(html.escape(v.who) if who != v.who else '')
+            self.who.setToolTip(plain_tip(v.who) if who != v.who else '')
             self.who.setAccessibleName(f'Requested by {v.who}{when}')
         else:
             shown = 'Added by you in Spindle' if v.who == 'you' else ''

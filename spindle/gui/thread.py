@@ -20,6 +20,7 @@ from .atmosphere import qcolor
 from .covers import placeholder, rounded
 from .data import ACTION_ORDER, action_text, duration_text, runs
 from .theme import TEXT
+from .widgets import plain_tip
 
 VIEW_ROLE = Qt.ItemDataRole.UserRole + 1
 # Apple Music wording, for callers that have no request at hand. Per-request wording (another
@@ -152,8 +153,10 @@ class RequestModel(QAbstractListModel):
             return v
         if role == Qt.ItemDataRole.DisplayRole:
             return v.title
-        if role in (Qt.ItemDataRole.AccessibleTextRole, Qt.ItemDataRole.ToolTipRole):
+        if role == Qt.ItemDataRole.AccessibleTextRole:
             return spoken(v)
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return plain_tip(spoken(v))
         return None
 
 

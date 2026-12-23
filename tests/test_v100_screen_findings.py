@@ -231,3 +231,104 @@ def test_earlier_tonight_has_no_scroll_bar_in_a_contrast_theme(stage):  # noqa: 
         bar = earlier.verticalScrollBar()
         assert bar.maximum() == 0 and not bar.isVisible(), palette
         assert earlier.viewport().height() == earlier.delegate.past_row_height() * rows
+
+
+# ------------------------------------------------------------------ A1: viewer, song and link text in tooltips
+
+@pytest.mark.parametrize('said', [MARKUP, 'Rock & Roll\'s "Own" <3', '&lt;b&gt; as typed'])
+def test_a_tooltip_shows_words_as_they_were_written(qapp, said):
+    from spindle.gui.widgets import ElidedLabel, plain_tip
+    label = ElidedLabel('small', lines=4)
+    label.resize(300, 80)
+    whole = 'Chat message: !sr ' + 'word ' * 80 + said
+    label.setText(whole)
+    assert words_in_tip(label.toolTip()) == whole
+    assert '<img' not in label.toolTip()
+    assert plain_tip('') == '' and plain_tip('Slow Orbit') == 'Slow Orbit'
+    assert words_in_tip(plain_tip(f'{said}\nActions: right-click')) == f'{said}\nActions: right-click'
+    label.deleteLater()
+
+
+def test_no_tooltip_reads_a_song_or_a_name_as_markup(window, qapp):  # noqa: F811
+    """Every place that puts a song's, a viewer's or a reward's words into a tooltip."""
+    from spindle.gui.blocklist_settings import RuleModel, RuleRow
+    from spindle.gui.modes import _elide, fill_recovery_menu
+    from spindle.gui.now import Attribution, TitleLabel
+    from spindle.gui.studio import PlayingLine, TwoLineLabel
+    from spindle.gui.widgets import text
+    from PySide6.QtWidgets import QMenu
+    w, tokens = window, window.tokens
+    long = f'{MARKUP} & {"word " * 60}end'
+    show(qapp, w, 'studio', (1280, 800))
+    rid = add(w, Track(long, 'Mira & <i>Co</i>', long, 222_000, '9'), 'viewer1')
+    w.refresh_queue()
+    v = w._view_for(rid)
+    said = {}
+
+    title = TitleLabel('hero', 56, 32)
+    title.resize(300, 60)
+    title.room = 60
+    title.setText(long)
+    said['title'] = title.toolTip()
+    line = text('')
+    _elide(line, long, 100)
+    said['compact line'] = line.toolTip()
+    asked = Attribution(tokens)
+    asked.resize(200, 40)
+    asked.show()
+    asked.set('viewer', '@' + long, '')
+    said['attribution'] = asked.line.toolTip()
+    two = TwoLineLabel()
+    two.set_full(long)
+    said['delivery step'] = two.toolTip()
+    playing = PlayingLine(tokens)
+    playing.resize(120, 20)
+    playing.show_line(long, '@viewer1')
+    said['playing line'] = playing.toolTip()
+    w.now_page.hero.set_album(long)
+    said['album'] = w.now_page.hero.album.toolTip()
+    for name, model in (('list', w.studio_page.table.model_), ('Up next', w.now_page.thread.model_)):
+        said[name] = model.index(0).data(Qt.ItemDataRole.ToolTipRole)
+        assert long in model.index(0).data(Qt.ItemDataRole.AccessibleTextRole)      # spoken as it is
+    rules = RuleModel()
+    rules.update([RuleRow(('a',), ('a',), long, None)])
+    said['blocklist'] = rules.index(0).data(Qt.ItemDataRole.ToolTipRole)
+    assert rules.index(0).data() == long
+    menu = QMenu()
+    ctx = SimpleNamespace(unresolved_views=lambda: [v], recovery_actions=lambda _v: [])
+    fill_recovery_menu(menu, ctx)
+    said['recovery menu'] = next(a.toolTip() for a in menu.actions() if a.menu() is not None)
+    w.track = Track(long, 'Mira Okafor', 'Low Tide Choir', 222_000, '9')
+    w.open_micro()
+    w.micro_window.refresh()
+    said['micro'] = w.micro_window.title.toolTip()
+
+    for where, tip in said.items():
+        assert long in words_in_tip(tip), where
+        assert '<img' not in tip and '<i>' not in tip, where
+    for widget in (title, line, asked, two, playing, menu):
+        widget.deleteLater()
+
+
+def test_a_shortened_name_with_an_ampersand_is_shown_as_it_is(window, qapp):  # noqa: F811
+    from spindle.gui.studio import PlayingLine
+    line = PlayingLine(window.tokens)
+    line.resize(60, 20)
+    line.show_line("Salt & Smoke's Harbour Orchestra", '@viewer1')
+    assert words_in_tip(line.toolTip()) == "Salt & Smoke's Harbour Orchestra for @viewer1"
+    line.deleteLater()
+
+
+# ------------------------------------------------------------------ A5: an earlier song's requester
+
+def test_added_by_you_never_names_the_viewer_before(window, qapp):  # noqa: F811
+    from spindle.gui.now import Attribution
+    line = Attribution(window.tokens)
+    line.resize(200, 40)
+    line.show()
+    for kind, who in (('you', 'you'), ('none', '')):
+        line.set('viewer', '@' + 'w' * 25, '')
+        assert line.line.toolTip() == '@' + 'w' * 25
+        line.set(kind, who, '')
+        assert line.line.toolTip() == ''
+    line.deleteLater()

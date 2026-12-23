@@ -21,7 +21,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QScrollArea, QSizePolicy, QWidget
 
 from ..channel_points import Decision, PointsStatus, points_status, reward_queue_url
-from .widgets import Panel, button, clear_scroll, flow_row, hbox, text, vbox
+from .widgets import Panel, button, clear_scroll, flow_row, hbox, plain_tip, text, vbox
 
 RELOAD_MS = 150             # changes that arrive together are read once
 PAGE = 20                   # attention cases shown at first; "Show more" adds a page
@@ -177,7 +177,7 @@ class RequestPointsLine(QWidget):
         status = request_status(self.ctx, self.request_id) if line else None
         self.label.setText(line or '')
         sentence = status.sentence if status is not None else ''
-        self.label.setToolTip(sentence)
+        self.label.setToolTip(plain_tip(sentence))
         self.label.setAccessibleDescription(sentence)      # the whole sentence for a screen reader
         self.setVisible(bool(line))
 

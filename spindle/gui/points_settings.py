@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QAbstractItemView, QGridLayout, QListWidget, QList
 
 from . import fonts
 from .points_attention import start_worker
-from .widgets import Switch, button, flow_row, hbox, text, vbox
+from .widgets import Switch, button, flow_row, hbox, plain_tip, text, vbox
 
 EXPLAIN = ('Viewers redeem a reward and type a song; it joins the same queue as !sr and follows the same rules '
            'and blocklist. Apple Music only. With a reward Spindle created, Spindle completes the redemption once the '
@@ -378,7 +378,7 @@ class ChannelPointsSection:
             self._rewards = {str(r.get('id') or ''): r for r in result if isinstance(r, dict)}
             for reward in result:
                 item = QListWidgetItem(reward_line(reward))
-                item.setToolTip(reward_line(reward))
+                item.setToolTip(plain_tip(reward_line(reward)))
                 item.setData(Qt.ItemDataRole.UserRole, reward)
                 self.list.addItem(item)
             self.list.setVisible(bool(result))

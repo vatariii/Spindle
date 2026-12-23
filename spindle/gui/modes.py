@@ -27,7 +27,7 @@ from .anim import MOTION
 from .atmosphere import Field, qcolor
 from .covers import CoverView, placeholder, rounded
 from .now import TitleLabel
-from .widgets import Badge, IconButton, Progress, SignalLine, Dot, button, hbox, text, vbox
+from .widgets import Badge, IconButton, Progress, SignalLine, Dot, button, hbox, plain_tip, text, vbox
 
 
 def _player(ctx) -> str:
@@ -272,7 +272,7 @@ def fill_recovery_menu(menu, ctx) -> list:
         icons.give(sub.menuAction(), 'diamond' if v.key == 'look' else 'search', role='menu')
         sub.setToolTipsVisible(True)
         who = f', {v.who}' if v.who else ''
-        sub.menuAction().setToolTip(f'{v.title} by {v.artist}{who}. {v.label}')
+        sub.menuAction().setToolTip(plain_tip(f'{v.title} by {v.artist}{who}. {v.label}'))
         sub.menuAction().setStatusTip(v.label)
         sub.setAccessibleName(f'{v.title}: {v.short}')
         for name, icon, label, tip, enabled in ctx.recovery_actions(v):
@@ -888,7 +888,7 @@ class ListenWindow(QWidget):
                 if room > 1:        # a long handle is shortened to the line, never clipped
                     lead = QFontMetrics(serif).horizontalAdvance('requested by ')
                     who = QFontMetrics(handle).elidedText(who, Qt.TextElideMode.ElideRight, max(40, room - lead - 6))
-                self.attribution.setToolTip(att.who if who != att.who else '')
+                self.attribution.setToolTip(plain_tip(att.who) if who != att.who else '')
                 self.attribution.setText(f'<span style="{s}">requested by </span>'
                                          f'<span style="{hs}">{html.escape(who)}</span>')
             elif att.kind == 'you':
@@ -1126,7 +1126,7 @@ def _byline(ctx, track, width, font):
 
 def _elide(label, value, width):
     label.setText(label.fontMetrics().elidedText(value or '', Qt.TextElideMode.ElideRight, int(width)))
-    label.setToolTip(value if label.text() != value else '')
+    label.setToolTip(plain_tip(value) if label.text() != value else '')
 
 
 class MiniWindow(Compact):
@@ -1376,7 +1376,7 @@ class MicroWindow(Compact):
             _elide(self.title, track.title, self.title_width)
             # The full title, always: the micro player is where it is most often shortened.
             full = f'{track.title} by {track.artist}' if track.artist else track.title
-            self.title.setToolTip(full)
+            self.title.setToolTip(plain_tip(full))
             self.title.setAccessibleName(full)
             self.sub.setText(_byline(ctx, track, 214, self.sub.font()))
         nxt = ctx.next_view()

@@ -1,6 +1,7 @@
 """Shared controls for every Spindle window, tinted by the album atmosphere."""
 from __future__ import annotations
 
+import html
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
@@ -123,6 +124,15 @@ def text(value: str = '', role: str = 'body', tone: str | None = None, wrap: boo
     return label
 
 
+def plain_tip(words: str) -> str:
+    """``words`` as a tooltip that shows them as written. Qt lays a tooltip out as rich text when it looks
+    like it, so a tag in a song title, a name or a chat line would be obeyed (an image even fetched)."""
+    words = words or ''
+    if '<' not in words and '&lt;' not in words:
+        return words                    # Qt takes this for plain text: escaped, it would show the escapes
+    return '<qt>' + html.escape(words).replace('\n', '<br>') + '</qt>'
+
+
 def wrapped_lines(text, font, width, max_lines):
     """`text` wrapped at `width` into at most `max_lines` lines; the last one ends with an ellipsis
     when the text goes on."""
@@ -194,7 +204,7 @@ class ElidedLabel(QLabel):
             super().setText(shown)
         # Lines broken inside a word have no space between them, so spaces are left out to compare.
         whole = ''.join(shown.split()) == ''.join((self.full + self.keep).split())
-        self.setToolTip('' if whole else self.full + self.keep)
+        self.setToolTip('' if whole else plain_tip(self.full + self.keep))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
