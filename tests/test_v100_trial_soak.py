@@ -208,7 +208,9 @@ def finish_too(self, summary):
     finish(self, summary)
 stage3_soak.Record.finish = finish_too
 
-# At this speed a refusal lasts minutes of the plan: no Spotify faults, and more time to leave.
+# At this speed a refusal lasts minutes of the plan: no unclear Apple Music requests (they rightly hold a
+# switch back), no Spotify faults, and more time to leave.
+stage3_soak.APPLE_VERIFIED = 1.0
 stage3_soak.spotify_sim.FakeSpotifyAPI.fail_next = lambda *a, **k: None
 stage3_soak.TRIP_START = (2.0, 22.0)
 stage3_soak.main([sys.argv[2], '--minutes', '60', '--fast', '100', '--rules', '10'])

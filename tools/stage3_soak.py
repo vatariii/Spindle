@@ -114,6 +114,7 @@ BURST_SECONDS, BURST_RATE = 60.0, 5.0
 QUIET_SHOWN, QUIET_HIDDEN = (13.0, 15.0), (15.0, 17.0)          # minutes into a period
 SPELLS = ((5.0, 7.0, 'mini'), (7.0, 9.0, 'micro'), (9.0, 11.0, 'listen'), (17.0, 20.0, 'minimised'),
           (20.0, 23.0, 'hidden'))
+APPLE_VERIFIED = 0.92          # of the sends to the fake Apple Music; half of the rest end unclear, half are refused
 TRIP_START, TRIP_MINUTES = (2.0, 4.0), 1.0      # the plain switch away: minutes into a Spotify period
 CHECKPOINTS = (0.0, 30.0, 60.0, 120.0, 180.0, 240.0)
 SAMPLE_SECONDS = 30.0
@@ -528,11 +529,11 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             with self.lock:
                 self.calls += 1
                 roll = self.random.random()
-                if roll < 0.92:
+                if roll < APPLE_VERIFIED:
                     self.verified += 1
                     self.may_have_landed[track.track_id] = self.may_have_landed.get(track.track_id, 0) + 1
                     return Delivery(True, 'Verified title and artist in Apple Music Playing Next (soak).')
-                if roll < 0.96:
+                if roll < (1 + APPLE_VERIFIED) / 2:
                     self.unclear += 1
                     self.may_have_landed[track.track_id] = self.may_have_landed.get(track.track_id, 0) + 1
                     return Delivery(False, 'Sent, but Playing Next could not be read (soak).', uncertain=True)
