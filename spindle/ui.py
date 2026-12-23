@@ -746,9 +746,12 @@ class SpindleWindow(QMainWindow):
         return (self.stack.currentWidget() is self.now_page and self.isVisible() and not self.isMinimized()
                 and not self._now_covered)
 
-    def _draw_now(self):
+    def _draw_now(self, at_once: bool = False):
+        """``at_once``: painted here too, because what covers Now goes away before the next pass."""
         if self.now_page.draw_unseen():
             self.redraw_counts['now'] += 1
+            if at_once:
+                self.now_page.repaint()
 
     # ================================================================== context for pages
 
@@ -2170,13 +2173,15 @@ class SpindleWindow(QMainWindow):
         for window in (self.mini_window, self.micro_window):
             if window is not None and window.isVisible():
                 window.hide()
+        self._listen_in_front = self._now_covered = False       # about to come in front of Listen, if that is open
         if self.isMinimized():
             self.showNormal()
         else:
             self.show()
+        if self._now_seen():
+            self._draw_now(at_once=True)
         self.raise_()
         self.activateWindow()
-        self._listen_in_front = False
         self._update_occlusion()
 
     def open_listen(self):
@@ -2260,9 +2265,8 @@ class SpindleWindow(QMainWindow):
         """Listen is about to close: Now is drawn while it is still covered, so what appears is current."""
         if self._now_covered:
             self._now_covered = False
-            if self._now_seen() and self.now_page.draw_unseen():
-                self.redraw_counts['now'] += 1
-                self.now_page.repaint()
+            if self._now_seen():
+                self._draw_now(at_once=True)
         QTimer.singleShot(0, self._update_occlusion)
 
     def _update_occlusion(self):

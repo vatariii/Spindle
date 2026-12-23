@@ -541,9 +541,9 @@ class SignalLine(QWidget):
     def set(self, key, state, message, link=False, breathing=False, short=''):
         if key in self.items:
             told = (state, message, link, breathing, short or self.SHORT.get(key, ''))
-            if self._said.get(key) == told:
+            if self._said.get(key) == (told, MOTION.reduced):       # reduced motion decides whether a light breathes
                 return              # the same again, as at almost every redraw of the queue
-            self._said[key] = told
+            self._said[key] = (told, MOTION.reduced)
             self.items[key].set(*told)
             self.updateGeometry()
             self._fit()

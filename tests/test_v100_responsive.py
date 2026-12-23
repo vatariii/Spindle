@@ -276,6 +276,25 @@ def test_now_is_painted_before_a_closing_listen_uncovers_it(window):  # noqa: F8
     w.now_page.removeEventFilter(first)
 
 
+def test_now_is_painted_before_the_dashboard_is_raised_over_listen(window, monkeypatch):  # noqa: F811
+    """Opened from the tray or a compact player while Listen covers it: it comes up as the queue is now."""
+    w = window
+    first = FirstFrame(w)
+    ask(w, 1)
+    cover_with_listen(w)
+    flush(w)
+    ask(w, 2)
+    assert w.now_page.thread._layout_due
+    first.watch()
+    raised = []
+    monkeypatch.setattr(w, 'raise_', lambda: raised.append((shown(w)['rows'], shown(w)['summary'], first.seen)))
+    w.show_dashboard()
+    assert raised and raised[0][:2] == (['Song 1', 'Song 2'], "2 in Spindle's line")
+    assert raised[0][2] is not None and raised[0][2]['rows'] == ['Song 1', 'Song 2']
+    w.now_page.thread.viewport().removeEventFilter(first)
+    w.now_page.removeEventFilter(first)
+
+
 # ------------------------------------------------------------------ deletion and a switch, out of sight
 
 @pytest.mark.parametrize('how', ('another page', 'minimised'))
@@ -457,6 +476,67 @@ def test_a_new_request_below_the_fold_does_not_redraw_the_rows_on_screen(thread,
     assert 2 in painted and len(painted) <= 3
 
 
+class RowsPainted(QObject):
+    """The rows a list was asked to paint since ``clear``."""
+
+    def __init__(self, view):
+        super().__init__()
+        self.view, self.rows = view, set()
+        view.viewport().installEventFilter(self)
+
+    def eventFilter(self, _obj, event):
+        if event.type() == QEvent.Type.Paint:
+            self.rows |= {n for n in range(self.view.model_.rowCount())
+                          if event.region().intersects(self.view.visualRect(self.view.model_.index(n)))}
+        return False
+
+
+def test_a_row_is_drawn_once_more_when_its_effect_ends_between_two_frames(thread, monkeypatch):
+    """A redraw of the queue that finds the effect over must not leave the row as its last frame had it."""
+    from spindle.gui.anim import MOTION
+    monkeypatch.setattr(type(MOTION), 'reduced', property(lambda self: False))
+    thread.set_views(lines_of(2))
+    painted = RowsPainted(thread)
+    thread.set_views(lines_of(3))
+    thread._timer.stop()                                    # the frames are stepped here
+    assert drain(lambda: 2 in painted.rows) and (2, 'appear') in thread.effects
+    painted.rows.clear()
+    thread.effects[(2, 'appear')] -= 60                     # over, and no frame came since
+    thread.set_views(lines_of(3))                           # the queue was read again: the same requests
+    assert not thread.effects and not thread._timer.isActive()
+    assert drain(lambda: 2 in painted.rows, 2)
+    assert 0 not in painted.rows
+    thread.viewport().removeEventFilter(painted)
+
+
+def test_forgotten_covers_leave_rows_that_read_the_same(qapp, tmp_path):
+    """After a new Spotify sign-in the requests read as before, but the earlier sign-in's covers go."""
+    from dataclasses import replace
+    from PySide6.QtGui import QColor, QImage
+    from spindle.gui.atmosphere import Atmosphere
+    from spindle.gui.covers import Thumbs
+    from spindle.gui.thread import ThreadView
+    red = QImage(8, 8, QImage.Format.Format_RGB32)
+    red.fill(QColor(255, 0, 0))
+    signed_in = [True]
+    thumbs = Thumbs(tmp_path, network=False, local=lambda key: red if signed_in[0] else None)
+    atmosphere = Atmosphere('fluid', 'fluid')
+    view = ThreadView(lambda: atmosphere.tokens, thumbs)
+    view.resize(380, 200)
+    rows = [replace(v, art_key='spotify:synthetic', provider='spotify') for v in lines_of(1)]
+    painted = RowsPainted(view)
+    view.show()
+    view.set_views(rows)
+    assert drain(lambda: 0 in painted.rows and 'spotify:synthetic' in thumbs._memory)
+    signed_in[0] = False
+    painted.rows.clear()
+    assert thumbs.forget_prefix('spotify:') == 1
+    view.set_views(list(rows))
+    assert drain(lambda: 0 in painted.rows, 2) and not thumbs._memory
+    view.close()
+    view.deleteLater()
+
+
 # ------------------------------------------------------------------ the signals and the controls
 
 def test_signals_told_the_same_are_not_measured_again_until_their_look_changes(window, monkeypatch):  # noqa: F811
@@ -480,3 +560,18 @@ def test_signals_told_the_same_are_not_measured_again_until_their_look_changes(w
     fits.clear()
     w._update_signals()                                     # the same words, in another size
     assert w.now_page.signals in fits and w.studio_page.signals in fits and w.studio_page in fits
+
+
+def test_a_breathing_light_rests_when_motion_is_reduced_though_it_is_told_the_same(window):  # noqa: F811
+    w = window
+    w.set_pref('reduce_motion', 'off')
+    w.twitch_state = 'reconnecting'
+    w._update_signals()
+    lights = [page.signals.items['twitch'].dot for page in (w.now_page, w.studio_page)]
+    assert all(light.breathing for light in lights)
+    w.set_pref('reduce_motion', 'on')
+    w.refresh_queue()
+    assert not any(light.breathing or light._timer.isActive() for light in lights)
+    w.set_pref('reduce_motion', 'off')
+    w.refresh_queue()
+    assert all(light.breathing for light in lights)

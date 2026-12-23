@@ -527,12 +527,25 @@ class ThreadView(QListView):
         return any(v.key == 'placing' for v in self.model_.views)
 
     def _expire_effects(self):
-        """Effects end on time, whether or not their row was ever painted."""
+        """Effects end on time, whether or not their row was ever painted. Its row is drawn once more
+        whoever ends it: a redraw of the queue that came before the next frame would otherwise leave
+        the row as its last frame showed it, part of the way in."""
         now = time.monotonic()
         lengths = {'appear': anim.BASE, 'confirm': anim.BASE, 'attention': anim.PULSE * 2}
-        for key, start in list(self.effects.items()):
-            if now - start >= lengths[key[1]] / 1000:
-                del self.effects[key]
+        ended = [key for key, start in self.effects.items() if now - start >= lengths[key[1]] / 1000]
+        for key in ended:
+            del self.effects[key]
+        self._redraw_rows({key[0] for key in ended})
+
+    def _redraw_rows(self, ids):
+        if not ids or self._layout_due or not self.isVisible():
+            return                    # the whole list is drawn when it is laid out or shown
+        viewport = self.viewport()
+        for row, v in enumerate(self.model_.views):
+            if v.id in ids:
+                rect = self.visualRect(self.model_.index(row))
+                if rect.intersects(viewport.rect()):
+                    viewport.update(rect.adjusted(0, 0, 0, 12))     # an appearing row starts 10 px lower
 
     def _sync_timer(self):
         self._expire_effects()
@@ -544,18 +557,12 @@ class ThreadView(QListView):
             self.pulse_phase = 0.0
 
     def _tick(self):
-        moving = {key[0] for key in self.effects}      # before they end: the last frame is drawn too
         self._expire_effects()
         if self._placing():
             self.pulse_phase = (self.pulse_phase + 16 / anim.PULSE) % 1.0
         # Only the rows that move: a new request appearing below the fold used to redraw every row on
         # screen sixty times a second.
-        viewport = self.viewport()
-        for row, v in enumerate(self.model_.views):
-            if v.id in moving or v.key == 'placing':
-                rect = self.visualRect(self.model_.index(row))
-                if rect.intersects(viewport.rect()):
-                    viewport.update(rect.adjusted(0, 0, 0, 12))     # an appearing row starts 10 px lower
+        self._redraw_rows({key[0] for key in self.effects} | {v.id for v in self.model_.views if v.key == 'placing'})
         if not self.effects and not self._placing():
             self._sync_timer()
         elif self.window().isMinimized():
