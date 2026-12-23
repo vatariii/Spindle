@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import time
 
+from PySide6 import QtGui
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QLayout,
@@ -126,10 +127,12 @@ def text(value: str = '', role: str = 'body', tone: str | None = None, wrap: boo
 
 def plain_tip(words: str) -> str:
     """``words`` as a tooltip that shows them as written. Qt lays a tooltip out as rich text when it looks
-    like it, so a tag in a song title, a name or a chat line would be obeyed (an image even fetched)."""
+    like it, so a tag in a song title, a name or a chat line would be obeyed (an image even fetched).
+    Whatever Qt takes for plain text ("I <3 You") stays as it is: a screen reader is given a control's
+    tooltip as its description, and would read the escapes out."""
     words = words or ''
-    if '<' not in words and '&lt;' not in words:
-        return words                    # Qt takes this for plain text: escaped, it would show the escapes
+    if not QtGui.Qt.mightBeRichText(words):
+        return words
     return '<qt>' + html.escape(words).replace('\n', '<br>') + '</qt>'
 
 

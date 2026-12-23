@@ -326,6 +326,29 @@ def test_no_tooltip_reads_a_song_or_a_name_as_markup(window, qapp):  # noqa: F81
         widget.deleteLater()
 
 
+@pytest.mark.parametrize('said', ['I <3 You & Me', 'Harbour <feat. Mira Okafor>', '5 < 6 > 4'])
+def test_a_tooltip_qt_takes_for_plain_text_stays_the_words(qapp, said):
+    """Qt gives a control's tooltip to a screen reader as its description: "I &lt;3 You" would be read out."""
+    from PySide6.QtGui import QAccessible
+    from spindle.gui.studio import TwoLineLabel
+    label = TwoLineLabel()
+    label.set_full(said)
+    assert label.toolTip() == said
+    assert QAccessible.queryAccessibleInterface(label).text(QAccessible.Text.Description) == said
+    label.deleteLater()
+
+
+def test_a_setup_steps_tooltip_shows_twitchs_answer_as_it_was_written(window):  # noqa: F811
+    """What Twitch, or something between, answered is in the step's sentence."""
+    from spindle.gui.onboarding import Signals, StepHeader, build_steps
+    problem = 'Twitch connection failed: <html><b>502</b><img src="file:///nope.png">.'
+    step = build_steps(Signals(twitch='offline', twitch_problem=problem), {})[0]
+    header = StepHeader(window.tokens)
+    header.set_step(step, opened=False)
+    assert problem in step.detail and words_in_tip(header.toolTip()) == step.detail
+    header.deleteLater()
+
+
 def test_a_shortened_name_with_an_ampersand_is_shown_as_it_is(window, qapp):  # noqa: F811
     from spindle.gui.studio import PlayingLine
     line = PlayingLine(window.tokens)
