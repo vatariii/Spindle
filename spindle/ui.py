@@ -25,7 +25,7 @@ from .media_monitor import PlaybackMonitor
 from .auto_queue import AutoQueueService
 from .catalog import Catalog
 from .commands import CommandEngine
-from .native_queue import NativeQueueBridge, played_track_match
+from .native_queue import NativeQueueBridge
 from .providers.session import ProviderSession, ensure_usable
 from .queue_store import QueueStore, StoreMigrationError
 from .settings import Settings, data_dir
@@ -898,8 +898,7 @@ class SpindleWindow(QMainWindow):
             return own
         links = set()
         for r in list(self._active_requests()) + list(self.history.recent(limit=20)):
-            if (getattr(r, 'provider', 'apple_music') == provider and r.status in ('queued', 'played')
-                    and played_track_match(r.title, r.artist, track)):
+            if views.is_request_for(r, track):
                 links.add(views.safe_link(provider, r.track_id, r.url))
         links.discard('')
         return links.pop() if len(links) == 1 else ''
@@ -1068,9 +1067,11 @@ class SpindleWindow(QMainWindow):
         self.attribution_now = views.attribution(track, active, self.history.recent(limit=20))
         changed = (track is None) != (previous is None) or (
             track is not None and previous is not None
-            and (track.title, track.artist, track.album) != (previous.title, previous.artist, previous.album))
+            and (track.title, track.artist, track.album, track.provider, track.sign_in)
+            != (previous.title, previous.artist, previous.album, previous.provider, previous.sign_in))
         if changed and track is not None and old_views:
-            match = next((v for v in old_views if played_track_match(v.title, v.artist, track)), None)
+            # The request that is credited, and no other, flies into place.
+            match = next((v for v in old_views if v.id == self.attribution_now.request_id), None)
             if match is not None:
                 image = self.thumbs.image(match.art_key)
                 if image is not None:
@@ -1086,9 +1087,19 @@ class SpindleWindow(QMainWindow):
         if track is None:
             self.now_page.hero.progress.clear()
             self.studio_page.progress.clear()
+            for window in (self.listen_window, self.mini_window, self.micro_window):
+                if window is not None:
+                    window.progress.clear()
         self._update_signals()
         self._refresh_compact()
         self.export_feed.changed()
+
+    def _show_credit(self):
+        """Who asked for the playing song changed while it plays: Now and the Studio say the same."""
+        credit = self.attribution_now
+        self.now_page.hero.attribution.setVisible(credit.kind != 'none')
+        self.now_page.hero.attribution.set(credit.kind, credit.who, credit.detail)
+        self.studio_page.set_song(self.track, credit)
 
     def update_details(self, details):
         allowed = self._spotify_details_allowed(details)
@@ -1191,8 +1202,7 @@ class SpindleWindow(QMainWindow):
             self.settings_page.sync_from_settings()   # e.g. a moderator's !sr on/off
         if self.track is not None:
             self.attribution_now = views.attribution(self.track, pending, self.history.recent(limit=20))
-            self.now_page.hero.attribution.set(self.attribution_now.kind, self.attribution_now.who,
-                                               self.attribution_now.detail)
+            self._show_credit()
         self.thumbs.request([v.artwork_id for v in self._views[:30]] + [v.artwork_id for v in self._past[:5]])
         self._status_redraw.stop()          # drawn now: a pending pass would only repeat it
         self._refresh_status_now()

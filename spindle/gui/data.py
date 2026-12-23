@@ -447,22 +447,56 @@ class ReasonTracker:
                 del self.reasons[request_id]
 
 
+# Which request a playing song belongs to. One rule (is_request_for), used wherever a song is tied to
+# a request: the credit, the cover that flies into place, the song's link and, through the credit,
+# local export.
+
+def _provider_of(item) -> str:
+    """The provider a request or a playing song names. A history row from before providers existed has
+    no such field and is Apple Music's; one that is there but empty names nobody ('')."""
+    return getattr(item, 'provider', APPLE) or ''
+
+
+def is_request_for(request, track) -> bool:
+    """True when the playing ``track`` may be credited to ``request``: sent to the player, for the same
+    provider and (Spotify) taken under the sign-in the song was read under, and the same song. When
+    both name a track ID the IDs decide; otherwise (Windows reports none for Apple Music) the title
+    and the artist do."""
+    if track is None or not getattr(track, 'title', '') or request.status not in ('queued', 'played'):
+        return False
+    provider = _provider_of(request)
+    if not provider or provider != _provider_of(track):
+        return False
+    if provider == 'spotify':
+        taken_under = getattr(request, 'delivery_backend', '') or ''
+        if not taken_under or taken_under != getattr(track, 'sign_in', ''):
+            return False
+    wanted, playing = str(request.track_id or ''), str(getattr(track, 'track_id', '') or '')
+    if wanted and playing:
+        return wanted == playing
+    return played_track_match(request.title, request.artist, track)
+
+
 @dataclass(frozen=True)
 class Attribution:
     kind: str        # viewer | you | none
     who: str = ''
     detail: str = ''
+    request_id: int = 0         # the request credited, for this window only (never exported)
+    provider: str = ''          # its provider; local export takes an Apple Music credit only
 
 
 def attribution(track, active, recent) -> Attribution:
-    """Credit the current song to a request only when it matches one exactly."""
+    """Credit the current song to a request only when it is that request's song (is_request_for)."""
     if track is None or not getattr(track, 'title', ''):
         return Attribution('none')
     for request in list(active) + list(recent):
-        if request.status in ('queued', 'played') and played_track_match(request.title, request.artist, track):
+        if is_request_for(request, track):
             if request.viewer_id == LOCAL_VIEWER:
-                return Attribution('you', 'you', 'Added in Spindle')
-            return Attribution('viewer', '@' + request.viewer_name, f'Requested in Twitch chat at {local_time(request.created_at)}')
+                return Attribution('you', 'you', 'Added in Spindle', request.id, _provider_of(request))
+            return Attribution('viewer', '@' + request.viewer_name,
+                               f'Requested in Twitch chat at {local_time(request.created_at)}', request.id,
+                               _provider_of(request))
     return Attribution('none', '', 'Not a viewer request')
 
 

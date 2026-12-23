@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from typing import Optional
 
 from .apple_media import AppleMusicMonitor
@@ -279,6 +280,8 @@ class PlaybackMonitor:
             self._problem = ''
             self.on_status('Spotify playback reading recovered.')
         track = spotify_track(snapshot)
+        if track is not None:
+            track = replace(track, sign_in=sign_in)     # whose song this is, wherever it is handed on
         thumbnail = None
         if track is not None and snapshot.item.artwork and covers is not None:
             covers.remember(track.track_id, snapshot.item.artwork, generation=cover_generation)
@@ -302,7 +305,8 @@ class PlaybackMonitor:
                 return          # closing, or switched while reading: this answer belongs to nobody now
             if generation is not None and generation != self._generation:
                 return          # followed again while reading (Spotify, Apple Music, Spotify): stale
-            changed = track != self._last
+            # The same song under another sign-in is news: the window forgot it with the earlier one.
+            changed = track != self._last or getattr(track, 'sign_in', '') != getattr(self._last, 'sign_in', '')
             self._last = track
             feed = getattr(session, 'feed', None) if observation is not None else None
             if feed is not None:
