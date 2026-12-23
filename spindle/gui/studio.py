@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 
 from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QPoint, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetrics, QPainter, QPen
+from PySide6.QtGui import QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QMenu, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
@@ -16,8 +16,8 @@ from .data import action_text, duration_text, player_of
 from .points_attention import PointsAttention, RequestPointsLine
 from .theme import TEXT
 from .thread import ACTION_LABELS, VIEW_ROLE, RequestModel, request_menu, spoken, status_tone
-from .widgets import (Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox, rule, text,
-                      tone_color, vbox)
+from .widgets import (ElidedLabel, Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox, rule,
+                      text, tone_color, vbox)
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230), ('More', 30))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
@@ -727,7 +727,62 @@ def inspector_reason(v) -> str:
     return v.detail or ''
 
 
+class PlayingLine(QLabel):
+    """Under the playing title: the artist, and who asked for the song. Short of room, the artist ends
+    with an ellipsis first, so the requester stays readable; the whole line is the accessible name."""
+
+    def __init__(self, tokens, parent=None):
+        super().__init__(parent)
+        self.tokens = tokens
+        self.artist, self.who = '', ''
+        self.setFont(fonts.font('small'))
+        self.setTextFormat(Qt.TextFormat.RichText)
+
+    def show_line(self, artist: str, who: str = ''):
+        self.artist, self.who = ' '.join((artist or '').split()), who
+        self.setAccessibleName(self.artist + (f' for {who}' if who else ''))
+        self._fit()
+        self.updateGeometry()
+
+    def _who_width(self, who: str) -> int:
+        bold = QFont(self.font())
+        bold.setWeight(QFont.Weight.DemiBold)
+        return (self.fontMetrics().horizontalAdvance(' for ') + QFontMetrics(bold).horizontalAdvance(who) + 2
+                if who else 0)
+
+    def _fit(self):
+        fm, room = self.fontMetrics(), self.width()
+        who = self.who
+        if who and self._who_width(who) > room * 0.7:           # a very long name shares the line
+            bold = QFont(self.font())
+            bold.setWeight(QFont.Weight.DemiBold)
+            who = QFontMetrics(bold).elidedText(who, Qt.TextElideMode.ElideRight,
+                                                int(max(0, room * 0.7 - fm.horizontalAdvance(' for ') - 2)))
+        artist = fm.elidedText(self.artist, Qt.TextElideMode.ElideRight, max(0, room - self._who_width(who) - 2))
+        tk = self.tokens()
+        accent = 'rgb({},{},{})'.format(*tk.accent[:3])
+        muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
+        extra = f' for <span style="color:{accent}; font-weight:600">{html.escape(who)}</span>' if who else ''
+        shown = f'<span style="color:{muted}">{html.escape(artist)}</span>{extra}' if artist or extra else ''
+        if shown != self.text():
+            self.setText(shown)
+        cut = (artist, who) != (self.artist, self.who)
+        self.setToolTip(html.escape(self.accessibleName()) if cut else '')
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        return QSize(fm.horizontalAdvance(self.artist) + self._who_width(self.who) + 4, fm.height())
+
+    def minimumSizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance('…') + 4, self.fontMetrics().height())
+
+
 class Inspector(Panel):
+    TITLE_LINES, CHAT_LINES = 6, 4      # beyond these, the rest is in the tooltip and the accessible name
     action = Signal(int, str, object)    # request id, action, state shown
 
     def __init__(self, ctx, parent=None):
@@ -741,20 +796,23 @@ class Inspector(Panel):
         self.thumb.setFixedSize(96, 96)
         head.addWidget(self.thumb, 0, Qt.AlignmentFlag.AlignTop)
         info = vbox(spacing=2)
-        self.title = text('', 'inspector', wrap=True)
-        self.artist = text('', 'body')
-        self.album = text('', 'album_small', 'muted')
+        # However long a title, an artist or an album is, it ends inside the panel; the length after
+        # the album is always whole.
+        self.title = ElidedLabel('inspector', lines=self.TITLE_LINES)
+        self.artist = ElidedLabel('body')
+        self.album = ElidedLabel('album_small', 'muted')
         self.who = QLabel()
         self.who.setFont(fonts.font('small'))
         self.who.setTextFormat(Qt.TextFormat.RichText)
         self.who.setWordWrap(True)
+        self.who.setMinimumWidth(1)
         for w in (self.title, self.artist, self.album):
             info.addWidget(w)
         info.addSpacing(4)
         info.addWidget(self.who)
         head.addLayout(info, 1)
         col.addLayout(head)
-        self.chat = text('', 'small', 'muted', wrap=True)
+        self.chat = ElidedLabel('small', 'muted', lines=self.CHAT_LINES)      # a pasted link has no spaces
         col.addWidget(self.chat)
         col.addSpacing(4)
         self.journey_title = text('Request journey', 'body_strong')
@@ -768,6 +826,7 @@ class Inspector(Panel):
         col.addWidget(self.reason_title)
         self.reason = text('', 'small', 'muted', wrap=True, selectable=True)
         self.reason.setAccessibleName('Why')
+        self.reason.setMinimumWidth(1)          # one long word never widens the panel past its column
         col.addWidget(self.reason)
         col.addSpacing(4)
         self.actions_title = text('What you can do', 'body_strong')
@@ -827,16 +886,10 @@ class Inspector(Panel):
         self.title.setText(v.title)
         self.artist.setText(v.artist)
         # The length collapses out of a narrow table; it is always here.
-        self.album.setText(' · '.join(part for part in (v.album, duration_text(v.duration_ms)) if part))
-        self.album.setVisible(bool(self.album.text()))
-        accent = 'rgb({},{},{})'.format(*tk.accent[:3])
-        if v.who.startswith('@'):
-            when = f' at {v.created}' if v.created else ''
-            self.who.setText(f'Requested by <span style="color:{accent}; font-weight:600">{html.escape(v.who)}</span>{when}')
-        elif v.who == 'you':
-            self.who.setText('Added by you in Spindle')
-        else:
-            self.who.setText('')
+        length = duration_text(v.duration_ms)
+        self.album.setText(v.album, keep=f' · {length}' if v.album and length else length)
+        self.album.setVisible(bool(self.album.full or self.album.keep))
+        self._show_who()
         message = self.ctx.chat_message_for(v)
         self.chat.setText(f'Chat message: {message}' if message else '')
         self.chat.setVisible(bool(message))
@@ -848,6 +901,33 @@ class Inspector(Panel):
         self.reason.setText(why)
         self.reason_title.setVisible(bool(why))
         self.reason.setVisible(bool(why))
+
+    def _show_who(self):
+        """Who asked for it: a very long name is shortened to the panel, never cut by its edge."""
+        v = self.view
+        if v is None:
+            return
+        if v.who.startswith('@'):
+            accent = 'rgb({},{},{})'.format(*self.ctx.tokens().accent[:3])
+            bold = QFont(self.who.font())
+            bold.setWeight(QFont.Weight.DemiBold)
+            margins = self.layout().contentsMargins()
+            room = self.width() - margins.left() - margins.right() - self.thumb.width() - 16 - 4
+            who = QFontMetrics(bold).elidedText(v.who, Qt.TextElideMode.ElideRight, max(60, room))
+            when = f' at {v.created}' if v.created else ''
+            shown = f'Requested by <span style="color:{accent}; font-weight:600">{html.escape(who)}</span>{when}'
+            self.who.setToolTip(html.escape(v.who) if who != v.who else '')
+            self.who.setAccessibleName(f'Requested by {v.who}{when}')
+        else:
+            shown = 'Added by you in Spindle' if v.who == 'you' else ''
+            self.who.setToolTip('')
+            self.who.setAccessibleName(shown)
+        if self.who.text() != shown:
+            self.who.setText(shown)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._show_who()
 
     def _paint_thumb(self, image, v):
         from PySide6.QtGui import QPixmap
@@ -912,28 +992,28 @@ class StudioPage(QWidget):
         tokens = ctx.tokens
         outer = hbox(self, (40, 24, 36, 24), 28)
         left = vbox(spacing=12)
-        head = hbox(spacing=16)
+        self.head_row = QWidget()
+        head = hbox(self.head_row, spacing=self.HEAD_SPACING)
         self.mini_cover = CoverView(ctx.session, ctx.atmosphere, motion=False, shadow=False, radius=0.1)
         self.mini_cover.setFixedSize(54, 54)
         head.addWidget(self.mini_cover)
         song = vbox(spacing=0)
-        self.song = text('Nothing playing', 'song', None)
+        self.song = ElidedLabel('song')
         self.song.setFont(fonts.font('song', 17))
-        self.song_sub = QLabel()
-        self.song_sub.setFont(fonts.font('small'))
-        self.song_sub.setTextFormat(Qt.TextFormat.RichText)
+        self.song.setText('Nothing playing')
+        self.song_sub = PlayingLine(tokens)
         song.addWidget(self.song)
         song.addWidget(self.song_sub)
         head.addLayout(song)
         self.progress = Progress(tokens, caption=False, compact=True)
-        self.progress.setMaximumWidth(240)
+        self.progress.setMaximumWidth(self.BAR_WIDTH)
         head.addSpacing(18)
         head.addWidget(self.progress)
         head.addStretch(1)
         # Twitch and delivery; whether requests are taken is in the controls right below.
         self.signals = SignalLine(tokens, keys=('twitch', 'delivery'))
         head.addWidget(self.signals)
-        left.addLayout(head)
+        left.addWidget(self.head_row)
         # Request controls, by purpose: taking requests, sending them, clearing the waiting ones,
         # and moderation. Each pair shows its state in words beside the one button that changes it.
         self.controls_row, controls = flow_row(spacing=self.CONTROLS_SPACING)
@@ -1125,10 +1205,14 @@ class StudioPage(QWidget):
         # 1100x700 window keeps the request list and both Delivery buttons on screen.
         self._controls_compact = None
         self._diag_compact = None
+        self.head_row.installEventFilter(self)
         self.controls_row.installEventFilter(self)
         self._diag_row.installEventFilter(self)
 
     RULES_MIN_HEIGHT = 820
+    HEAD_SPACING = 16
+    BAR_WIDTH, BAR_LEAST = 240, 80      # the playing song's progress bar
+    SONG_LEAST = 220                    # the playing title keeps this much before the strip shortens
     CONTROLS_SPACING = 22
     GROUP_SPACING = 10
 
@@ -1150,6 +1234,25 @@ class StudioPage(QWidget):
         want = ' ' + label if on else ''
         if btn.text() != want:
             btn.setText(want)
+
+    def _fit_head(self):
+        """The playing song shares its row with the status strip. The strip's room is set aside first
+        (whole sentences when there is room for both, short names otherwise, and what needs the owner
+        in words for as long as possible); the title and artist get the rest and end with an
+        ellipsis. The progress bar takes only what the title leaves, or leaves the row."""
+        width = self.head_row.contentsRect().width()
+        if width <= 0:
+            return
+        room = width - self.mini_cover.width() - 2 * self.HEAD_SPACING - 18 - self.HEAD_SPACING
+        song = max(self.song.sizeHint().width(), self.song_sub.sizeHint().width())
+        least = min(song, self.SONG_LEAST)
+        widths = self.signals.reserved_widths()
+        strip = next((w for w in widths if w <= room - least), widths[-1])
+        # Exactly that room: asking for its whole sentences, it would squeeze a short title out.
+        self.signals.setFixedWidth(min(strip, max(0, room)))
+        bar = room - strip - song - self.HEAD_SPACING
+        self.progress.setVisible(bar >= self.BAR_LEAST)
+        self.progress.setFixedWidth(max(self.BAR_LEAST, min(self.BAR_WIDTH, bar)))
 
     def _fit_controls(self):
         """Narrow windows: the state words step aside (each button still names what it changes, and
@@ -1191,12 +1294,15 @@ class StudioPage(QWidget):
             self._diag_row.setMinimumHeight(need)
 
     def _fit_rows(self):
+        self._fit_head()
         self._fit_controls()
         self._fit_diag()
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.Resize and obj in (self.controls_row, self._diag_row):
+        if event.type() == QEvent.Type.Resize and obj in (self.head_row, self.controls_row, self._diag_row):
             self._fit_rows()
+        elif event.type() == QEvent.Type.LayoutRequest and obj is self.head_row:
+            self._fit_head()             # the strip or the song has other words now
         elif obj is getattr(self, 'inspector', None) and event.type() in (QEvent.Type.ShowToParent,
                                                                           QEvent.Type.HideToParent):
             self.inspector_scroll.setVisible(event.type() == QEvent.Type.ShowToParent)
@@ -1439,16 +1545,15 @@ class StudioPage(QWidget):
                                      f'No request is waiting to be sent to {player}.')
         self._controls_compact = None          # the words changed width: measure again
         self._fit_controls()
+        self._fit_head()                       # and so may the status strip's
 
     def set_song(self, track, attribution):
         if track is None:
             self.song.setText('Nothing playing')
-            self.song_sub.setText('')
+            self.song_sub.show_line('')
+            self._fit_head()
             return
         self.song.setText(track.title)
-        tk = self.ctx.tokens()
-        accent = 'rgb({},{},{})'.format(*tk.accent[:3])
-        muted = 'rgba({},{},{},{:.2f})'.format(*tk.muted[:3], tk.muted[3])
-        who = attribution.who if attribution.kind == 'viewer' else ('you' if attribution.kind == 'you' else '')
-        extra = f' for <span style="color:{accent}; font-weight:600">{html.escape(who)}</span>' if who else ''
-        self.song_sub.setText(f'<span style="color:{muted}">{html.escape(track.artist or "")}</span>{extra}')
+        self.song_sub.show_line(track.artist, attribution.who if attribution.kind == 'viewer' else
+                                'you' if attribution.kind == 'you' else '')
+        self._fit_head()

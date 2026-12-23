@@ -210,3 +210,110 @@ def test_a_kind_that_already_says_more_is_never_replaced():
     assert views.activity_kind(line, 'info') == 'owner'
     for kind in ('attention', 'request', 'playing', 'twitch'):
         assert views.activity_kind(line, kind) == kind
+
+
+# ------------------------------------------------------------------------ D-11: long songs in Studio
+
+def studio(qapp, w, track, size, requests=()):
+    ids = [add(w, t, who) for t, who in requests]
+    w.twitch_state = 'connected'
+    show(qapp, w, 'studio', size)
+    w.update_track(track)
+    w.refresh_queue()
+    settle(qapp)
+    return w.studio_page, ids
+
+
+@pytest.mark.parametrize('size', [SMALL, (1180, 740), (1280, 800), MEDIUM, LARGE])
+@pytest.mark.parametrize('track', [LONG, UNBROKEN, SHORT], ids=['long', 'unbroken', 'short'])
+def test_studio_keeps_the_status_strip_and_its_actions_whatever_plays(window, qapp, size, track):
+    page, _ = studio(qapp, window, track, size, [(SHORT, 'viewer1')])
+    assert window.width() == size[0]                # the song never makes the window wider
+    left = page.inspector_scroll.x() if hasattr(page, 'inspector_scroll') else page.width()
+    strip = rect_in(page.signals, page)
+    assert page.rect().contains(strip) and strip.right() < left
+    shown = [item for item in page.signals.items.values() if item.isVisible()]
+    assert len(shown) == 2                          # Twitch and delivery, both in words
+    for item in shown:
+        assert words_width(item.label) <= item.label.width() + 1
+        assert strip.contains(rect_in(item, page))
+    for b in page.controls_row.findChildren(QPushButton):
+        if b.isVisible():
+            assert page.rect().contains(rect_in(b, page)) and rect_in(b, page).right() < left, b.text()
+            assert b.width() >= b.minimumSizeHint().width(), b.text()
+    for label in (page.song, page.song_sub):
+        assert_whole(label, page)
+        assert rect_in(label, page).right() < strip.left()
+    if track is SHORT:
+        assert page.song.text() == track.title      # a short title is never the one to give way
+    if page.progress.isVisible():
+        assert rect_in(page.song, page).right() <= rect_in(page.progress, page).left()
+        assert rect_in(page.progress, page).right() <= strip.left()
+
+
+@pytest.mark.parametrize('track', [LONG, UNBROKEN], ids=['long', 'unbroken'])
+def test_a_shortened_studio_title_ends_with_an_ellipsis_and_can_be_read_whole(window, qapp, track):
+    page, _ = studio(qapp, window, track, SMALL)
+    assert page.song.text() != track.title and page.song.text().endswith('…')
+    assert page.song.toolTip() == track.title and page.song.accessibleName() == track.title
+    assert track.artist in page.song_sub.accessibleName() and track.artist in page.song_sub.toolTip()
+    window.update_track(SHORT)
+    settle(qapp)
+    assert page.song.text() == SHORT.title and page.song.toolTip() == ''        # nothing is hidden now
+    assert page.song.accessibleName() == SHORT.title
+
+
+def test_a_long_artist_gives_way_before_the_viewer_who_asked(window, qapp):
+    page, _ = studio(qapp, window, SHORT, LARGE)
+    page.set_song(UNBROKEN, SimpleNamespace(kind='viewer', who='@lofi_luna', detail=''))
+    settle(qapp)
+    assert '@lofi_luna' in page.song_sub.text() and '…' in page.song_sub.text()
+    assert_whole(page.song_sub, page)
+    assert page.song_sub.accessibleName() == f'{UNBROKEN.artist} for @lofi_luna'
+
+
+@pytest.mark.parametrize('size', [SMALL, (1280, 800), MEDIUM, LARGE])
+def test_the_inspector_always_shows_the_length_after_the_album(window, qapp, size):
+    asked = [(Track('City Lights at Low Tide', 'Juniper Vale', LONG.album, 214_000, '70'), 'viewer1'),
+             (Track('Paper Comets', 'Juniper Vale', 'P' * 90, 198_000, '71'), 'v2'),
+             (Track('U' * 90, 'A' * 90, LONG.album, 3_725_000, '72'), 'v' * 25),
+             (Track('Glasshouse', 'Ren Aoki', '', 61_000, '73'), 'v4'),
+             (Track('Undertow', 'Ren Aoki', 'Tides', 61_000, '74'), 'v5')]
+    page, ids = studio(qapp, window, SHORT, size, asked)
+    panel = page.inspector
+    for rid, (track, who) in zip(ids, asked):
+        page.select_request(rid)
+        settle(qapp)
+        length = views.duration_text(track.duration_ms)
+        assert length and panel.album.text().endswith(length), panel.album.text()
+        for label in (panel.artist, panel.album):
+            assert_whole(label, panel)
+        assert track.album in panel.album.accessibleName() and length in panel.album.accessibleName()
+        assert panel.title.accessibleName() == track.title and panel.artist.accessibleName() == track.artist
+        assert ('…' in panel.album.text()) == (panel.album.toolTip() != '')
+        # The title and who asked have every line they need, inside the panel.
+        for label in (panel.title, panel.who):
+            assert panel.rect().contains(rect_in(label, panel)), label.text()[:40]
+            need = QLabel.sizeHint(label) if not label.wordWrap() else None
+            if need is not None:
+                assert need.width() <= label.width() + 1 and need.height() <= label.height() + 1, label.text()[:40]
+            else:
+                assert QLabel.heightForWidth(label, label.width()) <= label.height() + 1, label.text()[:40]
+        assert '@' + who in panel.who.accessibleName()
+
+
+def test_a_chat_message_or_reason_without_spaces_stays_in_the_inspector(window, qapp):
+    page, ids = studio(qapp, window, SHORT, SMALL, [(SHORT, 'viewer1')])
+    page.select_request(ids[0])
+    settle(qapp)
+    panel, before = page.inspector, page.inspector.width()
+    link = 'https://music.example/' + 'x' * 400
+    panel.chat.setText(f'Chat message: !sr {link}')
+    panel.chat.setVisible(True)
+    panel.reason.setText('y' * 300)
+    panel.reason.setVisible(True)
+    settle(qapp)
+    assert panel.width() == before
+    for label in (panel.chat, panel.reason):
+        assert panel.rect().contains(rect_in(label, panel))
+    assert link in panel.chat.accessibleName() and link in panel.chat.toolTip()
