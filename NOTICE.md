@@ -62,6 +62,8 @@ and in `packaging/build-lock.txt` in the source.
 | certifi | MPL-2.0 |
 | comtypes, winsdk (Python projection), keyring, jaraco.classes, jaraco.context, jaraco.functools, more-itertools, charset-normalizer, urllib3 | MIT |
 | requests, uiautomation | Apache-2.0 |
+| packaging | Apache-2.0 or BSD-2-Clause |
+| setuptools | MIT, and those of the libraries inside it (`licenses/setuptools`) |
 | websockets, idna, pywin32-ctypes | BSD-3-Clause |
 | PyInstaller's program loader | GPL-2.0 or later, with its exception for bundled programs |
 

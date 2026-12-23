@@ -266,6 +266,29 @@ def test_bundled_libraries_leave_their_own_tests_out(build):
     assert {'spindle.providers.fake', 'comtypes.test'} <= excluded
 
 
+def test_the_build_sees_no_other_programs_libraries(build, tmp_path, monkeypatch):
+    """PyInstaller also looks for DLLs on PATH: 0.9.0 carried the OpenSSL of an installed Git."""
+    seen = {}
+    monkeypatch.setenv('PATH', r'C:\Program Files\Git\ucrt64\bin')
+    monkeypatch.setenv('PYTHONPATH', str(tmp_path))
+    monkeypatch.setattr(build.subprocess, 'run', lambda cmd, **k: seen.update(k) or types.SimpleNamespace(returncode=0))
+    build.run_pyinstaller(tmp_path / 'stage', tmp_path, 1_700_000_000)
+    assert 'git' not in seen['env']['PATH'].lower() and 'system32' in seen['env']['PATH'].lower()
+    assert 'PYTHONPATH' not in seen['env'] and seen['env']['SOURCE_DATE_EPOCH'] == '1700000000'
+
+
+def test_a_file_from_anywhere_else_on_the_machine_is_refused(build, tmp_path):
+    env, stage = tmp_path / 'env', tmp_path / 'stage'
+    toc = tmp_path / 'COLLECT-00.toc'
+    rows = [('a.pyd', str(env / 'Lib' / 'a.pyd'), 'EXTENSION'), ('app.ico', str(stage / 'app.ico').upper(), 'DATA')]
+    toc.write_text(repr(('name', rows, [])), encoding='utf-8')
+    assert build.foreign_files(toc, [env, stage]) == []
+    rows.append(('libcrypto-3-x64.dll', r'C:\Program Files\Git\ucrt64\bin\libcrypto-3-x64.dll', 'BINARY'))
+    rows.append(('near.dll', str(tmp_path / 'env-other' / 'near.dll'), 'BINARY'))
+    toc.write_text(repr(('name', rows, [])), encoding='utf-8')
+    assert build.foreign_files(toc, [env, stage]) == ['libcrypto-3-x64.dll', 'near.dll']
+
+
 def test_the_exe_carries_the_version_and_the_commit(build, tmp_path):
     path = tmp_path / 'version.txt'
     build.version_file('1.0.0', SHA, path)

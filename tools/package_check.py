@@ -185,7 +185,7 @@ def read_program(exe: Path):
         if entry[-1] in ('z', 'Z'):
             inner = archive.open_embedded_archive(name)
             for module in inner.toc:
-                modules[module] = inner.extract(module, raw=True)
+                modules[module] = inner.extract(module, raw=True) or b''     # a folder without code gives None
         else:
             scripts[name] = archive.extract(name)
     return scripts, modules

@@ -29,6 +29,7 @@ anything but a valid, time-stamped one stops the build.
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import importlib.metadata
 import io
@@ -237,6 +238,10 @@ def pyinstaller_command(stage: Path, work: Path) -> list[str]:
 def run_pyinstaller(stage: Path, work: Path, timestamp: int) -> list[str]:
     cmd = pyinstaller_command(stage, work)
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('PYTHON', 'PYINSTALLER'))}
+    # PyInstaller also takes DLLs it finds on PATH, so nothing installed on this machine is on it.
+    windows = Path(os.environ.get('SystemRoot', r'C:\Windows'))
+    env = {k: v for k, v in env.items() if k.upper() != 'PATH'}
+    env['PATH'] = os.pathsep.join(map(str, (windows / 'System32', windows)))
     env.update(PYTHONNOUSERSITE='1', PYTHONHASHSEED='1', PYTHONDONTWRITEBYTECODE='1', SOURCE_DATE_EPOCH=str(timestamp),
                PYINSTALLER_CONFIG_DIR=str(work / 'cache'))
     with (work / 'build.log').open('w', encoding='utf-8') as log:
@@ -244,6 +249,20 @@ def run_pyinstaller(stage: Path, work: Path, timestamp: int) -> list[str]:
     if result.returncode:
         raise BuildRefused(f'PyInstaller failed ({result.returncode}); see {work / "build.log"}')
     return cmd
+
+
+def foreign_files(toc: Path, folders) -> list[str]:
+    """Collected files that come from none of ``folders``, from PyInstaller's own record."""
+    roots = [os.path.normcase(os.path.abspath(f)) + os.sep for f in folders]
+
+    def rows(value):
+        if isinstance(value, tuple) and len(value) == 3 and all(isinstance(v, str) for v in value):
+            yield value
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                yield from rows(item)
+    return sorted(name for name, source, _ in rows(ast.literal_eval(toc.read_text(encoding='utf-8')))
+                  if not os.path.normcase(os.path.abspath(source)).startswith(tuple(roots)))
 
 
 def source_modules(stage: Path) -> list[str]:
@@ -284,14 +303,16 @@ def add_notices(stage: Path, app: Path, pins: dict) -> list[str]:
         dist, qt = importlib.metadata.distribution(name), name.lower().startswith(('pyside6', 'shiboken6'))
         if qt and not any(f.name in present for f in dist.files or [] if f.suffix in ('.dll', '.pyd')):
             continue                                  # a part of Qt for Python the package leaves out
-        texts = [f for f in dist.files or [] if '.dist-info' in f.parts[0]
+        texts = [f for f in dist.files or [] if '.dist-info' in str(f)
                  and re.match(r'(?i)(licen[cs]e|copying|notice|authors)', f.name) and 'Commercial' not in f.name]
         # Qt for Python's wheels name the LGPL without its text: that is in packaging/licenses.
         if not texts and not qt:
             raise BuildRefused(f'{name} is bundled, and its licence text was not found.')
         for text in texts:
-            (folder / name).mkdir(exist_ok=True)
-            shutil.copyfile(dist.locate_file(text), folder / name / text.name)
+            info = next(part for part in text.parts if part.endswith('.dist-info'))
+            target = folder / name if text.parts[0] == info else folder / name / info.removesuffix('.dist-info')
+            target.mkdir(parents=True, exist_ok=True)          # a library inside a library has its own folder
+            shutil.copyfile(dist.locate_file(text), target / text.name)
         bundled.append(f'{name} {dist.version}')
     return bundled
 
@@ -440,6 +461,9 @@ def build(args, work: Path) -> Path:
     version_file(args.version, sha, work / 'version.txt')
     print(f'building Spindle {args.version} from {sha}', flush=True)
     command = run_pyinstaller(stage, work, timestamp)
+    foreign = foreign_files(work / 'work' / 'Spindle' / 'COLLECT-00.toc', [work, sys.prefix, sys.base_prefix])
+    if foreign:
+        raise BuildRefused(f'Files of other programs on this machine were collected: {", ".join(foreign)}')
     folder.mkdir()
     app = folder / 'Spindle'
     shutil.move(work / 'dist' / 'Spindle', app)
