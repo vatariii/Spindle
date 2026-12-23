@@ -301,6 +301,27 @@ script leaves out the first start after unpacking and takes the median of the ot
 
 An idle PC will give other numbers. The figures for the frozen package are in the evidence package.
 
+**The four-hour run's tool.** A trial run missed three limits: memory, the longest interface delay and
+idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so the tool was changed on
+23 December 2026. No limit and no check was relaxed.
+
+- A sign-in, a switch, a deletion and a page change each get a pass of the interface thread of their own,
+  as separate clicks would. Before, one pass held three of them. Each pass is held to the same 100 ms.
+- Each Spotify period now has one plain switch to Apple Music and back. It was never tried before, and a
+  run without one is `INCOMPLETE`.
+- In the quiet spells, where idle CPU is measured, fake Spotify songs play at normal speed. Before, they
+  played three times as fast. The number of song changes in each spell stands beside its CPU figure. The
+  verdict uses the worst spell with the window shown, and nothing is subtracted for the tool's own work.
+- The three bursts of chat start at minutes 55, 115 and 205, with the window shown. Before, they fell in
+  a quiet spell with the window hidden.
+- The 5,000 blocklist rules are written once and loaded by the window as at any start. Before, the tool
+  saved the whole file 5,000 times.
+- Five minutes of tick times stay in memory, and the rest is read back from the disk at the end. Before,
+  a four-hour run would have counted about 7 MB of them as Spindle's.
+- The result names the heap Python used. `Spindle.exe` asks Windows for another one, the segment heap,
+  so memory measured on a plain `python.exe` is not the memory of the package. Each sample also has the
+  heap's allocated and committed memory and the step of the Windows timer.
+
 ## Known limits left on purpose
 
 - A theme change holds the window for about half a second.

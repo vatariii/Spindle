@@ -13,9 +13,16 @@ The plan, in minutes (``--fast N`` divides every interval by N, for short checks
 - 0-30 Apple Music, 30-60 Spotify, and so on. Spotify ends each hour with "Disconnect and delete"
   (the last one at the end of the run) and is signed in again, with a new synthetic login, before
   its next period.
+- one plain switch to Apple Music and back in each Spotify period. It leaves 2 minutes into the period,
+  half-way between two page changes, and comes back a minute later. Refused (a request is being sent or
+  looked for), it is tried again after 3 s or more, until minute 4.
 - one chat message every 12 s, except in two quiet spells of two minutes per period (13-15 with the
   window shown, 15-17 with it hidden), where idle CPU is measured. Three bursts of 60 s at 5 commands
-  a second start at minutes 45, 105 and 195.
+  a second start at minutes 55, 115 and 205, all with the window shown.
+- fake Spotify songs play three times as fast as normal, but at normal speed in the quiet spells,
+  whatever --fast says: that is what a listener's PC does. Apple songs do not change in those spells.
+- a sign-in, a switch, a "Disconnect and delete" and a page change each get a pass of the interface
+  thread of their own, as four clicks of a person would. Each pass is held to the same 100 ms.
 - pages change every 20 s; Mini, Micro, Listen, minimised and hidden each get a spell per period.
 - moderators block and unblock while 5,000 rules are loaded; local export runs in Apple periods.
 - faults: 401, 429 with Retry-After, 503, no device, a lost answer after a write, failed reads, late
@@ -28,9 +35,19 @@ What is recorded, on disk while the run goes:
   report. A stall also swallows the ticks that should have fired during it, so the "corrected"
   percentiles add those back (a 100 ms stall counts as ticks 80, 60, 40 and 20 ms late).
   Percentiles are nearest-rank over all values. A thread appends both files every 5 s; after a power
-  cut one may be a block longer than the other, and only the common length counts.
+  cut one may be a block longer than the other, and only the common length counts. Memory holds the last
+  five minutes only. The files are read back after the last memory sample, so the figures cover every tick.
 - samples.jsonl: every 30 s from a separate thread: private bytes, working set, threads, handles,
-  write-ahead log size, queue depth, CPU seconds.
+  write-ahead log size, queue depth, CPU seconds, and what the process heaps have allocated and committed
+  (allocated flat with committed rising is free space the heap keeps). heap_read_ms is how long that last
+  look took: it can hold up the app, and nothing is subtracted for it. timer_ms is the step of the Windows
+  timer, for information only: at 15.625 a 20 ms tick is often 11 ms late without any work in its way.
+- idle_spells in summary.json: the CPU of each quiet spell after its first 20 s, with the number of times
+  the song shown changed in that stretch. The verdict uses the worst spell with the window shown, song
+  changes and this tool's own work included.
+- the heap the interpreter uses. Spindle.exe asks Windows for the segment heap; a plain python.exe does
+  not. To measure on that heap, run this tool with the copy made by tools/segment_heap_python.py, which
+  says what to set first.
 - summary.json: the commit and any change to the app's files, checkpoints at 0, 30, 60, 120, 180 and 240
   minutes (60 to 240 fall at the same point of the plan: the end of a Spotify period, before the
   deletion), counts, checks and the verdicts. It exists from the start, is saved again every minute and
@@ -45,9 +62,19 @@ The verdict and exit code (the targets are reported separately and do not change
   those of the named commit from start to end;
 - FAILED, 1: a correctness check failed, in a finished run or a stopped one ("complete" says which);
 - INCOMPLETE, 3: it broke, stopped early, did not finish its plan, or a check had nothing to look at
-  ("not_exercised" says which). --fast above about 120 is too short for some of them;
+  ("not_exercised" says which). --fast above about 20 is too short for some of them;
 - CHANGED TREE, 4: as CORRECT, but the app's files were not those of the commit, so it proves nothing
   about one.
+
+Changed on 23 December 2026, after a trial run. No limit and no check was relaxed, and the messages, bursts,
+pages, spells and faults of the plan are as many as before:
+- a sign-in, the switch after it, a page change and the look at open requests used to share one pass;
+- the plain switch to Apple Music and back is new, and a run without one does not count as finished;
+- the bursts were at minutes 45, 105 and 195, inside the quiet spell with the window hidden;
+- Spotify songs played three times as fast in the quiet spells too, and --fast multiplied that;
+- the 5,000 rules are written to blocklist.json once, by the app's own code, and loaded by the window as at
+  any start. They used to be 5,000 saves of the whole file, which no start of the app does;
+- all ticks used to stay in memory: about 7 MB in a run of four hours, counted as Spindle's.
 """
 from __future__ import annotations
 
@@ -82,13 +109,15 @@ from source_state import judge, source_state, still  # noqa: E402
 TICK_MS = 20
 PERIOD = 30.0                       # minutes on one service
 MESSAGE_EVERY = 12.0                # seconds
-BURSTS = (45.0, 105.0, 195.0)       # minutes
+BURSTS = (55.0, 115.0, 205.0)       # minutes; the window is shown at each of them
 BURST_SECONDS, BURST_RATE = 60.0, 5.0
 QUIET_SHOWN, QUIET_HIDDEN = (13.0, 15.0), (15.0, 17.0)          # minutes into a period
 SPELLS = ((5.0, 7.0, 'mini'), (7.0, 9.0, 'micro'), (9.0, 11.0, 'listen'), (17.0, 20.0, 'minimised'),
           (20.0, 23.0, 'hidden'))
+TRIP_START, TRIP_MINUTES = (2.0, 4.0), 1.0      # the plain switch away: minutes into a Spotify period
 CHECKPOINTS = (0.0, 30.0, 60.0, 120.0, 180.0, 240.0)
 SAMPLE_SECONDS = 30.0
+TICKS_IN_MEMORY = 5 * 60 * 1000 // TICK_MS      # five minutes; written away every five seconds
 SPOTIFY_WORDS = tuple(song[0] for song in spotify_sim._SONGS) + ('synth0',)     # never in an exported file
 
 
@@ -120,6 +149,43 @@ def lateness(ticks_ns):
             missed += 1
             behind -= TICK_MS
     return late, corrected, missed
+
+
+def spell_at(inside):
+    """What the plan shows this many minutes into a period."""
+    for start, finish, name in ((*QUIET_SHOWN, 'quiet shown'), (*QUIET_HIDDEN, 'quiet hidden'), *SPELLS):
+        if start <= inside < finish:
+            return name
+    return 'shown'
+
+
+def wanted_service(now_m, minutes, trip, active, between):
+    """The service the plan wants at this minute. ``trip`` is the last plain switch away from Spotify: (the
+    period it was made in, the minute it ends). ``between`` says that no page change is near."""
+    period = int(now_m // PERIOD)
+    if now_m >= minutes or period % 2 == 0:
+        return 'apple_music'
+    if trip[0] == period:                               # made: over when its minute is
+        return 'spotify' if active == 'spotify' or between and now_m >= trip[1] else 'apple_music'
+    leaves = active == 'spotify' and between and TRIP_START[0] <= now_m - period * PERIOD < TRIP_START[1]
+    return 'apple_music' if leaves else 'spotify'
+
+
+def play_speed(quiet, fast):
+    """How many times faster than normal the fake Spotify songs play."""
+    return 1 if quiet else 3 * fast
+
+
+def write_blocklist(count):
+    """blocklist.json with ``count`` rules, songs and viewers in turn, in one save of the app's own code.
+    The rules are what Blocklist.add() makes of the same names. The window loads the file, as at any start."""
+    from spindle.policy import Blocklist, Rule, song_key
+    more = {'added_by': 'soak', 'added_at': time.strftime('%Y-%m-%dT%H:%M:%S')}
+    book = Blocklist()
+    book._rules = [Rule('viewer', f'bv-{i}', f'blocked_viewer_{i}', **more) if i % 2 else
+                   Rule('song', song_key(f'Unrequested {i}', f'Nobody {i}'), f'Unrequested {i} by Nobody {i}', **more)
+                   for i in range(count)]
+    book._save()
 
 
 def cpu_seconds():
@@ -154,7 +220,9 @@ def settled_text(path: Path, seconds=10.0):
 
 class Record:
     """The run on disk while it goes. The interface thread only stores two numbers a tick; ``pump`` does
-    the rest on a thread of its own. Until ``finish``, summary.json says INCOMPLETE."""
+    the rest on a thread of its own. Until ``finish``, summary.json says INCOMPLETE.
+
+    Memory holds the last ``room`` ticks: a place is used again once its tick is on disk."""
     EVERY, SUMMARY_EVERY = 5.0, 60.0            # seconds
 
     def __init__(self, out: Path, about: dict, room: int):
@@ -165,13 +233,14 @@ class Record:
         self.collected = dict                   # what the run knows so far; set once there is something
         self.lock, self.wake = threading.RLock(), threading.Event()
         self.finished, self.longest_pass_ms = False, 0.0
-        self.files = [(out / name).open('ab', buffering=0) for name in ('ticks.bin', 'phases.bin')]
+        self.files = [(out / name).open('w+b', buffering=0) for name in ('ticks.bin', 'phases.bin')]
         self.save()
 
     def tick(self, now: int, phase: int):
         n = self.used
-        if n < self.room:
-            self.ticks[n], self.phases[n] = now, phase
+        if n - self.kept < self.room:
+            place = n % self.room
+            self.ticks[place], self.phases[place] = now, phase
             self.used = n + 1
         else:
             self.lost += 1
@@ -184,9 +253,28 @@ class Record:
         with self.lock:
             n = self.used
             if n > self.kept:
+                first, last = self.kept % self.room, n % self.room
                 for file, values in zip(self.files, (self.ticks, self.phases)):
-                    file.write(values[self.kept:n].tobytes())
+                    block = (values[first:last] if first < last else values[first:] + values[:last]).tobytes()
+                    file.seek(self.kept * values.itemsize)      # a block that failed is written there again
+                    if file.write(block) != len(block):
+                        raise OSError('Windows wrote only part of a block of ticks.')
                 self.kept = n
+
+    def read_back(self):
+        """(every tick, every phase) of the run, from the files. After the last memory sample only: this
+        takes the memory that the run did without."""
+        with self.lock:
+            self.flush()
+            back = []
+            for file, values in zip(self.files, (self.ticks, self.phases)):
+                whole = array.array(values.typecode)
+                file.seek(0)
+                whole.frombytes(file.readall())
+                if len(whole) != self.kept:
+                    raise OSError(f'{len(whole)} of {self.kept} ticks could be read back.')
+                back.append(whole)
+            return back
 
     def _write(self, summary: dict, seconds: float, **layout):
         text = json.dumps(summary, default=str, **layout)
@@ -278,16 +366,16 @@ def main(argv=None) -> int:
     os.environ['LOCALAPPDATA'] = str(data)
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     os.environ.setdefault('QT_QPA_FONTDIR', r'C:\Windows\Fonts')
-    clock = time.get_clock_info('perf_counter')
+    clock, heap = time.get_clock_info('perf_counter'), soak_ui.heap_kind()
     record = Record(out, {
         'kind': 'trace run: not for the targets' if args.trace else 'measured run',
         'source_only': 'Runs this source tree, not the packaged Spindle.exe.', 'source': source_state(ROOT),
         'python': platform.python_version(), 'windows': platform.version(), 'cpu': platform.processor(),
-        'logical_processors': os.cpu_count(), 'heap': soak_ui.heap_kind(), 'seed': args.seed, 'fast': args.fast,
-        'planned_minutes': args.minutes,
+        'logical_processors': os.cpu_count(), 'heap': heap, 'heap_as_in_spindle_exe': heap == 'segment heap',
+        'seed': args.seed, 'fast': args.fast, 'planned_minutes': args.minutes,
         'tick_clock': {'name': 'time.perf_counter_ns', 'implementation': clock.implementation,
                        'resolution_s': clock.resolution, 'monotonic': clock.monotonic, 'adjustable': clock.adjustable}},
-        room=int(args.minutes * 60 / args.fast * 1000 / TICK_MS * 1.2) + 2000)
+        room=TICKS_IN_MEMORY)
     try:
         code = run(args, out, data, record)
     except BaseException:
@@ -476,6 +564,11 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         # This tool's own, so it can still be read once the window has closed: Qt closes the window on quit().
         store = QueueStore(data_dir() / 'requests.db')
 
+    # ---- the blocklist: on disk before the window opens, which loads it --------------------------
+    t0 = time.perf_counter()
+    write_blocklist(args.rules)
+    rules_seconds = time.perf_counter() - t0
+
     window = ui.SpindleWindow(start_services=False, services=Services())
     window.confirm = lambda *a, **k: True
     window.resize(1280, 800)
@@ -490,15 +583,9 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         statuses['will not send again'] += 'will not send it again' in text
     window.bus.status.connect(on_status)
 
-    # ---- the blocklist -------------------------------------------------------------------------
-    t0 = time.perf_counter()
-    for i in range(args.rules):
-        if i % 2:
-            window.blocklist.add('viewer', f'blocked_viewer_{i}', key=f'bv-{i}', added_by='soak')
-        else:
-            window.blocklist.add('song', f'Unrequested {i} by Nobody {i}', title=f'Unrequested {i}',
-                                 artist=f'Nobody {i}', added_by='soak')
-    rules_seconds = time.perf_counter() - t0
+    loaded = sum(window.blocklist.counts().values())
+    if loaded != args.rules:
+        problem(f'{loaded} of {args.rules} blocklist rules were loaded')
     t0 = time.perf_counter()
     for song in songs:
         window.blocklist.track_match('apple_music', song.track_id, song.title, song.artist)
@@ -571,8 +658,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
     stats_lock = threading.Lock()
     stats = {'messages': 0, 'burst_messages': 0, 'song_requests': 0, 'accepted': 0, 'refused_blocked': 0,
              'refused_other': 0, 'other_commands': 0, 'moderation': 0, 'no_reply': 0, 'redemptions': 0,
-             'redemptions_replayed': 0, 'songs_played': 0, 'resolved_by_streamer': 0, 'switches': 0,
-             'switches_refused': 0, 'deletes': 0, 'deletes_refused': 0, 'double_add_checks': 0,
+             'redemptions_replayed': 0, 'songs_played': 0, 'resolved_by_streamer': 0, 'sign_ins': 0,
+             'switches': 0, 'round_trips': 0, 'switches_refused': 0, 'deletes': 0, 'deletes_refused': 0, 'double_add_checks': 0,
              'export_checks': 0, 'pages': 0, 'spells': {}, 'faults': {}}
     chat_ms = {'normal': [], 'burst': []}
     refusals = {}
@@ -702,7 +789,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         last = time.monotonic()
         while not stop.wait(1.0):
             now = time.monotonic()
-            api.advance(int((now - last) * 1000 * 3 * fast))        # three times normal speed
+            api.advance(int((now - last) * 1000 * play_speed(quiet.is_set(), fast)))
             last = now
 
     def apple_player():
@@ -808,9 +895,14 @@ def run(args, out: Path, data: Path, record: Record) -> int:
                 if 'locked' not in str(exc) and 'busy' not in str(exc):
                     note(f'sample read failed: {exc}')
         wal = Path(str(db_path) + '-wal')
+        looked = time.perf_counter()
+        allocated, committed = soak_ui.heap_mb()
+        looked = time.perf_counter() - looked
         entry = {'minute': round(minute(), 3), 'tick_clock_ns': time.perf_counter_ns(), 'label': label,
-                 'private_mb': round(private, 2), 'working_mb': round(working, 2), 'threads': soak_ui.thread_count(),
-                 'handles': soak_ui.handle_count(), 'cpu_s': round(cpu_seconds(), 3),
+                 'private_mb': round(private, 2), 'working_mb': round(working, 2),
+                 'heap_allocated_mb': round(allocated, 2), 'heap_committed_mb': round(committed, 2),
+                 'heap_read_ms': round(looked * 1000, 1), 'timer_ms': soak_ui.timer_resolution_ms(),
+                 'threads': soak_ui.thread_count(), 'handles': soak_ui.handle_count(), 'cpu_s': round(cpu_seconds(), 3),
                  'wal_kb': round(wal.stat().st_size / 1024) if wal.exists() else 0,
                  'rows': rows[0], 'active': rows[1], 'waiting': rows[2], 'checking': rows[3],
                  'service': 'apple' if apple_now.is_set() else 'spotify'}
@@ -818,14 +910,19 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         samples_file.flush()
         return entry
 
-    samples = []
+    samples = []            # (minute, private MB); the rest of each sample is only on disk
 
     def sampler():
         while not stop.wait(SAMPLE_SECONDS / fast):
-            samples.append(measure())
+            entry = measure()
+            samples.append((entry['minute'], entry['private_mb']))
             check_no_double_add()
 
     idle = []               # CPU over the quiet spells, after their first 20 s
+
+    def shown_song():
+        track = window.track
+        return None if track is None else (track.provider, track.title, track.artist)
 
     def idle_watch():
         while not stop.is_set():
@@ -835,13 +932,16 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             if stop.wait(20.0 / fast):
                 return
             c0, t0 = cpu_seconds(), time.monotonic()
+            song, changes = shown_song(), 0
             while quiet.is_set() and (not window.isVisible()) == hidden and not stop.wait(0.25):
-                pass
+                before, song = song, shown_song()
+                changes += song != before
             wall = time.monotonic() - t0
             if wall > 5 / fast:
                 idle.append({'minute': round(minute(), 2), 'service': 'apple' if apple_now.is_set() else 'spotify',
                              'hidden': hidden, 'wall_s': round(wall, 1),
-                             'cpu_percent_of_one_core': round((cpu_seconds() - c0) / wall * 100, 2)})
+                             'cpu_percent_of_one_core': round((cpu_seconds() - c0) / wall * 100, 2),
+                             'song_changes': changes})
 
     hitches = []
     last_tick = [time.perf_counter_ns()]
@@ -875,21 +975,29 @@ def run(args, out: Path, data: Path, record: Record) -> int:
     # ---- the plan, on the interface thread -------------------------------------------------------
     client_ids = [f'{n:032x}' for n in range(0xa1, 0xa1 + 40)]
 
-    def sign_in_spotify():
-        """A new synthetic login before each Spotify period (each Disconnect and delete removed the last)."""
-        account = music.account
-        if account is None or account.connection() != 'connected':
-            music.set_client_id(client_ids[stats['deletes'] % len(client_ids)])
-            accounts[-1]._sign_in(threading.Event())
+    def signed_in():
         return music.account is not None and music.account.connection() == 'connected'
 
+    def sign_in_spotify():
+        """A new synthetic login before each Spotify period (each Disconnect and delete removed the last)."""
+        music.set_client_id(client_ids[stats['deletes'] % len(client_ids)])
+        accounts[-1]._sign_in(threading.Event())
+        return signed_in()
+
     plan = {'target': 'apple_music', 'period': 0, 'deleting': False, 'delete_due': 0, 'finishing': False,
-            'spell': '', 'page_at': 0.0, 'done_checkpoints': set(), 'retry_at': 0.0}
+            'spell': '', 'page_at': 0.0, 'done_checkpoints': set(), 'retry_at': 0.0,
+            'trip': (-1, 0.0)}
     held = {}
     pages = ('now', 'studio', 'activity', 'stats', 'settings')
     PHASES = {'shown': 1, 'mini': 2, 'micro': 3, 'listen': 4, 'minimised': 5, 'hidden': 6, 'quiet shown': 7,
               'quiet hidden': 8, 'burst': 9}
     phase_now = [1]
+
+    def nothing_of_spotify(after):
+        if window.track is not None and getattr(window.track, 'provider', '') == 'spotify':
+            problem(f'a Spotify song is still shown after {after}')
+        if window.details and window.details.get('provider') == 'spotify':
+            problem(f'Spotify details are still held after {after}')
 
     def deleted(sentence):
         plan['deleting'] = False
@@ -907,10 +1015,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
                     problem(f'{name.name} still holds Spotify text after Disconnect and delete ({len(found)} kinds)')
         if any(account.client is not None and account.connection() == 'connected' for account in accounts):
             problem('an account is still connected after Disconnect and delete')
-        if window.track is not None and getattr(window.track, 'provider', '') == 'spotify':
-            problem('a Spotify song is still shown after Disconnect and delete')
-        if window.details and window.details.get('provider') == 'spotify':
-            problem('Spotify details are still held after Disconnect and delete')
+        nothing_of_spotify('Disconnect and delete')
 
     def start_delete():
         check_no_double_add()
@@ -973,7 +1078,25 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         for request in active[:max(0, len(active) - 25)]:
             window.resolve(request.id, 'played')
 
+    def switch(want, period):
+        """One change of service. The caller ends its pass after it, as after a deletion."""
+        back = want == 'spotify' and plan['trip'][0] == period
+        if back:
+            nothing_of_spotify('a switch to Apple Music')
+        ok, why = music.switch_to(want)
+        count('switches' if ok else 'switches_refused')
+        note(f'to {want}: {why}')
+        if not ok:
+            plan['retry_at'] = time.monotonic() + 3
+            return
+        (apple_now.set if want == 'apple_music' else apple_now.clear)()
+        if back:
+            count('round_trips')
+        elif want == 'apple_music' and minute() < args.minutes and period % 2:
+            plan['trip'] = (period, minute() + TRIP_MINUTES)
+
     def step():
+        """One pass. A sign-in, a switch, a deletion and a page change each end it: they never share one."""
         now_m = minute()
         now = time.monotonic()
         if device_back[0] and now >= device_back[0]:
@@ -992,7 +1115,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         elif period != plan['period']:
             plan['period'] = period
         over = now_m >= args.minutes
-        want = 'apple_music' if over or period % 2 == 0 else 'spotify'
+        want = wanted_service(now_m, args.minutes, plan['trip'], music.active, now >= plan['page_at'] - 10 / fast)
         if now >= plan['retry_at']:
             if plan['delete_due']:
                 start_delete()
@@ -1002,35 +1125,30 @@ def run(args, out: Path, data: Path, record: Record) -> int:
                 app.quit()
                 return
             if music.active != want:
-                ok, why = (False, 'Spotify could not be signed in') if want == 'spotify' and not sign_in_spotify() \
-                    else music.switch_to(want)
-                count('switches' if ok else 'switches_refused')
-                note(f'to {want}: {why}')
-                if ok:
-                    (apple_now.set if want == 'apple_music' else apple_now.clear)()
+                if want == 'apple_music' or signed_in():
+                    switch(want, period)
+                elif sign_in_spotify():
+                    count('sign_ins')
+                    note('signed in to Spotify')
                 else:
+                    count('switches_refused')
+                    note('to spotify: Spotify could not be signed in')
                     plan['retry_at'] = now + 3
-        inside = now_m - period * PERIOD
-        name = 'shown'
-        if QUIET_SHOWN[0] <= inside < QUIET_SHOWN[1]:
-            name = 'quiet shown'
-        elif QUIET_HIDDEN[0] <= inside < QUIET_HIDDEN[1]:
-            name = 'quiet hidden'
-        else:
-            for start, finish, spell in SPELLS:
-                if start <= inside < finish:
-                    name = spell
+                return
+        name = spell_at(now_m - period * PERIOD)
+        same = name == plan['spell']
         (quiet.set if name.startswith('quiet') else quiet.clear)()
         show_spell(name)
         phase_now[0] = PHASES[name]
         if any(b <= now_m < b + BURST_SECONDS / 60 for b in BURSTS):
             phase_now[0] = PHASES['burst']
         if not quiet.is_set():
-            if name == 'shown' and now >= plan['page_at']:
-                plan['page_at'] = now + 20 / fast
+            if name == 'shown' and same and now >= plan['page_at']:
+                plan['page_at'] = now + max(1.0, 20 / fast)     # tidy() needs the passes between
                 window.show_page(pages[stats['pages'] % len(pages)])
                 count('pages')
-            tidy()
+            else:
+                tidy()
 
     trace_state = {'first': None, 'last': None}
     checkpoint_threads = []
@@ -1098,7 +1216,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             'twitch_rewards': {'writes': twitch.writes, 'reads': twitch.reads, 'changed': len(twitch.applied),
                                'changed_twice': sum(len(v) > 1 for v in list(twitch.applied.values()))},
             'status_lines': dict(statuses),
-            'blocklist': {'rules': args.rules, 'load_seconds': round(rules_seconds, 2),
+            'blocklist': {'rules': args.rules, 'loaded': loaded, 'write_seconds': round(rules_seconds, 2),
                           'miss_lookup_us': round(match_us, 2)},
             'chat_command_ms': {k: spread(v[:]) for k, v in chat_ms.items()},
             'stalls': hitches[:],
@@ -1157,12 +1275,11 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             problem(f'{name} was not blanked when Spindle closed')
     samples_file.close()
 
-    n = record.used
-    stamps = record.ticks[:n]
+    stamps, phases = record.read_back()
     late, corrected, missed = lateness(stamps)
     by_phase = {}
     names = {v: k for k, v in PHASES.items()}
-    for value, phase in zip(late, record.phases[1:n]):
+    for value, phase in zip(late, phases[1:]):
         by_phase.setdefault(names.get(phase, '?'), []).append(value)
     by_hour = {}
     for value, stamp in zip(late, stamps[1:]):
@@ -1185,13 +1302,15 @@ def run(args, out: Path, data: Path, record: Record) -> int:
                  stats['export_checks'], 'interface ticks': len(late), 'samples': len(samples)}
     if args.minutes > PERIOD:
         exercised.update({'adds to Spotify': api.adds, 'Disconnect and delete': stats['deletes']})
+    if args.minutes > PERIOD + TRIP_START[1] + TRIP_MINUTES:
+        exercised['a plain switch to Apple Music and back'] = stats['round_trips']
     not_exercised += [name for name, times in exercised.items() if not times]
     not_exercised += [f'checkpoint {point:g}' for point in CHECKPOINTS
                       if point <= args.minutes and f'{point:g}' not in checkpoints]
     if record.lost:
         not_exercised.append(f'{record.lost} interface ticks: there was no room left for them')
     complete = not stopped_early[0] and plan['finishing'] and ran_minutes >= args.minutes and not not_exercised
-    after_hour = [x for x in samples if x['minute'] >= 60]
+    private = sorted(mb for _, mb in samples)
 
     def at(point, key):
         return checkpoints.get(f'{point:g}', {}).get(key)
@@ -1205,10 +1324,9 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             spell['cpu_percent_of_one_core'])
     late_all = spread(late) or {}
     targets = {
-        'private_mb_offscreen_max_120': {'value': max((x['private_mb'] for x in samples), default=None)},
+        'private_mb_offscreen_max_120': {'value': private[-1] if private else None},
         'private_growth_hour1_to_4_max_3_mb': {'value': change('private_mb')},
-        'private_slope_after_hour_1_mb_per_h': {'value': slope_per_hour([(x['minute'], x['private_mb'])
-                                                                         for x in after_hour])},
+        'private_slope_after_hour_1_mb_per_h': {'value': slope_per_hour([x for x in samples if x[0] >= 60])},
         'late_p99_max_30_ms': {'value': late_all.get('p99')},
         'late_max_100_ms': {'value': late_all.get('max')},
         'threads_change_hour1_to_4_within_2': {'value': change('threads')},
@@ -1241,6 +1359,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         **record.about, 'source': source, 'verdict': verdict, **collected(), 'ran_minutes': round(ran_minutes, 2),
         'complete': complete, 'stopped_early': stopped_early[0], 'not_exercised': not_exercised,
         'correctness': correctness, 'targets': targets, 'gpu': 'not measured: offscreen rendering uses no GPU',
+        'private_mb': {'samples': len(private), 'median': percentile(private, 50),
+                       'peak': private[-1] if private else None},
         'requests_by_state': states, 'redemptions_by_state': ledger,
         'interface_late_ms': {
             'method': 'gap between ticks minus 20 ms; corrected adds back the ticks a stall swallowed',
@@ -1249,11 +1369,13 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             'by_phase': {k: spread(v) for k, v in sorted(by_phase.items())},
             'by_hour': {k: spread(v) for k, v in sorted(by_hour.items())}},
         'idle_cpu_percent_of_one_core': {k: spread(v) for k, v in idle_by.items()}, 'end': final,
-        'recording': {'ticks_not_kept': record.lost, 'longest_pass_ms': round(record.longest_pass_ms, 1)}}
+        'recording': {'ticks_not_kept': record.lost, 'ticks_in_memory': record.room,
+                      'longest_pass_ms': round(record.longest_pass_ms, 1)}}
     record.finish(summary)
     record.close()
     shutil.rmtree(data, ignore_errors=True)
-    print(verdict, json.dumps({'source': source, 'not_exercised': not_exercised, 'correctness': correctness,
+    print(verdict, json.dumps({'source': source, 'heap': record.about['heap'], 'not_exercised': not_exercised,
+                               'correctness': correctness,
                                'targets': targets}, indent=1), flush=True)
     return code
 

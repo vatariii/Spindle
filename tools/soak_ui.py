@@ -87,6 +87,7 @@ _k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
 _k32.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
 _k32.GetProcessHeaps.argtypes = [wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
 _k32.HeapSummary.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_HS)]
+_ntdll = ctypes.windll.ntdll
 _psapi = ctypes.windll.psapi
 _psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.POINTER(_PMC), wintypes.DWORD]
 
@@ -116,6 +117,15 @@ def heap_mb():
 def heap_kind():
     signature = ctypes.c_uint32.from_address(_k32.GetProcessHeap() + 0x10).value
     return {0xDDEEDDEE: 'segment heap', 0xFFEEFFEE: 'NT heap'}.get(signature, hex(signature))
+
+
+def timer_resolution_ms():
+    """The step of the Windows timer now, in ms: 15.625 unless something asked for a finer one. For
+    information only, so None when Windows does not say."""
+    coarsest, finest, now = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong()
+    if _ntdll.NtQueryTimerResolution(ctypes.byref(coarsest), ctypes.byref(finest), ctypes.byref(now)):
+        return None
+    return now.value / 10_000           # it counts in units of 100 ns
 
 
 def thread_count():
