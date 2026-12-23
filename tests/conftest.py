@@ -97,13 +97,15 @@ def _close_windows_left_open(_deliver_deferred_deletes, _private_data_folder, _n
     and keyring are still in place. (That closing keeps nothing is tested in test_v100_teardown.py.)"""
     yield
     import sys
-    ui = sys.modules.get('spindle.ui')
-    if ui is None:
+    if 'spindle.ui' not in sys.modules:
         return
     import shiboken6
     from PySide6.QtWidgets import QApplication
+
+    def spindles(kind):                 # by name: a test may have put something else in the class's place
+        return any(k.__module__ == 'spindle.ui' and k.__name__ == 'SpindleWindow' for k in kind.__mro__)
     for window in QApplication.topLevelWidgets() if QApplication.instance() is not None else ():
-        if isinstance(window, ui.SpindleWindow) and shiboken6.isValid(window):
+        if spindles(type(window)) and shiboken6.isValid(window):
             window.shutdown()
             window.hide()
             window.deleteLater()
