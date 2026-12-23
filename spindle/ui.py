@@ -1683,7 +1683,8 @@ class SpindleWindow(QMainWindow):
         if self.details and self.details.get('provider') == 'spotify':
             self.details = None
         self.refresh_queue(unseen_too=True)
-        self.studio_page.refresh()                   # the inspector's thumbnail is redrawn without it
+        self.studio_page.refresh()
+        self.studio_page.inspector.repaint_thumb()   # also for a request that reads the same as before
         for window in (self.listen_window, self.mini_window, self.micro_window):
             if window is not None:
                 window.refresh()                     # hidden ones too: Listen's next-up thumbnail

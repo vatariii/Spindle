@@ -665,6 +665,8 @@ class ListenWindow(QWidget):
         self._controls_visible = True
         self.badge = _badge(ctx, self)
         ctx.atmosphere.settled.connect(self.refresh)
+        if ctx.thumbs is not None:
+            ctx.thumbs.ready.connect(self._draw_next_cover)
 
     def _open_attention(self):
         """Needs a look: back to the dashboard, at the Studio's Needs a look list."""
@@ -850,6 +852,12 @@ class ListenWindow(QWidget):
         clear = not any(zone.intersects(w.geometry()) for w in (self.progress, self.attribution, self.credit))
         self.next_box.setVisible(self._has_next and clear)
 
+    def _draw_next_cover(self):
+        """What plays next is a picture of its own: drawn with its words, and again when covers land."""
+        nxt = self.ctx.next_view()
+        if self._has_next and nxt is not None:
+            self.next_thumb.setPixmap(self.ctx.thumb_pixmap(nxt, 58))
+
     def refresh(self):
         ctx = self.ctx
         track = ctx.current_track()
@@ -906,7 +914,7 @@ class ListenWindow(QWidget):
             self.next_who.setText(f'<span style="color:{muted}">{label}</span>{who}{extra}')
             self.next_title.setText(nxt.title)
             self.next_artist.setText(nxt.artist)
-            self.next_thumb.setPixmap(ctx.thumb_pixmap(nxt, 58))
+            self._draw_next_cover()
             self.next_box.setAccessibleName(f'{label}: {nxt.title} by {nxt.artist}'
                                             + (f', for {nxt.who}' if nxt.who else '')
                                             + (f'. {more} more waiting' if more else ''))
@@ -1225,6 +1233,8 @@ class NextLine(QWidget):
         self.ctx = ctx
         self.view = None
         self.reserved = 0
+        if ctx.thumbs is not None:
+            ctx.thumbs.ready.connect(self.update)       # a cover that lands late is drawn here too
 
     def refresh(self, reserved=0):
         self.view = self.ctx.next_view()

@@ -1,0 +1,171 @@
+"""1.0.0, stage 3, screen review: pictures and words that stayed after what they showed was gone, viewer
+text in tooltips, names a screen reader hears in place of the words, and the support dialog's focus.
+
+Offscreen, in a throwaway profile, with invented songs and viewers and 8x8 covers in one flat colour.
+Nothing reaches the network, Spotify, Twitch or Windows Credential Manager.
+"""
+from __future__ import annotations
+
+import threading
+from types import SimpleNamespace
+
+import pytest
+from PySide6 import QtGui
+from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtGui import QTextDocument
+from PySide6.QtTest import QTest
+
+from spindle.gui import data as views
+from spindle.models import Track
+from tests.test_gui_shell import window  # noqa: F401  (the shared window fixture)
+from tests.test_v100_contrast import stage  # noqa: F401  (a window whose contrast theme can change)
+from tests.test_v100_identity import RED, count, flat_image
+from tests.test_v100_interface import SMALL, add, settle, show, until
+from test_v091_privacy import _spotify_showing_covers, spotify_window  # noqa: F401  (spotify_window is a fixture)
+
+import spotify_sim
+
+SONG = Track('Slow Orbit', 'Mira Okafor', 'Low Tide Choir', 222_000, '9', playing=True)
+OTHER = Track('Paper Comets', 'Juniper Vale', 'Night Kites', 198_000, '10', playing=True)
+MARKUP = '<b>x</b><img src="file:///nope.png">'
+SLOW_ORBIT = 'spotify:' + spotify_sim.track_id(4)
+
+
+def red_in(label) -> int:
+    return count(label.pixmap().toImage(), RED)
+
+
+def words_in_tip(tip: str) -> str:
+    """What a tooltip shows: Qt lays it out as rich text when its first line looks like it."""
+    if not QtGui.Qt.mightBeRichText(tip):
+        return tip
+    page = QTextDocument()
+    page.setHtml(tip)
+    return page.toPlainText()
+
+
+# ------------------------------------------------------------------ screen-1: the inspector's cover
+
+def spotify_request_in_inspector(qapp, w, made, pump, tab):
+    """Slow Orbit, asked for through Spotify and shown beside the Studio's list with a red cover."""
+    _spotify_showing_covers(w, made, pump)
+    w.monitor.stop()
+    w.show_page('studio')
+    settle(qapp)                                    # the window was hidden: the page is chosen a pass later
+    v = next(v for v in w.request_views() if v.art_key == SLOW_ORBIT)
+    if tab == 'played':
+        assert w.store.owner_mark_played(v.id, v.expect)
+    w.refresh_queue()
+    w.studio_page.show_tab(tab)
+    w.thumbs._memory[SLOW_ORBIT] = flat_image(RED)
+    w.studio_page.table.selectionModel().clear()
+    assert w.studio_page.select_request(v.id)
+    settle(qapp)
+    inspector = w.studio_page.inspector
+    assert inspector.view.id == v.id and red_in(inspector.thumb) > 5000
+    return inspector
+
+
+@pytest.mark.parametrize('leaving', ['switch', 'switch, cover no longer kept for the rows', 'new sign-in'])
+def test_the_inspector_lets_go_of_a_spotify_cover(spotify_window, qapp, leaving):  # noqa: F811
+    w, made, pump = spotify_window
+    inspector = spotify_request_in_inspector(qapp, w, made, pump, 'played')
+    if 'no longer' in leaving:
+        del w.thumbs._memory[SLOW_ORBIT]
+    if leaving == 'new sign-in':
+        made['account']._sign_in(threading.Event())
+    else:
+        assert w.music.switch_to('apple_music')[0]
+    pump(0.3)
+    assert inspector.view is not None and inspector.view.art_key == SLOW_ORBIT      # the request stays
+    assert red_in(inspector.thumb) == 0
+
+
+def test_a_cover_that_lands_late_reaches_the_inspector(window, qapp):  # noqa: F811
+    show(qapp, window, 'studio', (1280, 800))
+    add(window, SONG)
+    window.refresh_queue()
+    settle(qapp)
+    inspector = window.studio_page.inspector
+    assert inspector.view.title == SONG.title and red_in(inspector.thumb) == 0
+    window.thumbs._memory[inspector.view.art_key] = flat_image(RED)
+    window.thumbs.ready.emit()
+    assert red_in(inspector.thumb) > 5000
+
+
+def test_an_emptied_inspector_keeps_no_picture(window, qapp):  # noqa: F811
+    show(qapp, window, 'studio', (1280, 800))
+    rid = add(window, SONG)
+    window.refresh_queue()
+    inspector = window.studio_page.inspector
+    assert not inspector.thumb.pixmap().isNull()
+    v = window._view_for(rid)
+    assert window.store.owner_remove(rid, v.expect)
+    window.refresh_queue()
+    assert inspector.view is None and inspector.thumb.pixmap().isNull()
+    window.thumbs.ready.emit()                      # nothing is selected: nothing to paint
+    assert inspector.thumb.pixmap().isNull()
+
+
+# ------------------------------------------------------------------ the inspector beside Studio's Chat tab
+
+def test_a_request_deleted_while_chat_is_open_leaves_the_inspector(spotify_window, qapp):  # noqa: F811
+    w, made, pump = spotify_window
+    inspector = spotify_request_in_inspector(qapp, w, made, pump, 'next')
+    w.studio_page.show_tab('chat')
+    assert inspector.view is not None                       # opening Chat keeps it beside the chat
+    assert 'Signed out of Spotify' in w.music.disconnect_and_delete()
+    pump(0.2)
+    assert w.studio_page.current_tab == 'chat'
+    assert inspector.view is None and inspector.title.isHidden() and inspector.thumb.pixmap().isNull()
+    assert not any(b.isVisible() for b in inspector.buttons.values())
+    assert w.studio_page.table.model_.views == []           # nor does the list behind the chat keep it
+
+
+def test_a_request_that_changes_while_chat_is_open_changes_in_the_inspector(window, qapp):  # noqa: F811
+    w, page = window, window.studio_page
+    show(qapp, w, 'studio', (1280, 800))
+    first, second = add(w, SONG, 'viewer1'), add(w, OTHER, 'viewer2')
+    w.refresh_queue()
+    page.select_request(second)
+    page.show_tab('chat')
+    assert page.inspector.view.id == second and 'played' in page.inspector.view.actions
+    assert w.store.owner_mark_played(second, w._view_for(second).expect)
+    w.refresh_queue()
+    assert (page.inspector.view.id, page.inspector.view.key) == (second, 'played')
+    assert page.inspector.buttons['played'].isHidden()
+    w.on_status('Received from @viewer3: hello')            # chat goes on: the request stays as it is
+    settle(qapp)
+    assert page.inspector.view.id == second
+    page.show_tab('next')
+    assert page.inspector.view.id == first and [v.id for v in page.table.model_.views] == [first]
+
+
+# ------------------------------------------------------------------ late covers in the small players
+
+class Painted(QObject):
+    def __init__(self, widget):
+        super().__init__()
+        self.times = 0
+        widget.installEventFilter(self)
+
+    def eventFilter(self, _obj, event):
+        self.times += event.type() == QEvent.Type.Paint
+        return False
+
+
+def test_a_late_cover_reaches_what_plays_next_in_mini_and_listen(window, qapp):  # noqa: F811
+    add(window, SONG)
+    window.refresh_queue()
+    window.open_mini()
+    window.open_listen()
+    settle(qapp, 12)
+    line, listen = window.mini_window.next_line, window.listen_window
+    assert line.view.title == SONG.title and red_in(listen.next_thumb) == 0
+    painted = Painted(line)
+    window.thumbs._memory[line.view.art_key] = flat_image(RED)
+    window.thumbs.ready.emit()
+    until(lambda: painted.times)
+    assert count(line.grab().toImage(), RED) > 200
+    assert red_in(listen.next_thumb) > 1000
+    line.removeEventFilter(painted)

@@ -875,6 +875,8 @@ class Inspector(Panel):
         self.empty = text('Select a request to see its journey and actions.', 'small', 'muted', wrap=True)
         col.addWidget(self.empty)
         col.addStretch(1)                # the actions follow the journey; spare room stays below
+        if ctx.thumbs is not None:
+            ctx.thumbs.ready.connect(self.repaint_thumb)
         self.show_view(None)
 
     def _act(self, name):
@@ -899,6 +901,7 @@ class Inspector(Panel):
                     b.setAccessibleName(label)
                 b.setToolTip(tip)
         if not has:
+            self.thumb.clear()          # hidden, but not kept: its cover may be gone from Spindle
             self.reason_title.setVisible(False)
             self.reason.setVisible(False)
             return
@@ -914,8 +917,7 @@ class Inspector(Panel):
         self.chat.setText(f'Chat message: {message}' if message else '')
         self.chat.setVisible(bool(message))
         self.journey.set_steps(journey_steps(v, self.ctx.background_line()))
-        image = self.ctx.thumbs.image(v.art_key) if self.ctx.thumbs else None
-        self._paint_thumb(image, v)
+        self.repaint_thumb()
         self.note.setText(inspector_note(v))
         why = inspector_reason(v)
         self.reason.setText(why)
@@ -948,6 +950,12 @@ class Inspector(Panel):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._show_who()
+
+    def repaint_thumb(self):
+        """The cover is a picture of its own: drawn with the request, and again when covers land or go."""
+        v = self.view
+        if v is not None:
+            self._paint_thumb(self.ctx.thumbs.image(v.art_key) if self.ctx.thumbs else None, v)
 
     def _paint_thumb(self, image, v):
         from PySide6.QtGui import QPixmap
@@ -1472,6 +1480,10 @@ class StudioPage(QWidget):
         if self.current_tab == 'chat':
             entries = [e for e in chat if not query or query in e['who'].lower() or query in e['message'].lower()]
             self.chat_full.model_.set_entries(entries)
+            # The request beside the chat, and the list behind it, stay true: what changed shows, and a
+            # request that was deleted goes. No other request joins the list until its tab is back.
+            now = {v.id: v for v in (*everything_past, *active)}
+            self.table.set_views([now[v.id] for v in self.table.model_.views if v.id in now])
         else:
             player = ctx.player_name() if hasattr(ctx, 'player_name') else 'Apple Music'
             status = self.status_filter if self.current_tab == 'next' else 'all'
