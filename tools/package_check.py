@@ -273,6 +273,8 @@ def main(argv=None) -> int:
     ap.add_argument('--manifest', type=Path, required=True)
     args = ap.parse_args(argv)
     manifest = json.loads(args.manifest.read_text(encoding='utf-8'))
+    if not manifest['files']:
+        ap.error('this manifest lists no files, so nothing would be compared')
     installed = {'unins000.exe', 'unins000.dat', 'unins000.msg'}         # Setup's own uninstaller
     found = hash_zip(args.target) if args.target.is_file() else hash_tree(args.target)
     problems = compare(found, manifest, allow=() if args.target.is_file() else installed)

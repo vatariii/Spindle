@@ -263,6 +263,173 @@ def test_the_upgrade_check_vouches_only_for_a_commit(tmp_path, monkeypatch, caps
     assert ('spindle/ui.py' in said) == bool(source['changed'])
 
 
+# --------------------------------------------------------------- the packaged program (BQ-2, BQ-5, BQ-6)
+
+class World:
+    """A stand-in for the packaged program and its desktop. ``fault`` says what goes wrong."""
+
+    def __init__(self, fault=''):
+        self.fault, self.running, self.windows, self.started, self.now = fault, {}, [], 0, 0.0
+
+    def start(self, exe, local, errors):
+        from package_smoke import Window
+        pid = self.started = self.started + 1
+        (local / 'Spindle').mkdir(exist_ok=True)
+        db = local / 'Spindle' / 'requests.db'
+        db.touch()
+        if (local / 'Spindle' / 'blocklist.json').exists() and self.fault != 'no error output':
+            errors.write_text('blocklist unreadable: JSONDecodeError\n', encoding='utf-8')
+        else:
+            errors.write_text('Closing: Twitch did not stop cleanly.\n' if self.fault == 'logged' else '',
+                              encoding='utf-8')
+        world, first = self, self.running.get(local)
+        process = types.SimpleNamespace(pid=pid, code=None)
+        process.wait = lambda seconds: process.code
+        process.kill = lambda: self.gone(process, 99)
+        if first is not None:                       # a second start
+            process.code = 0
+            if world.fault != 'nobody was called':
+                first.minimised = False
+            return process
+        self.running[local] = process
+        process.minimised = False
+        title = 'Spindle could not start' if self.fault == 'fatal' else 'Spindle'
+        self.windows.append(Window(pid * 10, pid, title, 'Qt'))
+        if self.fault in ('crash dialog', 'untitled window') and pid == 1:
+            title = 'Something in Spindle failed' if self.fault == 'crash dialog' else ''
+            self.windows.append(Window(pid * 10 + 1, pid, title, 'Qt'))
+        return process
+
+    def process(self, hwnd):
+        return next(p for p in self.running.values() if p.pid == hwnd // 10)
+
+    def close(self, hwnd):
+        p = self.process(hwnd)
+        if self.fault == 'does not end' and p.pid == 4:         # the third start; the second one has two
+            return
+        self.gone(p, 3 if self.fault == 'late crash code' and p.pid == 4 else 0)
+
+    def gone(self, process, code):
+        process.code = code
+        self.windows = [w for w in self.windows if w.pid != process.pid]
+
+
+@pytest.fixture
+def smoke(tmp_path, monkeypatch):
+    if sys.platform != 'win32':
+        pytest.skip('Windows desktops')
+    import package_smoke as tool
+    package = tmp_path / 'Spindle-v1.0.0-Windows-x64.zip'
+    with zipfile.ZipFile(package, 'w') as archive:
+        archive.writestr('Spindle.exe', b'MZ')
+
+    def run(fault='', *more, build='d' * 40, there=''):
+        world = World(fault)
+        monkeypatch.setattr(tool, 'user32', types.SimpleNamespace(CreateDesktopW=lambda *a: 1, CloseDesktop=bool))
+        monkeypatch.setattr(tool, 'spindle_open', lambda: there)
+        monkeypatch.setattr(tool, 'spindle_processes', lambda: {999} if fault == 'another Spindle' else set())
+        monkeypatch.setattr(tool, 'named_build', lambda exe: {'version': '1.0.0', 'commit': build})
+        monkeypatch.setattr(tool, 'windows', lambda desktop: list(world.windows))
+        monkeypatch.setattr(tool, 'answers', lambda hwnd: True)
+        monkeypatch.setattr(tool, 'start', world.start)
+        monkeypatch.setattr(tool, 'minimise', lambda hwnd: setattr(world.process(hwnd), 'minimised', True))
+        monkeypatch.setattr(tool, 'on_screen', lambda hwnd: not world.process(hwnd).minimised)
+        monkeypatch.setattr(tool, 'ask_to_close', world.close)
+        monkeypatch.setattr(tool, 'private_mb', lambda p: 100.0)
+        monkeypatch.setattr(tool, 'cpu_seconds', lambda p: 0.0)
+        monkeypatch.setattr(tool, 'time', types.SimpleNamespace(
+            perf_counter=lambda: world.now, sleep=lambda s: setattr(world, 'now', world.now + s)))
+        out = tmp_path / f'out {len(list(tmp_path.iterdir()))}'
+        try:
+            code = tool.main([str(package), str(out), '--starts', '3', *more])
+        except Exception as problem:
+            code = problem
+        path = out / 'smoke.json'
+        return code, json.loads(path.read_text(encoding='utf-8')) if path.exists() else None, world
+    run.package = package
+    return run
+
+
+def failed(result):
+    return [name for name, c in result['checks'].items() if not c['ok']]
+
+
+def test_a_good_package_passes_and_is_named_exactly(smoke):
+    code, result, _ = smoke()
+    assert code == 0 and result['verdict'] == 'PASS' and failed(result) == []
+    assert result['sha256'] == hashlib.sha256(smoke.package.read_bytes()).hexdigest()
+    assert result['commit'] == 'd' * 40 and result['version'] == '1.0.0'
+
+
+@pytest.mark.parametrize('fault, check', [
+    ('crash dialog', "no window but Spindle's own was seen"),
+    ('untitled window', "no window but Spindle's own was seen"),
+    ('fatal', 'start 0'),
+    ('nobody was called', 'a second start brings the first window back and ends'),
+    ('logged', 'nothing else was logged'),
+    ('no error output', 'a logged line can be read here'),
+    ('late crash code', 'close 2 ends the program'),
+    ('does not end', 'every started program ended by itself')])
+def test_a_package_that_does_not_work_never_passes(smoke, fault, check):
+    code, result, _ = smoke(fault)
+    assert code == 1 and result['verdict'] == 'FAIL' and check in failed(result)
+    if fault == 'does not end':             # and the starts after it are judged on their own
+        assert failed(result) == ['close 2 ends the program', check]
+
+
+def test_a_package_that_names_no_commit_never_passes(smoke):
+    code, result, _ = smoke(build='')
+    assert code == 1 and failed(result) == ['the program names its commit']
+
+
+def test_a_smoke_that_broke_off_is_not_a_pass(smoke):
+    code, result, _ = smoke('another Spindle')
+    assert isinstance(code, RuntimeError) and result['verdict'] == 'INCOMPLETE'
+
+
+def test_nothing_is_started_while_a_spindle_is_open(smoke):
+    with pytest.raises(SystemExit) as refused:
+        smoke(there='it listens on the instance pipe')
+    assert refused.value.code == 2
+
+
+def test_the_smoke_needs_a_second_start_and_a_new_folder(smoke, tmp_path):
+    with pytest.raises(SystemExit):
+        smoke('', '--starts', '0')
+    import package_smoke as tool
+    (tmp_path / 'earlier').mkdir()
+    (tmp_path / 'earlier' / 'smoke.json').write_text('{}', encoding='utf-8')
+    with pytest.raises(SystemExit):
+        tool.main([str(smoke.package), str(tmp_path / 'earlier')])
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows pipes')
+def test_an_open_spindle_is_noticed_by_its_pipe_without_calling_it(qapp):
+    """0.9.0 has no running mutex, only the pipe. A connection would bring its window forward."""
+    import os
+    from PySide6.QtNetwork import QLocalServer
+    import package_smoke as tool
+    from spindle import running_mutex, ui
+    assert tool.PIPE == '\\\\.\\pipe\\' + ui.INSTANCE_NAME and tool.MUTEX == running_mutex.NAME
+    name = f'Vatari.Spindle.test.smoke.{os.getpid()}'
+    path = '\\\\.\\pipe\\' + name
+    assert not tool.pipe_exists(path)
+    server, calls = QLocalServer(), []
+    server.newConnection.connect(lambda: calls.append(1))
+    assert server.listen(name)
+    try:
+        assert tool.pipe_exists(path)
+        for _ in range(20):
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert calls == []
+    finally:
+        server.close()
+    assert not tool.pipe_exists(path)
+    assert not tool.mutex_exists(name)
+    assert running_mutex.hold(name) and tool.mutex_exists(name)
+
+
 def test_an_error_that_spindle_only_logged_counts_as_one(monkeypatch, capsys):
     import logging
     import soak_ui
