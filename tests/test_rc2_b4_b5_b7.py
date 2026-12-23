@@ -8,6 +8,7 @@ from spindle import commands as cmd
 from spindle.catalog import CatalogError, CatalogUnavailable
 from spindle.commands import CommandEngine
 from spindle.models import Track
+from spindle.providers.session import ProviderSession
 from spindle.queue_store import QueueStore
 from spindle.settings import Settings
 
@@ -261,6 +262,20 @@ def test_when_apples_catalog_is_down_searches_pause_briefly_for_everyone(store, 
     catalog.error, catalog.track = None, B
     assert 'Request saved' in engine.handle('w', 'w', '!sr b')
     assert len(catalog.calls) == 2
+
+
+def test_a_search_that_fails_after_a_service_change_does_not_pause_the_new_service(store):
+    new = CountingCatalog(track=B)
+
+    class Outlived(CountingCatalog):
+        def best(self, query, prefer_clean=False):
+            engine.use_session(ProviderSession.apple(new))      # the streamer switches while this search waits
+            return super().best(query, prefer_clean)
+
+    engine = engine_with(store, Outlived(error=CatalogUnavailable('Search is unavailable.')), cooldown_seconds=0)
+    engine.handle('v', 'viewer', '!sr b')
+    assert 'Request saved' in engine.handle('w', 'someone else', '!sr b')
+    assert new.calls == ['b']
 
 
 def test_concurrent_requests_never_admit_more_than_the_limit(store):

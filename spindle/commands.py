@@ -522,13 +522,15 @@ class CommandEngine:
         return None
 
     def _lookup(self, query: str, clean_requested: bool, user_id: str, is_broadcaster: bool):
+        catalog = self.catalog
         try:
             if clean_requested:
-                return self.catalog.best(query, prefer_clean=True)
-            return self.catalog.best(query)
+                return catalog.best(query, prefer_clean=True)
+            return catalog.best(query)
         except CatalogUnavailable:
             with self._lock:
-                self._catalog_paused_until = time.monotonic() + CATALOG_PAUSE_SECONDS
+                if self.catalog is catalog:     # a search that outlived a service change says nothing about the new one
+                    self._catalog_paused_until = time.monotonic() + CATALOG_PAUSE_SECONDS
             raise
         except CatalogError:
             if not is_broadcaster:
