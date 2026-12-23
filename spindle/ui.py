@@ -44,6 +44,7 @@ from .gui.dialogs import AboutDialog, ConfirmDialog, DeviceCodeDialog, SettingsD
 from .gui.modes import ListenWindow, MicroWindow, MiniWindow, Rail
 from .gui.now import NowPage, classify
 from .gui.pages import ActivityPage, StatsPage
+from .gui.part_styles import PartStyles, PartWatcher
 from .gui.prefs import UiPrefs
 from .gui.settings_page import SettingsPage
 from .gui.studio import StudioPage
@@ -86,6 +87,7 @@ class Bus(QObject):
 INTERFACE_SWITCH_INTERVAL = 0.0005
 
 STYLED = 'spindleStyled'        # the property of a dialog or menu that has Spindle's colours
+LOOK_AGAIN = -1                 # as a part's _album_style: something was added to it since it was styled
 
 
 # How each state reads when an owner's action finds the request changed meanwhile.
@@ -156,6 +158,7 @@ class SpindleWindow(QMainWindow):
         self._style_queue = []
         self._style_timer = QTimer(self, singleShot=True, interval=0)
         self._style_timer.timeout.connect(self._style_next)
+        self._part_watcher = PartWatcher(self._part_grew, self)
         self.setWindowTitle('Spindle')
         self.setWindowIcon(brand.app_icon())
         self.resize(1440, 900)
@@ -619,6 +622,7 @@ class SpindleWindow(QMainWindow):
         self._geometry_timer.start()
 
     _style_generation = 0
+    _part_styles = None             # the current stylesheet, taken apart for the parts of Settings
 
     def _restyle(self):
         app = QApplication.instance()
@@ -645,12 +649,36 @@ class SpindleWindow(QMainWindow):
         self.update()
 
     def _style_container(self, widget):
-        """Give one page or window the current album colours, unless it already has them."""
+        """Give one page or window the current album colours, unless it already has them. A part of a page
+        gets only the rules for what is in it: Qt keeps a parsed copy for every widget with a stylesheet."""
         css = getattr(self, '_css', None)
         if widget is None or not css or getattr(widget, '_album_style', None) == self._style_generation:
             return
         widget._album_style = self._style_generation
+        if any(page is not widget and page.isAncestorOf(widget) for page in self.pages.values()):
+            if self._part_styles is None or self._part_styles.css != css:
+                self._part_styles = PartStyles(css)
+            css = self._part_styles.sheet(widget)
+            self._part_watcher.watch(widget)
+            if widget.styleSheet() == css:
+                return                          # looked at again for a widget that needs no other rules
         widget.setStyleSheet(css)
+
+    def _part_grew(self, widget, about_to_show):
+        """A widget was added inside a part, which may have no rules for it: look at the part again. Before the
+        widget is first drawn, or in the next pass for one that was drawn before (Qt says so only once)."""
+        while not hasattr(widget, '_album_style'):
+            widget = widget.parentWidget()
+            if widget is None:
+                return                          # taken out of its part
+        if widget._album_style == self._style_generation and not about_to_show:
+            widget._album_style = LOOK_AGAIN
+            # Not _style_soon: it asks for the part's widgets, and this one is perhaps still being built.
+            # (Python would then know it as a plain QWidget from now on.)
+            self._style_queue.append(widget)
+            self._style_timer.start()
+        elif widget._album_style == LOOK_AGAIN and about_to_show:
+            self._style_container(widget)
 
     def _style_visible(self):
         """Album colours for what is on screen; hidden pages and windows get them when shown."""
