@@ -268,7 +268,7 @@ class SpindleWindow(QMainWindow):
         self.mini_window = None
         self.micro_window = None
         self.inspect_buttons = []
-        self.provider_panels = []           # built only when another provider becomes active (never in a normal run)
+        self.provider_panels = []           # built once Spotify is connected or another provider active, never before
         self.provider_refresh_needed = False
         self.actions = {
             'Open Now': lambda: self.show_page('now'), 'Open Studio': lambda: self.show_page('studio'),
@@ -299,6 +299,12 @@ class SpindleWindow(QMainWindow):
         self._panels_redraw = QTimer(self, singleShot=True, interval=0)
         self._panels_redraw.timeout.connect(self._update_provider_panels)
         self.bus.health.connect(self._health_changed)
+        # A sign-in, a switch and a deletion each announce a change of the Spotify connection, some of
+        # them twice: what only shows it follows once per pass (see _music_changed).
+        self._music_redraw = QTimer(self, singleShot=True, interval=0)
+        self._music_redraw.timeout.connect(self._show_music_change)
+        self._panels_ahead = QTimer(self, singleShot=True, interval=0)
+        self._panels_ahead.timeout.connect(self._build_panels_ahead)
         # Listen and the compact players follow the song, the queue and status lines; updates that
         # arrive together refresh them once.
         self._compact_redraw = QTimer(self, singleShot=True, interval=0)
@@ -344,6 +350,7 @@ class SpindleWindow(QMainWindow):
         # half a second. It starts once the event loop has had time to paint.
         self._monitor_start = QTimer(self, singleShot=True, interval=150)
         self._monitor_start.timeout.connect(self.start_monitor)
+        self._monitor_start.timeout.connect(self._panels_ahead.start)    # signed in to Spotify in an earlier run
         if start_services:
             self._monitor_start.start()
             self.auto_queue.start()
@@ -1649,10 +1656,15 @@ class SpindleWindow(QMainWindow):
         self._follow_sign_in()                  # disconnected, signed in again or a new Client ID
         if music is not None:
             self.alternate_session = music.session
+        self._music_redraw.start()              # the rest only shows the change: once, in the next pass
+
+    def _show_music_change(self):
+        """The export, Settings, the provider panels and the signals follow the Spotify connection."""
         self.export_feed.music_changed()
         self.settings_page.refresh_music()
         self._update_provider_panels()
         self._update_signals()
+        self._panels_ahead.start()
 
     def _forget_spotify_artwork(self):
         """Remove every Spotify cover this window holds: the row covers in memory, the still behind the
@@ -1682,7 +1694,8 @@ class SpindleWindow(QMainWindow):
         if self.details and self.details.get('provider') == 'spotify':
             self.details = None
         self.refresh_queue(unseen_too=True)
-        self.studio_page.refresh()
+        if self.stack.currentWidget() is not self.studio_page:
+            self.studio_page.refresh()               # hidden: the redraw above did not reach it
         self.studio_page.inspector.repaint_thumb()   # also for a request that reads the same as before
         for window in (self.listen_window, self.mini_window, self.micro_window):
             if window is not None:
@@ -1787,11 +1800,17 @@ class SpindleWindow(QMainWindow):
                      f'you switch back.')
         self.points.follow_reward()     # Channel Points: Twitch is asked for redemptions only with Apple Music
         self._apply_provider_diagnostics()
-        self.refresh_queue(unseen_too=True)
+        if previous is current:
+            self.refresh_queue(unseen_too=True)
+        else:
+            # The queue was redrawn for the new provider with the covers above, before the monitor could
+            # report a song (update_track shows that one). Only the line logged since may wait in Now.
+            self._draw_now()
         self._update_numbers()
-        # The page on screen rewords itself for the new provider (Studio, Activity, Stats, Settings).
+        # The page on screen rewords itself for the new provider (Activity, Stats, Settings). The queue's
+        # redraw, in either case, has already done so for the Studio when that is the page.
         shown = next((key for key, page in self.pages.items() if page is self.stack.currentWidget()), None)
-        if shown is not None:
+        if shown is not None and shown != 'studio':
             self._refresh_page(shown)
 
     def _apply_provider_diagnostics(self):
@@ -1807,18 +1826,37 @@ class SpindleWindow(QMainWindow):
             self.actions['Inspect Apple Music'] = self.save_diagnostics
         else:
             self.actions.pop('Inspect Apple Music', None)
-            if not self.provider_panels:
-                from .gui.provider_health import ProviderHealthPanel
-                for page, compact in ((self.studio_page, True), (self.activity_page, False),
-                                      (self.settings_page, False)):
-                    panel = ProviderHealthPanel(self.tokens, compact=compact)
-                    panel.refresh_requested.connect(self.refresh_provider_view)
-                    page.set_provider_panel(panel)
-                    self.provider_panels.append(panel)
+            while self._build_provider_panel():
+                pass                    # those not built ahead
         for panel in self.provider_panels:
             panel.setVisible(not apple)
         self.now_page.command.refresh_actions()
         self._update_provider_panels()
+
+    PANEL_PAGES = (('studio', True), ('activity', False), ('settings', False))     # page, compact
+
+    def _build_provider_panel(self) -> bool:
+        """Build the next provider diagnostics panel, hidden. False when all of them are there."""
+        built = len(self.provider_panels)
+        if built == len(self.PANEL_PAGES):
+            return False
+        from .gui.provider_health import ProviderHealthPanel
+        key, compact = self.PANEL_PAGES[built]
+        panel = ProviderHealthPanel(self.tokens, compact=compact)
+        panel.hide()                    # until another provider is active: its page may be on screen
+        panel.refresh_requested.connect(self.refresh_provider_view)
+        self.pages[key].set_provider_panel(panel)
+        self.provider_panels.append(panel)
+        return True
+
+    def _build_panels_ahead(self):
+        """Once Spotify is connected, one panel per pass of the event loop, so the first switch to it does
+        not have to build them all. Someone who is not signed in to Spotify gets none."""
+        account = self.music.account if self.music is not None else None
+        if self._shut_down or account is None or len(self.provider_panels) == len(self.PANEL_PAGES):
+            return
+        if account.connection() == 'connected' and self._build_provider_panel():
+            self._panels_ahead.start()
 
     def provider_health(self):
         """The active provider's diagnostics in plain words, or None for Apple Music."""

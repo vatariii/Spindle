@@ -343,8 +343,9 @@ class MusicService(QObject):
             done['deleted'] = window.store.delete_provider(SPOTIFY)   # first: if it fails, nothing changed
             done['unlinked'] = account.disconnect()
         fallback = window.apple_session if self.active == SPOTIFY else None
+        switched = None
         try:
-            self._exclusive(action, fallback=fallback)
+            _result, switched = self._exclusive(action, fallback=fallback)
         except ProviderSwitchBlocked as exc:
             if 'unlinked' not in done:
                 return str(exc)
@@ -360,7 +361,9 @@ class MusicService(QObject):
         window.settings.music_service = APPLE
         window.settings.compaction_pending = True          # cleared once the file is compacted
         window.settings.save()
-        window.refresh_queue(unseen_too=True)
+        if switched is None or switched.listener_failures:
+            # Otherwise the switch back to Apple Music has already redrawn everything, after the deletion.
+            window.refresh_queue(unseen_too=True)
         # The interface's read-only connection is closed while the file is rewritten; it opens again
         # on the next read, which sees the requests already deleted.
         history = getattr(window, 'history', None)
