@@ -45,6 +45,17 @@ request's delivery status (song_requests) and only ever derived from it:
 after a timeout, an unclear answer or a crash Spindle never writes again blindly: it reads the
 redemption's status from Twitch first (authoritative) and only writes again if Twitch still says
 UNFULFILLED, a limited number of times, after which it asks the streamer.
+
+Who may write
+-------------
+Everything Spindle does with points belongs to one session: a Twitch connection that set Channel
+Points up, with its account, Client ID and permissions (``session_started``). It ends when that
+connection is lost, stopped or refused (``session_ended``); moving to another EventSub server does
+not end it. A session's number is never used again. A choice is saved, and a write is decided on,
+under one lock with that check, and the check is repeated right before each call to Twitch goes out;
+the lock is never held while waiting for Twitch. So once a session has ended nothing more is sent for
+it, what was decided waits in the outbox for the same account and Client ID, and nothing an old
+connection still does late can change the new one.
 """
 from __future__ import annotations
 
@@ -68,7 +79,8 @@ MAX_WRITES = 3              # writes of one decision before the streamer is aske
 MAX_CHECKS = 5              # failed status reads of an unclear write before the streamer is asked
 MAX_INTAKE_TRIES = 3        # admissions that crashed (not refused) before the redemption is refused
 RETRY_SECONDS = 15          # after a write Twitch refused before acting (5xx aside), times the attempt
-RATE_LIMIT_SECONDS = 30     # after a 429 without a reset time
+RATE_LIMIT_SECONDS = 30     # after a 429 without a usable reset time
+RATE_LIMIT_MAX_SECONDS = 900    # a reset time further away than this is a wrong clock, not a limit
 RETENTION_DAYS = 30         # finished rows (viewer names, song text) are deleted after this
 
 POINTS_OPEN = ('awaiting', 'fulfil_pending', 'fulfil_sending', 'refund_pending', 'refund_sending')
@@ -520,23 +532,30 @@ class RedemptionLedger:
             "managed=1 AND points IN ('fulfil_pending','refund_pending','fulfil_sending','refund_sending') "
             "AND (next_attempt_at='' OR next_attempt_at<=?)", (_iso(now),))
 
-    def _cas(self, key, expect: tuple, sets: str, params=()) -> bool:
+    def _cas(self, key, expect: tuple, sets: str, params=(), version: int | None = None) -> bool:
         marks = ','.join('?' * len(expect))
+        same = '' if version is None else ' AND version=?'
         with self.store.lock:
             cur = self.store.conn.execute(
                 f'UPDATE reward_redemptions SET {sets}, updated_at=?, version=version+1 '
-                f'WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? AND points IN ({marks})',
-                (*params, _iso(_now()), *tuple(key), *expect))
+                f'WHERE broadcaster_id=? AND reward_id=? AND redemption_id=? AND points IN ({marks}){same}',
+                (*params, _iso(_now()), *tuple(key), *expect, *(() if version is None else (int(version),))))
             self.store.conn.commit()
             done = cur.rowcount > 0
         if done:
             self.changed()
         return done
 
-    def begin_write(self, key, intent: str) -> bool:
-        """Committed before the write is sent: from here on, Spindle reads before it writes again."""
+    def begin_write(self, key, intent: str, expect_version: int | None = None) -> bool:
+        """Committed before the write is sent: from here on, Spindle reads before it writes again.
+        With ``expect_version``, only if the row has not changed since it was read."""
         return self._cas(key, (f'{intent}_pending',), "points=?, writes=writes+1, checks=0",
-                         (f'{intent}_sending',))
+                         (f'{intent}_sending',), version=expect_version)
+
+    def not_sent(self, key, intent: str) -> bool:
+        """The write begun by ``begin_write`` never left (or was refused before Twitch acted) because
+        the connection ended: back in the outbox as it was, without counting it."""
+        return self._cas(key, (f'{intent}_sending',), "points=?, writes=MAX(writes-1, 0)", (f'{intent}_pending',))
 
     def settle(self, key, twitch_status: str, reason: str = '') -> bool:
         """Twitch says the redemption is FULFILLED or CANCELED: that is final, whoever did it."""
@@ -632,12 +651,12 @@ class Identity:
     """Who Spindle acts as for Channel Points right now. The interface keeps the identity it showed
     a redemption with; a decision is refused when it differs from the current one (another account,
     another Client ID, another chosen reward, a new Twitch connection or a refused permission)."""
-    broadcaster_id: str = ''    # '' until Twitch connected with Channel Points on, in this run
+    broadcaster_id: str = ''    # '' while Twitch is not connected with Channel Points on
     client_id: str = ''
     reward_id: str = ''
     reward_managed: bool = False
     can_manage: bool = False    # the manage permission is known to be granted, and Twitch has not refused it
-    session: int = 0            # one more for each Twitch connection that set Channel Points up
+    session: int = 0            # changes when a Twitch connection sets Channel Points up, and when it ends
 
 
 @dataclass(frozen=True)
@@ -683,8 +702,8 @@ def _lower_first(value: str) -> str:
 def _write_blocker(row: Redemption, ident: Identity):
     """Why Spindle cannot refund or complete this one now: (label or None, clause), or None."""
     if not ident.broadcaster_id:
-        return None, ('Twitch is not connected with Channel Points on in this run, so it waits for that '
-                      '(or do it in your Twitch reward queue)')
+        return None, ('Twitch is not connected with Channel Points on, so it waits for that (or do it in your '
+                      'Twitch reward queue)')
     if row.broadcaster_id != ident.broadcaster_id:
         return 'permission unavailable', ('it came in on another Twitch account, so Spindle cannot change it while '
                                           'you are signed in to this one')
@@ -729,6 +748,11 @@ def points_status(row: Redemption, ident: Identity, *, request_present: bool | N
         return PointsStatus('awaiting', "Waiting for Apple Music to confirm the song in Playing Next; it is Spindle's "
                                         f'own reward, so Spindle completes it then, or the {pts} can be returned if the '
                                         'song is never sent.', tone='wait')
+    if state in ('fulfil_pending', 'refund_pending') and _write_blocker(row, ident) is not None:
+        what = 'complete it' if state == 'fulfil_pending' else f'return the {pts.removeprefix("the ")}'
+        return PointsStatus('completing' if state == 'fulfil_pending' else 'refunding',
+                            f'Spindle has yet to {what} in Twitch; it does so once Twitch is connected with the account '
+                            'it came in on and the permission to manage Channel Points.', tone='wait')
     if state == 'fulfil_pending':
         if chosen:
             sentence = (f'You chose to complete it, so Spindle is completing it in Twitch and the {pts} stay spent; '
@@ -783,7 +807,8 @@ def points_status(row: Redemption, ident: Identity, *, request_present: bool | N
 
 @dataclass(frozen=True)
 class HelixAnswer:
-    kind: str           # ok / unauthorized / forbidden / not_found / rate_limited / bad_request / unclear
+    kind: str           # ok / unauthorized / forbidden / not_found / rate_limited / bad_request / unclear /
+                        # not_sent (the login could not be renewed) / ended (the session ended first)
     status_code: int = 0
     data: tuple = ()
     message: str = ''
@@ -794,10 +819,13 @@ class RewardsHelix:
     """The Channel Points calls, through the Twitch client's own session and login. Every answer
     is classified rather than raised, so the caller can tell "Twitch refused before acting" from
     "nobody knows what happened". A 401 renews the token once (single flight, shared with chat)
-    and repeats the call: Twitch refused it before acting, so the repeat cannot double anything."""
+    and repeats the call: Twitch refused it before acting, so the repeat cannot double anything.
+    ``may_send`` is asked right before each request goes out (renewing the token can take a while):
+    when it says no, nothing is sent, not even the repeat."""
 
-    def __init__(self, client):
+    def __init__(self, client, may_send=None):
         self.client = client
+        self.may_send = may_send or (lambda: True)
 
     def call(self, method: str, endpoint: str, params=None, body=None) -> HelixAnswer:
         from .twitch import _HELIX_URL
@@ -807,6 +835,8 @@ class RewardsHelix:
                 headers = self.client._headers()
             except Exception as exc:        # the token could not be renewed: nothing was sent
                 return HelixAnswer('not_sent', message=str(exc)[:200])
+            if not self.may_send():
+                return HelixAnswer('ended')
             try:
                 response = self.client._http().request(method, url, timeout=15, headers=headers,
                                                        params=params, json=body)
@@ -916,6 +946,9 @@ def _raise_for(answer: HelixAnswer) -> None:
 
 # ------------------------------------------------------------------------------------- the coordinator
 
+_ANY_CLIENT = object()      # the owner of a session started without naming its client
+
+
 class ChannelPoints:
     """Takes redemptions into the request queue and keeps their points in step with what happened
     to the song. One per window; the Twitch client calls ``process`` from its one command worker
@@ -929,13 +962,18 @@ class ChannelPoints:
         self.on_status = on_status or (lambda message: None)
         self.ledger = ledger or RedemptionLedger(store)
         self._sync_lock = threading.Lock()
+        # Held while the session changes, while a choice is checked and saved, and while a write is
+        # decided on; never during a call to Twitch. Taken before the store's lock, never after it.
+        self._session_lock = threading.RLock()
+        self._owner = None          # the Twitch client whose session this is; None: no session
         self.problem = ''           # set when Twitch refused the subscription or a permission
         self.granted_scopes = None
         self.broadcaster_type = None
         self.client_id = ''
-        self.broadcaster_id = ''    # the account Channel Points were set up for in this run ('' until then)
-        self.session = 0            # one more for each Twitch connection that sets Channel Points up
+        self.broadcaster_id = ''    # the connected account Channel Points are set up for ('' without a session)
+        self.session = 0            # one more for each session that starts or ends
         self._write_refused = False  # Twitch refused the manage permission since the last connection
+        self._hold_until = None     # Twitch asked Spindle to slow down: no call about redemptions before this
 
     # Change notices and identity ----------------------------------------------------------
     def add_listener(self, listener) -> None:
@@ -944,22 +982,73 @@ class ChannelPoints:
     def remove_listener(self, listener) -> None:
         self.ledger.remove_listener(listener)
 
-    def session_started(self, broadcaster_id: str) -> None:
+    def session_started(self, broadcaster_id: str, client=None, *, client_id: str | None = None,
+                        granted_scopes=None, broadcaster_type=None) -> bool:
         """The Twitch client set Channel Points up on a new connection (called before subscribing).
-        A decision shown before this is refused: the streamer looks again first."""
-        self.broadcaster_id = str(broadcaster_id or '')
-        self.session += 1
-        self._write_refused = False
+        A decision shown before this is refused: the streamer looks again first. ``client`` owns the
+        session: only it can end it or report a refusal. False, and nothing changes, for a client
+        that was stopped meanwhile: a newer one may be connected already."""
+        with self._session_lock:
+            if client is not None and not getattr(client, 'running', False):
+                return False
+            if client is not None:
+                self.client_id, self.granted_scopes = client_id or '', granted_scopes
+                self.broadcaster_type = broadcaster_type
+            self._owner = client if client is not None else _ANY_CLIENT
+            self.broadcaster_id = str(broadcaster_id or '')
+            self.session += 1
+            self._write_refused = False
         self.ledger.changed()
+        return True
+
+    def session_ended(self, client=None) -> bool:
+        """``client``'s connection was lost or stopped: from here on nothing is written for it, and a
+        choice shown under it is refused. What was decided stays in the outbox. Safe from any thread
+        and any number of times; False when the session is not (or no longer) this client's."""
+        with self._session_lock:
+            if self._owner is None or self._owner is not (client if client is not None else _ANY_CLIENT):
+                return False
+            self._owner = None
+            self.broadcaster_id = self.client_id = ''
+            self.granted_scopes = None      # what kind of channel it is stays known: it allows nothing
+            self.session += 1
+        self.ledger.changed()
+        return True
+
+    def _owned_by(self, client) -> bool:
+        return self._owner is _ANY_CLIENT or (client is not None and self._owner is client)
+
+    def _live(self, session: int) -> bool:
+        """Whether this session is still the one that may write (asked before every call that is
+        about a redemption)."""
+        with self._session_lock:
+            return (self._owner is not None and self.session == session and not self._write_refused
+                    and (self.granted_scopes is None or has_scope(self.granted_scopes, MANAGE_SCOPE)))
+
+    @property
+    def permission_refused(self) -> bool:
+        """Twitch took the permission back since this connection was made."""
+        return self._write_refused
 
     def identity(self) -> Identity:
-        granted = self.granted_scopes
-        return Identity(
-            broadcaster_id=self.broadcaster_id, client_id=self.client_id or '',
-            reward_id=getattr(self.settings, 'channel_points_reward_id', '') or '',
-            reward_managed=bool(getattr(self.settings, 'channel_points_reward_managed', False)),
-            can_manage=bool(granted is not None and has_scope(granted, MANAGE_SCOPE) and not self._write_refused),
-            session=self.session)
+        with self._session_lock:
+            granted = self.granted_scopes
+            return Identity(
+                broadcaster_id=self.broadcaster_id, client_id=self.client_id or '',
+                reward_id=getattr(self.settings, 'channel_points_reward_id', '') or '',
+                reward_managed=bool(getattr(self.settings, 'channel_points_reward_managed', False)),
+                can_manage=bool(granted is not None and has_scope(granted, MANAGE_SCOPE) and not self._write_refused),
+                session=self.session)
+
+    def choose_reward(self, reward: dict) -> None:
+        """The streamer chose (or created) the reward to take requests from; the caller saves the
+        settings. Redemptions of an earlier reward keep their own reward and are still settled."""
+        with self._session_lock:
+            self.settings.channel_points_reward_id = str(reward.get('id') or '')
+            self.settings.channel_points_reward_title = str(reward.get('title') or '')
+            self.settings.channel_points_reward_managed = bool(reward.get('managed'))
+            self.problem = ''           # an earlier refusal was about the other reward
+        self.ledger.changed()
 
     def status_of(self, row: Redemption, request_present: bool | None = True) -> PointsStatus:
         return points_status(row, self.identity(), request_present=request_present)
@@ -973,18 +1062,30 @@ class ChannelPoints:
         return availability(self.settings, provider=self.provider(), granted_scopes=self.granted_scopes,
                             broadcaster_type=self.broadcaster_type, problem=self.problem)
 
-    def disable(self, sentence: str) -> None:
-        """Twitch refused (a revoked permission, a deleted reward): Channel Points stop, chat goes on."""
-        self.problem = sentence
+    def disable(self, sentence: str, client=None) -> None:
+        """Twitch refused (a revoked permission, a deleted reward): Channel Points stop, chat goes on.
+        With ``client``, only if the session is still its own."""
+        with self._session_lock:
+            if client is not None and not self._owned_by(client):
+                return
+            self.problem = sentence
         self.on_status(sentence)
+
+    def permission_lost(self, sentence: str, client) -> None:
+        """Twitch ended the redemption subscription: nothing more is taken or written until the next
+        connection. The chat connection is not touched."""
+        self._permission_lost(sentence, client)
 
     def should_subscribe(self) -> bool:
         return self.availability().can_admit
 
     # Intake -------------------------------------------------------------------------------
-    def process(self, event: dict, message_id: str = '', *, broadcaster_user_id: str = '') -> str | None:
+    def process(self, event: dict, message_id: str = '', *, broadcaster_user_id: str = '',
+                client=None) -> str | None:
         """Handle one redemption event. Returns the chat reply, or None when there is nothing to say
-        (a duplicate, or not Spindle's reward). Never raises for a viewer's input."""
+        (a duplicate, or not Spindle's reward). Never raises for a viewer's input. ``client``: the
+        connection it came in on; it is recorded under that one's Client ID, even when handled after
+        another connected."""
         reward = event.get('reward') or {}
         key = (str(event.get('broadcaster_user_id') or ''), str(reward.get('id') or ''), str(event.get('id') or ''))
         if not all(key):
@@ -996,17 +1097,19 @@ class ChannelPoints:
             return None                     # another reward of the channel: not Spindle's business
         existing = self.ledger.get(key)
         if existing is None:
+            source = client if client is not None else self
+            client_id, granted = source.client_id, source.granted_scopes
             # A reward only Spindle's own app created can have its points changed, and only with the
             # manage permission (when the granted scopes are not known yet, the setting decides).
             managed = bool(self.settings.channel_points_reward_managed
-                           and (self.granted_scopes is None or has_scope(self.granted_scopes, MANAGE_SCOPE)))
+                           and (granted is None or has_scope(granted, MANAGE_SCOPE)))
             status = str(event.get('status') or '').lower()
             reason = ''
             if managed and status in ('fulfilled', 'canceled'):
                 # The reward skips Twitch's request queue: the redemption is final already.
                 managed, reason = False, 'Twitch completed this redemption at once (the reward skips the request queue).'
             item = Redemption(
-                *key, event_message_id=message_id, client_id=self.client_id, managed=managed,
+                *key, event_message_id=message_id, client_id=client_id, managed=managed,
                 user_id=str(event.get('user_id') or ''),
                 user_name=str(event.get('user_name') or event.get('user_login') or 'viewer'),
                 user_input=str(event.get('user_input') or '').strip(), reward_title=str(reward.get('title') or ''),
@@ -1019,15 +1122,17 @@ class ChannelPoints:
         item = self.ledger.get(key)
         return self._admit(item)
 
-    def resume(self) -> list[Redemption]:
-        """Redemptions recorded but not yet admitted or refused (Spindle stopped in between)."""
-        return self.ledger.unfinished_intake()
+    def resume(self, broadcaster_id: str = '') -> list[Redemption]:
+        """Redemptions recorded but not yet admitted or refused (Spindle stopped in between). With
+        ``broadcaster_id``, only that account's: the others wait until it connects again."""
+        return [item for item in self.ledger.unfinished_intake()
+                if not broadcaster_id or item.broadcaster_id == broadcaster_id]
 
-    def admit_recorded(self, key) -> str | None:
+    def admit_recorded(self, key, *, broadcaster_id: str = '') -> str | None:
         """Admit (or refuse) a redemption recorded earlier and left ``received`` by a stop or a
         crash. The ledger row is the only record of it; the admission is exactly-once as always."""
         item = self.ledger.get(key)
-        if item is None or item.intake != 'received':
+        if item is None or item.intake != 'received' or (broadcaster_id and item.broadcaster_id != broadcaster_id):
             return None
         return self._admit(item)
 
@@ -1047,18 +1152,18 @@ class ChannelPoints:
             if managed:
                 self.disable(f'Channel Points requests are off: "{title}" no longer exists, or Spindle\'s Twitch app '
                              'cannot manage it any more. Create the reward again in Settings. Chat requests keep '
-                             'working.')
+                             'working.', client)
             else:
                 self.disable(f'Channel Points requests are off: "{title}" no longer exists in your channel. Choose a '
-                             'reward again in Settings. Chat requests keep working.')
+                             'reward again in Settings. Chat requests keep working.', client)
             return False
         if answer.kind == 'forbidden':
             self.disable('Channel Points requests are off: Twitch says your channel cannot use Channel Points '
-                         '(Affiliate or Partner only). Chat requests keep working.')
+                         '(Affiliate or Partner only). Chat requests keep working.', client)
             return False
         if answer.kind == 'unauthorized':
             self.disable('Channel Points requests are off: Spindle does not have the Twitch permission for them. '
-                         'Allow it from Settings. Chat requests keep working.')
+                         'Allow it from Settings. Chat requests keep working.', client)
             return False
         if answer.kind == 'ok':
             reward = next(r for r in answer.data if isinstance(r, dict) and r.get('id') == reward_id)
@@ -1067,7 +1172,9 @@ class ChannelPoints:
                                'so Spindle cannot refund them.')
             if reward.get('is_enabled') is False:
                 self.on_status(f'"{title}" is paused in Twitch, so viewers cannot redeem it right now.')
-        self.problem = ''
+        with self._session_lock:
+            if self._owned_by(client):
+                self.problem = ''
         return True
 
     def _admit(self, item: Redemption) -> str | None:
@@ -1173,24 +1280,34 @@ class ChannelPoints:
             if client is None or not getattr(client, 'running', False):
                 return
             now = now or _now()
-            helix = RewardsHelix(client)
-            account = str(getattr(client, 'user_id', '') or '')
+            with self._session_lock:
+                if not self._owned_by(client):
+                    return                  # not set up on this connection (yet, or any more)
+                session = self.session
+            if self._hold_until is not None and now < self._hold_until:
+                return
+            helix = RewardsHelix(client, may_send=lambda: self._live(session))
             for item in self.ledger.due(now):
-                if account and item.broadcaster_id != account:
+                with self._session_lock:
+                    if not self._live(session):
+                        return
+                    account, client_id = self.broadcaster_id, self.client_id
+                if item.broadcaster_id != account:
                     # Taken on another Twitch account: it waits, untouched, for a connection as that
                     # account (another account's token can never change it).
                     continue
-                if item.client_id and self.client_id and item.client_id != self.client_id:
+                if item.client_id and client_id and item.client_id != client_id:
                     self.ledger.ask_streamer(item.key, 'It came in under another Twitch Client ID, which Spindle no '
                                                        'longer uses, so Spindle cannot change it.')
                     continue
-                if not self._sync_item(helix, item, now):
+                if not self._sync_item(helix, item, session, now):
                     return
         finally:
             self._sync_lock.release()
 
-    def _sync_item(self, helix: RewardsHelix, item: Redemption, now: datetime) -> bool:
-        """One redemption. Returns False when syncing should stop for now (login or permission)."""
+    def _sync_item(self, helix: RewardsHelix, item: Redemption, session: int, now: datetime) -> bool:
+        """One redemption. Returns False when syncing should stop for now (login, permission, a rate
+        limit, or the session ended)."""
         from .twitch import TwitchLoginRevoked
         intent = 'fulfil' if item.points.startswith('fulfil') else 'refund'
         twitch_status = 'FULFILLED' if intent == 'fulfil' else 'CANCELED'
@@ -1200,13 +1317,24 @@ class ChannelPoints:
             if item.writes >= MAX_WRITES:
                 self.ledger.ask_streamer(item.key, f'Twitch did not take the change after {MAX_WRITES} tries.')
                 return True
-            if not self.ledger.begin_write(item.key, intent):
-                return True                 # changed meanwhile (another window)
+            with self._session_lock:        # the session cannot end between this check and the saved decision
+                if not self._live(session):
+                    return False
+                if not self.ledger.begin_write(item.key, intent, item.version):
+                    return True             # changed meanwhile (another window)
             answer = helix.update_status(item, twitch_status)
         except TwitchLoginRevoked:
-            self._permission_lost('Twitch refused the login. Channel Points wait until you sign in again.')
+            self._permission_lost('Twitch refused the login. Channel Points wait until you sign in again.', helix.client)
             return False
         return self._after_write(helix, item, intent, answer, now)
+
+    def _slow_down(self, answer: HelixAnswer, now: datetime) -> datetime:
+        """When Twitch may be asked again after a 429: its reset time, if this PC's clock can use it."""
+        until = now + timedelta(seconds=RATE_LIMIT_SECONDS)
+        if now.timestamp() < answer.retry_at <= now.timestamp() + RATE_LIMIT_MAX_SECONDS:
+            until = datetime.fromtimestamp(answer.retry_at, timezone.utc)
+        self._hold_until = until            # for every redemption, and across a reconnect
+        return until
 
     def _after_write(self, helix, item, intent, answer: HelixAnswer, now) -> bool:
         key = item.key
@@ -1217,6 +1345,9 @@ class ChannelPoints:
                 return True
             self.ledger.unclear(key, intent, 'Twitch answered without the new status.', now, count_check=False)
             return True
+        if answer.kind == 'ended':
+            self.ledger.not_sent(key, intent)
+            return False
         if answer.kind == 'not_sent':
             self.ledger.back_to_pending(key, intent, f'Not sent: {answer.message}', now + timedelta(seconds=RETRY_SECONDS))
             return True
@@ -1224,12 +1355,11 @@ class ChannelPoints:
             # Refused before acting, even after a fresh token: the permission was removed.
             self.ledger.back_to_pending(key, intent, 'Twitch refused the permission.', now)
             self._permission_lost('Twitch no longer allows Spindle to manage Channel Points (the permission was '
-                                  'removed). Allow it again from Settings; nothing was changed in Twitch.')
+                                  'removed). Allow it again from Settings; nothing was changed in Twitch.',
+                                  helix.client)
             return False
         if answer.kind == 'rate_limited':
-            wait = (datetime.fromtimestamp(answer.retry_at, timezone.utc) if answer.retry_at
-                    else now + timedelta(seconds=RATE_LIMIT_SECONDS))
-            self.ledger.back_to_pending(key, intent, 'Twitch asked Spindle to slow down.', max(wait, now))
+            self.ledger.back_to_pending(key, intent, 'Twitch asked Spindle to slow down.', self._slow_down(answer, now))
             return False                    # the rest waits too
         if answer.kind == 'forbidden':
             self.ledger.ask_streamer(key, 'Twitch refused: only the app that created the reward may change its '
@@ -1255,8 +1385,10 @@ class ChannelPoints:
         try:
             answer = helix.redemption_status(item)
         except TwitchLoginRevoked:
-            self._permission_lost('Twitch refused the login. Channel Points wait until you sign in again.')
+            self._permission_lost('Twitch refused the login. Channel Points wait until you sign in again.', helix.client)
             return False
+        if answer.kind == 'ended':
+            return False                    # still unclear: read again under the next session of this account
         if answer.kind == 'ok':
             status = _status_of(answer)
             if status in ('FULFILLED', 'CANCELED'):
@@ -1281,24 +1413,28 @@ class ChannelPoints:
             return True
         if answer.kind == 'unauthorized':
             self._permission_lost('Twitch no longer allows Spindle to read Channel Points. Allow it again from '
-                                  'Settings.')
+                                  'Settings.', helix.client)
             return False
         if answer.kind == 'rate_limited':
             self._failed_check(key, intent, 'Twitch asked Spindle to slow down.', now, count=False,
-                               wait=RATE_LIMIT_SECONDS)
+                               until=self._slow_down(answer, now))
             return False
         return self._failed_check(key, intent, f'Could not read the status ({answer.message or answer.kind}).', now)
 
-    def _failed_check(self, key, intent, reason, now, *, count: bool = True, wait: int = RETRY_SECONDS) -> bool:
-        checks = self.ledger.unclear(key, intent, reason, now + timedelta(seconds=wait), count_check=count)
+    def _failed_check(self, key, intent, reason, now, *, count: bool = True, until: datetime | None = None) -> bool:
+        checks = self.ledger.unclear(key, intent, reason, until or now + timedelta(seconds=RETRY_SECONDS),
+                                     count_check=count)
         if count and checks >= MAX_CHECKS:
             self.ledger.ask_streamer(key, 'Spindle could not find out from Twitch whether the change went through. '
                                           'Check it in your Twitch reward queue.')
         return True
 
-    def _permission_lost(self, sentence: str) -> None:
-        self._write_refused = True
-        self.disable(sentence)
+    def _permission_lost(self, sentence: str, client=None) -> None:
+        with self._session_lock:
+            if client is not None and not self._owned_by(client):
+                return                      # a late refusal of a connection that is gone
+            self._write_refused = True
+        self.disable(sentence, client)
         self.ledger.changed()
 
     # The streamer's decisions -------------------------------------------------------------
@@ -1312,11 +1448,17 @@ class ChannelPoints:
         the outbox like any other change; never evidence that the song was delivered."""
         if decision not in ('refund', 'fulfil', 'leave'):
             raise ValueError(decision)
+        with self._session_lock:            # the session cannot end between the checks and the saved choice
+            return self._decide(key, decision, shown_points, shown_version, identity)
+
+    def _decide(self, key, decision: str, shown_points: str, shown_version: int, identity: Identity) -> Decision:
         row = self.ledger.get(key)
         if row is None:
             return Decision(False, 'Spindle no longer has this redemption, so nothing was changed.')
         current = self.identity()
         if identity != current:
+            if _already(row, decision):
+                return Decision(True, 'That was already done; nothing more was changed.')
             return Decision(False, 'Your Twitch connection, account, permission or reward changed since this was '
                                    'shown, so nothing was changed. Look at it again.')
         if row.points != shown_points or row.version != int(shown_version):

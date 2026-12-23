@@ -244,6 +244,7 @@ class PointsAttention(Panel):
         self.companion = companion
         self.expanded = False
         self._busy = set()
+        self._asking = False        # a confirmation is open
         self._shown = None
         self._bridge = _Bridge()
         self._bridge.done.connect(self._done)
@@ -326,7 +327,7 @@ class PointsAttention(Panel):
     def _connected(self) -> bool:
         client = getattr(self.ctx, 'twitch', None)
         return bool(client is not None and getattr(client, 'running', False)
-                    and getattr(client, 'rewards', None) is not None)
+                    and getattr(client, 'rewards', None) is not None and self.feed.identity.broadcaster_id)
 
     def state_sentence(self) -> str:
         feed = self.feed
@@ -421,19 +422,28 @@ class PointsAttention(Panel):
     def decide(self, row, decision: str) -> None:
         """A button for one case: confirm Refund and Complete, then save on a worker thread with the
         state and identity the case was shown with."""
-        if row.key in self._busy or self.feed is None:
+        if row.key in self._busy or self._asking or self.feed is None:
             return
         shown_identity = self.feed.identity
-        if decision in ('refund', 'fulfil') and not self._confirm(row, decision):
-            return
+        if decision in ('refund', 'fulfil'):
+            self._asking = True
+            try:
+                if not self._confirm(row, decision):
+                    return
+            finally:
+                self._asking = False
+        points = self.feed.points
+        self._save(row, decision, lambda: points.streamer_decides(
+            row.key, decision, shown_points=row.points, shown_version=row.version, identity=shown_identity))
+
+    def _save(self, row, decision: str, work) -> None:
         self._busy.add(row.key)
         self.render()
-        points, bridge, key = self.feed.points, self._bridge, row.key
+        bridge, key = self._bridge, row.key
 
         def body():
             try:
-                result = points.streamer_decides(key, decision, shown_points=row.points, shown_version=row.version,
-                                                 identity=shown_identity)
+                result = work()
             except Exception as exc:        # shown as a sentence; nothing is retried on its own
                 result = Decision(False, f'Spindle could not save that choice ({str(exc)[:120]}). Nothing was changed.')
             try:

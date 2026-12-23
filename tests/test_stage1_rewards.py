@@ -612,6 +612,7 @@ def test_a_crash_between_admission_and_the_redemption_update_is_reconciled_on_re
     store = QueueStore(w.path)
     points = ChannelPoints(store, CommandEngine(store, w.catalog, w.prefs), w.prefs)
     points.client_id = 'client-id'
+    points.session_started(BROADCASTER)                 # nothing is written before Twitch connected again
     points.sync_once(w.client)
     assert points.ledger.get(key()).points == 'fulfilled'
     assert w.fake.status['redemption-1'] == 'FULFILLED' and len(w.http.writes()) == 1
