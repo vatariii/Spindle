@@ -2,7 +2,7 @@ name: Tests and Windows preview
 
 on:
   push:
-    branches: [main, feature/spotify-foundation, feature/v0.9.0-spotify, feature/v1.0.0-stage1, feature/v1.0.0-stage2]
+    branches: [main, feature/spotify-foundation, feature/v0.9.0-spotify, feature/v1.0.0-stage1, feature/v1.0.0-stage2, feature/v1.0.0-stage3]
   pull_request:
   workflow_dispatch:
 
@@ -24,8 +24,11 @@ jobs:
         run: python -m pytest -q
       - name: Compile modules
         run: python -m compileall -q spindle app.py
+  # Both packaging jobs run tools/build_candidate.py, the only way Spindle is packaged. It builds from
+  # a clean archive of the commit with the versions in packaging/build-lock.txt, and refuses anything
+  # that does not match. Neither job signs, tags, or publishes.
   build-preview:
-    # Only main builds the downloadable preview: a development branch is tested, never packaged.
+    # Only main builds the downloadable preview.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: tests
     runs-on: windows-latest
@@ -34,21 +37,59 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements.txt pyinstaller>=6.11
-      # The synthetic provider exists for tests and developer tools only; it is never packaged
-      # (tools/build_candidate.py excludes it the same way).
+      - name: Install the locked build versions
+        run: python -m pip install -r packaging/build-lock.txt
       - name: Build standalone Windows preview
-        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name Spindle --hidden-import=keyring.backends.Windows --collect-submodules winsdk --collect-all uiautomation --collect-submodules comtypes --collect-submodules spindle --exclude-module spindle.providers.fake app.py
-      - name: Verify Apple Music UI Automation native binaries
         shell: pwsh
         run: |
-          $dlls = Get-ChildItem -Path 'dist/Spindle' -Recurse -Filter 'UIAutomationClient_VC140_X64.dll'
-          if (-not $dlls) { throw 'Missing UIAutomationClient_VC140_X64.dll from the Windows preview.' }
-      - name: Package preview
-        shell: pwsh
-        run: Compress-Archive -Path 'dist/Spindle/*' -DestinationPath 'Spindle-Windows-preview.zip'
+          $version = python -c "import spindle; print(spindle.__version__)"
+          python tools/build_candidate.py preview --version $version --commit $env:GITHUB_SHA --no-installer
       - uses: actions/upload-artifact@v4
         with:
           name: Spindle-Windows-preview
-          path: Spindle-Windows-preview.zip
+          path: |
+            preview/*.zip
+            preview/*.json
+            preview/SHA256SUMS.txt
+          if-no-files-found: error
           retention-days: 14
+  validate-candidate:
+    # The Stage 3 branch: package the commit as a release would be, and try the installer on this
+    # throwaway machine when the runner image has Inno Setup (it is never installed here).
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/v1.0.0-stage3'
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the locked build versions
+        run: python -m pip install -r packaging/build-lock.txt
+      - name: Build and inspect the candidate
+        shell: pwsh
+        run: |
+          $version = python -c "import spindle; print(spindle.__version__)"
+          python tools/build_candidate.py candidate --version $version --commit $env:GITHUB_SHA
+      - name: Compare the zip with its manifest
+        shell: pwsh
+        run: python tools/package_check.py (Get-Item candidate/*.zip) --manifest (Get-Item candidate/*.json)
+      - name: Try the installer
+        shell: pwsh
+        run: |
+          $setup = Get-Item candidate/*-Setup-x64.exe -ErrorAction SilentlyContinue
+          if (-not $setup) {
+            Write-Output '::warning::This runner has no Inno Setup: the installer was not built or tried.'
+            exit 0
+          }
+          python tools/check_installer.py $setup --manifest (Get-Item candidate/*.json) --disposable-machine
+      # The record only. Anyone signed in to GitHub can download the artifacts of a public repository,
+      # so the unreviewed program files stay on the runner.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-record
+          path: |
+            candidate/*.json
+            candidate/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 5
