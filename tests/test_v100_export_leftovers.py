@@ -3,6 +3,7 @@
 Invented songs and viewers only; the exporter runs without its thread and on a fake clock.
 """
 import errno
+import json
 import os
 import shutil
 from contextlib import contextmanager
@@ -11,7 +12,7 @@ from dataclasses import replace
 import pytest
 
 from spindle import local_export as le
-from spindle.local_export import NOW_PLAYING, QUEUE, REQUESTER, STATE, ExportConfig
+from spindle.local_export import MANIFEST, NOW_PLAYING, QUEUE, REQUESTER, STATE, ExportConfig
 from spindle.models import Track
 from tests.test_stage2_export import (chosen, every_byte, ex, on, out, publish, read,  # noqa: F401
                                       state_of, view, wait_for, world)
@@ -221,6 +222,52 @@ def test_a_held_text_file_does_not_stop_the_heartbeat(ex, chosen):  # noqa: F811
                 assert at - before <= le.HEARTBEAT_SECONDS + 0.5
         assert ex.clock.now - at <= le.HEARTBEAT_SECONDS
         assert state_of(chosen)['now_playing']['title'] == 'Another Song' and NOW_PLAYING in ex.status().last_error
+
+
+def test_a_file_that_could_not_be_listed_is_not_listed_with_the_next_one(ex, chosen):  # noqa: F811
+    """The list was held for the first new file and free for the second: only what Spindle wrote is on it."""
+    ex.configure(on(chosen, now_playing=False, queue=False))
+    publish(ex)
+    ex.run_pending()
+    real, tries = os.replace, []
+
+    def held_at_first(source, target):
+        if os.path.basename(target) == MANIFEST:
+            tries.append(target)
+            if len(tries) <= le.REPLACE_TRIES:
+                raise PermissionError(errno.EACCES, 'held')
+        return real(source, target)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(le.os, 'replace', held_at_first)
+        ex.configure(on(chosen))
+        publish(ex, requests=[view('Copper Rain')])
+        ex.run_pending()
+    assert not (out(chosen) / NOW_PLAYING).exists() and 'Copper Rain' in read(chosen, QUEUE)
+    assert sorted(json.loads(read(chosen, MANIFEST))['files']) == [QUEUE, STATE]
+    (out(chosen) / NOW_PLAYING).write_text('mine', encoding='utf-8')        # the streamer's own, made meanwhile
+    ex.clock.advance(le.RETRY_DELAYS[-1])
+    ex.run_pending()
+    ex.configure(replace(ex.config, enabled=False))
+    ex.run_pending()
+    assert read(chosen, NOW_PLAYING) == 'mine'
+
+
+def test_a_folder_swapped_for_another_is_left_after_the_first_look(ex, chosen, tmp_path):  # noqa: F811
+    """Going on after one file fails does not go on in a folder that is no longer Spindle's."""
+    ex.configure(on(chosen, requesters=True))
+    publish(ex, requests=[view('Copper Rain')])
+    ex.run_pending()
+    tried = []
+
+    def swap(name, _generation):
+        if not tried:
+            os.rename(out(chosen), tmp_path / 'moved')
+            shutil.copytree(tmp_path / 'moved', out(chosen))
+        tried.append(name)
+    ex.before_commit = swap
+    publish(ex, track=OTHER, requests=[view('Silver Tide')])
+    ex.run_pending()
+    assert tried == [STATE] and 'left it alone' in ex.status().last_error
 
 
 # --------------------------------------------------------------------------- Settings

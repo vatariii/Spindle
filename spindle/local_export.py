@@ -464,7 +464,8 @@ class ExportStatus:
 
 
 class _FolderRefused(ExportError):
-    """The folder takes no new files at all, so no other file would fare better."""
+    """The folder takes no new files at all, or is no longer the one this began with, so no other file
+    would fare better."""
 
 
 def _full(folder: str) -> str:
@@ -838,9 +839,9 @@ class LocalExport:
         st = os.lstat(child)
         if (st.st_dev, st.st_ino) == self._child_id and stat.S_ISDIR(st.st_mode) and not _is_link(st):
             return
-        raise ExportError(folder_problem(str(child.parent), self._private)
-                          or 'The "Spindle export" folder changed or became a link while Spindle was using it, so '
-                             'Spindle left it alone.')
+        raise _FolderRefused(folder_problem(str(child.parent), self._private)
+                             or 'The "Spindle export" folder changed or became a link while Spindle was using it, so '
+                                'Spindle left it alone.')
 
     @staticmethod
     def _check_target(child: Path, name: str, listed: bool = True):
@@ -1000,7 +1001,11 @@ class LocalExport:
             self._swap(child, name, data, generation)
             return
         manifest['files'].append(name)        # listed before it exists: never an unlisted file of ours
-        self._write_manifest(child, manifest)
+        try:
+            self._write_manifest(child, manifest)
+        except Exception:
+            manifest['files'].remove(name)    # the next file writes the same list, and this one is not there
+            raise
         try:
             self._swap(child, name, data, generation, listed=False)
         except Exception:
