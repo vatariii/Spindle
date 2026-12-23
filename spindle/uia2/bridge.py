@@ -93,15 +93,16 @@ class Uia2Bridge:
                 continue                # cancelled before it started: nothing was sent for it
             with self._state:
                 self._busy = True
+            look = kind == 'inspect'    # a look that could not be made says nothing about the queue
             try:
                 if backend is None:
-                    result = Delivery(False, startup_error)
-                elif kind == 'inspect':
+                    result = Delivery(False, startup_error, uncertain=look)
+                elif look:
                     result = backend.inspect_queue(track, stop)
                 else:
                     result = backend.deliver(track, gate, stop, position)
             except Exception as exc:
-                result = Delivery(False, f'{type(exc).__name__}: {str(exc)[:200]}')
+                result = Delivery(False, f'{type(exc).__name__}: {str(exc)[:200]}', uncertain=look)
             finally:
                 with self._state:
                     self._busy = False
