@@ -546,6 +546,30 @@ def test_no_inno_setup_means_no_installer_or_a_refusal(build, tmp_path, monkeypa
     assert build.find_iscc('') == tmp_path / 'ISCC.exe'
 
 
+def test_the_installer_is_compiled_from_the_inspected_files(build, tmp_path, monkeypatch):
+    calls = []
+
+    def compiler(cmd, stdout, **kwargs):
+        calls.append(cmd)
+        stdout.write('Compiler engine version: Inno Setup 6.7.1')
+        (tmp_path / 'Spindle-v1.0.0-Setup-x64.exe').write_bytes(b'MZ')
+        return types.SimpleNamespace(returncode=0)
+    monkeypatch.setattr(build.subprocess, 'run', compiler)
+    monkeypatch.setattr(build.package_check, 'program_facts', lambda exe: {'strings': {'ProductVersion': '1.0.0  '}})
+    where = dict(stage=tmp_path / 'stage', app=tmp_path / 'the app', folder=tmp_path, version='1.0.0', sha=SHA,
+                 name='Spindle-v1.0.0-Setup-x64.exe', work=tmp_path)
+    setup, _, inno = build.build_installer(Path('ISCC.exe'), signing=[], **where)
+    assert setup.name == 'Spindle-v1.0.0-Setup-x64.exe' and inno == '6.7.1'
+    assert f'/DAppTree={tmp_path / "the app"}' in calls[0] and '/FSpindle-v1.0.0-Setup-x64' in calls[0]
+    assert '/DAppVersionNumeric=1.0.0.0' in calls[0] and calls[0][-1].endswith('spindle.iss')
+    assert not any('Signed' in word or 'spindlesign' in word for word in calls[0])
+    build.build_installer(Path('ISCC.exe'), signing=[r'C:\my tools\sign.exe'], **where)
+    assert '/DSigned' in calls[1] and r'/Sspindlesign=$qC:\my tools\sign.exe$q $f' in calls[1]
+    monkeypatch.setattr(build.package_check, 'program_facts', lambda exe: {'strings': {'ProductVersion': '0.9.0'}})
+    with pytest.raises(build.BuildRefused):
+        build.build_installer(Path('ISCC.exe'), signing=[], **where)
+
+
 def test_the_installer_check_refuses_an_ordinary_machine(tmp_path, monkeypatch):
     from tools import check_installer
     monkeypatch.setattr(check_installer.subprocess, 'run', lambda *a, **k: pytest.fail('something was started'))
