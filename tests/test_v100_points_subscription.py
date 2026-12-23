@@ -273,6 +273,72 @@ def test_a_late_refusal_about_the_reward_left_behind_says_nothing_about_the_new_
     assert takes(w, 'Other') and w.fake.on() == [OTHER_REWARD]
 
 
+@pytest.mark.parametrize('answer', ['503', 'reset'])
+def test_a_removal_with_a_lost_answer_is_never_taken_as_still_subscribed(live, answer):
+    w = live()
+    client = connect(w)
+
+    def applied_but_lost():
+        w.fake.held = {i: b for i, b in w.fake.held.items() if b['condition']['reward_id'] != REWARD}
+        if answer == 'reset':
+            raise requests.ConnectionError('reset')
+        return Response(503, {'message': 'Service Unavailable'})
+    w.fake.script['DELETE'] = [applied_but_lost]
+    w.points.choose_reward(OTHER)
+    client._follow_reward()
+    assert takes(w, 'Other') and w.fake.on() == [OTHER_REWARD]
+    w.points.choose_reward(MINE)                                                # back to the one that is gone
+    w.points._follow_at = None
+    client._follow_reward()
+    assert w.fake.on() == [REWARD] and takes(w)
+
+
+def test_a_conflict_about_a_subscription_that_is_not_there_is_not_ready(live):
+    w = live()
+    w.fake.script['SUB'] = [Response(409, {'message': 'subscription already exists'})]
+    connect(w)
+    assert w.fake.on() == [] and not takes(w)
+    assert 'refused the subscription' in sentence(w)                            # and Settings offer to reconnect
+
+
+def test_a_subscription_that_ends_while_others_are_let_go_is_no_problem(live):
+    w = live()
+    client = connect(w)
+    w.fake.script['DELETE'] = [Response(503, {})]
+    w.points.choose_reward(OTHER)
+    client._follow_reward()                                                     # both are there now
+    assert w.fake.on() == sorted([REWARD, OTHER_REWARD])
+    w.fake.rewards['third'] = {'id': 'third', 'title': 'Third', 'cost': 5, 'is_enabled': True}
+
+    def ended():
+        for sub in [i for i, b in w.fake.held.items() if b['condition']['reward_id'] != 'third']:
+            del w.fake.held[sub]
+        for reward in (REWARD, OTHER_REWARD):                                   # what the reading loop does meanwhile
+            client._reward_revoked({'payload': {'subscription': {'condition': {'reward_id': reward}}}})
+        return Response(404, {})
+    w.fake.script['DELETE'] = [ended]
+    w.points.choose_reward({'id': 'third', 'title': 'Third', 'managed': True})
+    w.points._follow_at = None
+    client._follow_reward()
+    assert takes(w, 'Third') and w.fake.on() == ['third']
+
+
+def test_a_setup_that_failed_in_spindle_itself_is_tried_again(live, monkeypatch):
+    monkeypatch.setattr(cp, 'FOLLOW_RETRY_SECONDS', 0.05)
+    w = live()
+    socket = FakeSocket()
+
+    async def scenario(task):
+        socket.feed(welcome())
+        await until(lambda: takes(w))
+        w.fake.script['SUB'] = [RuntimeError('the credential vault is locked')]
+        w.points.choose_reward(OTHER)
+        await until(lambda: takes(w, 'Other') and w.fake.on() == [OTHER_REWARD])
+
+    run_client(w, monkeypatch, [socket], scenario)
+    assert any('could not be set up' in e for e in w.events)
+
+
 def test_the_end_of_the_earlier_reward_s_subscription_does_not_stop_the_new_one(live, monkeypatch):
     w = live()
     socket = FakeSocket()

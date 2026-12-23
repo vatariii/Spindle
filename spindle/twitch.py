@@ -585,6 +585,7 @@ class TwitchClient:
             self._login_gone(exc)
         except Exception as exc:
             self.on_status(f'Channel Points could not be set up: {str(exc)[:160]}')
+            self.rewards.follow_later(self, None, None)     # not left at 'setting up' for ever
 
     def _follow_reward(self, welcome=False):
         """End with exactly one redemption subscription on this session, for the chosen reward, and tell
@@ -607,6 +608,8 @@ class TwitchClient:
             except TwitchLoginRevoked:
                 raise
             except (TwitchError, requests.RequestException) as exc:     # while letting go of another reward
+                if not isinstance(exc, TwitchError) or exc.status >= 500:
+                    self._reward_unsure = True      # it may be gone: never taken as subscribed without asking
                 rewards.follow_later(self, session, getattr(exc, 'wait', None),
                                      asked=getattr(exc, 'status', 0) == 429 or getattr(exc, 'wait', None) is not None)
                 return
@@ -628,7 +631,11 @@ class TwitchClient:
                 except TwitchError as exc:
                     if exc.status != 409:
                         raise
-                    answer = {}                 # it exists on this session already
+                    # It exists already: on this session, or it would not bring anything here.
+                    listed = self._listed_rewards(session_id)
+                    if reward_id not in listed:
+                        raise
+                    answer = {'data': [{'id': listed[reward_id]}]}
                 data = answer.get('data') or [{}]
                 self._reward_subs[reward_id] = str(data[0].get('id') or '')
         except TwitchLoginRevoked:
@@ -651,11 +658,13 @@ class TwitchClient:
 
     def _drop_other_rewards(self, session, reward_id):
         listed = None
-        for other in [r for r in self._reward_subs if r != reward_id]:
+        for other in [r for r in list(self._reward_subs) if r != reward_id]:
             if self.rewards.reward_to_follow(self) != (session, reward_id):
                 return                          # another choice since: its own turn comes next
             self.rewards.reward_dropped(self, other)
-            subscription = self._reward_subs[other]
+            subscription = self._reward_subs.get(other)
+            if subscription is None:
+                continue                        # Twitch ended it meanwhile
             if not subscription:
                 listed = self._listed_rewards(self._session_id) if listed is None else listed
                 subscription = listed.get(other)

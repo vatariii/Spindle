@@ -146,16 +146,17 @@ time, never on the interface's.
 * The new reward is subscribed first, then the earlier one is deleted (`DELETE
   /helix/eventsub/subscriptions?id=`; 404 counts as gone). A redemption already recorded for the
   earlier reward is still taken and settled.
-* A reward that is subscribed on the session is not subscribed again; a 409 means it exists. After an
-  answer that was lost, or a 5xx, the subscriptions are listed before another is made.
+* A reward that is subscribed on the session is not subscribed again. After an answer that was lost, or a
+  5xx (to subscribing or to deleting), and after a 409, the subscriptions are listed: only one that is
+  there on this session counts.
 * **Ready means confirmed.** `availability()` says "Spindle takes song requests from ..." only for the
   reward Twitch confirmed on this session (`followed`). Until then it is `setting_up` ("Spindle is
   setting up ..."), and without a connection it says so. `eligibility()` is the check of settings,
   service, channel and permission alone.
 * **Busy is not refused.** A 429, a 5xx or no answer leaves Channel Points on: the sentence says when
   Twitch is asked again. The wait is `Retry-After`, else for a 429 `Ratelimit-Reset`, else 30 s for a
-  429 and 15 s doubling to 5 minutes for the rest. A wait Twitch asked for is kept across a
-  reconnect and another choice.
+  429 and 15 s doubling to 5 minutes for the rest. A wait Twitch asked for (at most a day) is kept
+  across a reconnect and another choice.
 * **Refused is said.** Any other refusal turns Channel Points off with its sentence; Settings then shows
   Reconnect Twitch (or Allow, when the permission is what is missing).
 * While Twitch moves the connection nothing is subscribed on the one being left; a choice made then is
