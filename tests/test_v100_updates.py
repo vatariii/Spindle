@@ -171,9 +171,12 @@ def test_a_clock_set_forward_costs_one_request_not_one_per_start(tmp_path):
 
 @pytest.mark.parametrize('damaged', ['', '{', '[]', '{"attempted_at": "yesterday"}', '{"attempted_at": NaN}',
                                      '{"attempted_at": true}', '{"attempted_at": -5}', '{"latest": "9.9.9"}',
-                                     '{"attempted_at": 1e999}'])
+                                     '{"attempted_at": 1e999}', '{"attempted_at": 1' + '0' * 400 + '}',
+                                     '{"attempted_at": 1' + '0' * 5000 + '}'],
+                         ids=lambda text: text[:30])
 def test_a_damaged_record_waits_a_day_instead_of_asking(tmp_path, damaged):
     (tmp_path / updates.STATE_FILE).write_text(damaged, encoding='utf-8')
+    assert updates.attempted(tmp_path) is True and updates.remembered(tmp_path, '1.0.0') == ''    # read at every start
     transport = FakeTransport()
     run(make_checker(tmp_path, transport))
     assert transport.calls == []
@@ -504,6 +507,21 @@ def test_no_check_before_the_notice_has_been_on_screen(qapp, window, monkeypatch
     assert saved(tmp_path)['update_notice_seen'] is True
     assert transport.calls == [] and section.checker.thread is None      # seeing it never starts a check in the same run
     assert 'next time Spindle starts' in section.row.detail_label.text()
+
+
+def test_nothing_has_been_sent_is_not_said_once_a_request_may_have_left(qapp, window, monkeypatch, packaged):
+    transport = FakeTransport(status=403, hold=threading.Event())
+    section = build(window, transport, monkeypatch)
+    window.settings.update_notice_seen = True         # seen in an earlier run; no check was ever made
+    section._show('')
+    assert 'Nothing has been sent yet' in section.row.detail_label.text()
+    assert section.start() is True
+    assert transport.entered.wait(10)
+    assert 'Nothing has been sent yet' not in section.row.detail_label.text()       # it is on its way
+    transport.hold.set()
+    section.checker.thread.join(10)
+    pump(qapp)
+    assert 'Nothing has been sent yet' not in section.row.detail_label.text()       # and GitHub refused it
 
 
 def test_a_notice_scrolled_past_is_not_counted_as_seen(qapp, window):

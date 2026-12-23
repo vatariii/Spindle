@@ -19,7 +19,6 @@ import contextlib
 import http.client
 import io
 import json
-import math
 import os
 import re
 import socket
@@ -42,6 +41,7 @@ ADDRESS_SECONDS = 2.0           # one unreachable address must not use up the ti
 MAX_BODY_BYTES = 512 * 1024     # release notes are at most 125,000 characters; the rest is a few KB
 STATE_FILE = 'updates.json'
 LOCK_FILE = 'updates.lock'
+LATEST_TIME = 1e11              # no clock says this (the year 5138): a record that does is damaged
 
 _NUMBER = r'(0|[1-9][0-9]{0,5})'
 _STABLE = re.compile(rf'{_NUMBER}\.{_NUMBER}\.{_NUMBER}')
@@ -196,7 +196,7 @@ def _read_state(folder: Path) -> dict | None:
     if not isinstance(data, dict):
         return None
     at = data.get('attempted_at')
-    if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at) or at < 0:
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 <= at < LATEST_TIME:     # NaN is neither
         return None
     return data
 
