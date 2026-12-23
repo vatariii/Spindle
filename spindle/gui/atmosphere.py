@@ -4,7 +4,8 @@ Each album yields 4-6 perceptual colours (theme.palette). They become soft,
 independently drifting colour fields in a small image (about 160 x 90) that is
 redrawn each frame and scaled to the window. Static parts (vignette, local
 scrims behind text, a discreet glow behind the cover, faint rings and fine
-dithering) live in a cached overlay drawn on top.
+dithering) live in a cached overlay drawn on top. A field that does not move keeps
+the two as one finished image instead.
 
 Modes: Off, Static, Subtle, Cinematic, Fluid. Motion runs only while the
 field is visible, not minimized and not covered, and never when motion is
@@ -85,6 +86,7 @@ class Atmosphere(QObject):
     changed = Signal()        # tokens moved (during a transition)
     settled = Signal()        # a transition finished
     albumChanged = Signal()   # a new field is needed
+    albumKept = Signal()      # another song, the same field: only the shade behind its words may move
     modesChanged = Signal()
 
     def __init__(self, dashboard: str = 'cinematic', listen: str = 'fluid', parent=None):
@@ -132,8 +134,15 @@ class Atmosphere(QObject):
     # ------------------------------------------------------------------ albums
 
     def set_album(self, cover: QImage | None, extracted):
+        extracted = extracted or theme.NEUTRAL
+        if (cover is None and self.cover is None and self.album_key and extracted == self.extracted
+                and self.target == theme.current_tokens(extracted, self.modes['dashboard'])):
+            # Nothing it shows changes (every Spotify song is neutral): no fade between two equal pictures.
+            # One still running, away from an album's colours, goes on to its end.
+            self.albumKept.emit()
+            return
         self.cover = cover
-        self.extracted = extracted or theme.NEUTRAL
+        self.extracted = extracted
         digest = hashlib.sha1(repr([s.rgb for s in self.extracted.swatches]).encode()).hexdigest()
         self.album_key = digest[:12]
         self._retarget()
@@ -412,9 +421,11 @@ class Field(QWidget):
         self._previous_overlay: QPixmap | None = None
         self._frame: QImage | None = None
         self._previous_frame: QImage | None = None
+        # The still form, finished: frame and overlay in one image. While it is there, no overlay is kept.
         self._static: QImage | None = None
         self._previous_static: QImage | None = None
         self._key = None
+        self._unplaced = False        # built while hidden: a hidden page names no place for glow, rings or shade
         self._occluded = False
         self._t0 = time.monotonic() - random.uniform(0, 60)
         self._pulse = 0.0
@@ -428,7 +439,8 @@ class Field(QWidget):
         self._repaint_timer.timeout.connect(self._repaint)
         self._last_paint_request = 0.0
         atmosphere.albumChanged.connect(self._album_changed)
-        atmosphere.modesChanged.connect(self._rebuild)
+        atmosphere.albumKept.connect(self._album_kept)
+        atmosphere.modesChanged.connect(self._modes_changed)
         atmosphere.changed.connect(self._transition_step)
         atmosphere.settled.connect(self._settled)
         self._watching = None
@@ -461,8 +473,9 @@ class Field(QWidget):
             self._sync_timer()
 
     def release_images(self):
-        """Drop the large images while this window is closed."""
+        """Drop the large images while this window is closed; showing it builds them again first."""
         self._timer.stop()
+        self._resize_timer.stop()       # a rebuild still due would only fill them again
         self._overlay = self._previous_overlay = None
         self._static = self._previous_static = None
         self._frame = self._previous_frame = None
@@ -517,7 +530,10 @@ class Field(QWidget):
         self._overlay = QPixmap.fromImage(overlay)
         self._frame = model.render(self._now(), self.size())
         self._static = None if self.animated() else self._composite(self._frame, self._overlay)
+        if self._static is not None:
+            self._overlay = None        # it is in the finished image; a second one of that size is not kept
         self._key = (self.size().toTuple(), self.devicePixelRatioF(), atmos.generation, self.mode)
+        self._unplaced = not self.isVisible()
         self._sync_timer()
         self._repaint()
 
@@ -561,8 +577,23 @@ class Field(QWidget):
         self._previous_frame, self._previous_static = self._frame, self._static
         self._rebuild()
 
+    def _album_kept(self):
+        """The field stays as it is, but the shade behind the words follows the new song's title (in Fluid
+        on the dashboard, always in Listen), once the title has been laid out."""
+        if not self.isVisible():
+            if self.surface == 'dashboard' and self.mode == 'fluid':
+                self._key = None        # built again when it is shown
+        elif self._unplaced or (self.text_rects is not None and self.text_rects()):
+            self.geometry_changed()
+
+    def _modes_changed(self):
+        if self.surface == 'compact' and not self.isVisible():
+            self.release_images()       # a closed player keeps no images; they are built when it is shown
+        else:
+            self._rebuild()
+
     def _transition_step(self):
-        if self._previous_overlay is not None and self.isVisible():
+        if (self._previous_overlay is not None or self._previous_static is not None) and self.isVisible():
             self._repaint_paced()
 
     def _settled(self):
@@ -676,7 +707,7 @@ class Field(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         key = (self.size().toTuple(), self.devicePixelRatioF(), self.atmosphere.generation, self.mode)
-        if self._overlay is None or key != self._key:
+        if (self._overlay is None and self._static is None) or key != self._key:
             self._rebuild()
         else:
             self._sync_timer()
@@ -690,11 +721,15 @@ class Field(QWidget):
             return    # the GPU layer covers this widget
         p = QPainter(self)
         rect = QRectF(self.rect())
-        if self._static is not None and self._key is not None and self._key[0] == self.size().toTuple():
+        if self._static is not None:
+            place = QPointF(0, 0)
+            if self._key is None or self._key[0] != self.size().toTuple():
+                place = rect            # the rebuild for a new size is still due: stretched until then
+                p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             if self._previous_static is not None and self.atmosphere.progress < 1.0:
-                p.drawImage(0, 0, self._previous_static)
+                p.drawImage(place, self._previous_static)
                 p.setOpacity(self.atmosphere.progress)
-            p.drawImage(0, 0, self._static)
+            p.drawImage(place, self._static)
             p.setOpacity(1.0)
             self._paint_pulse(p)
         else:

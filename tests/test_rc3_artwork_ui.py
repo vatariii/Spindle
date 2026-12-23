@@ -121,7 +121,8 @@ def test_colour_transitions_repaint_at_most_about_30_times_a_second(qapp, window
 def test_the_last_transition_frame_is_always_drawn(qapp, window, monkeypatch):
     field = window.field
     album_change(qapp, window, 9)
-    assert field._previous_overlay is None                           # settled: the old album is gone
+    # Settled: the old album is gone.
+    assert field._previous_overlay is None and field._previous_static is None
     assert not field._repaint_timer.isActive()
 
 

@@ -190,10 +190,12 @@ class ArtworkSession(QObject):
         if (details.get('provider') or 'apple_music') != getattr(self.track, 'provider', 'apple_music'):
             return
         self._album_artist = details.get('album_artist') or ''
-        image = image_from_bytes(details.get('thumbnail'))
         generation = details.get('cover_generation')        # stamped by the reader before it read
-        if image is not None and (self._still_pending or self._still_key != key or self._still is None
-                                  or self._still_generation != generation):
+        # Spotify's reader sends the cover with every read, a few seconds apart: decoded only when it is wanted.
+        wanted = (self._still_pending or self._still_key != key or self._still is None
+                  or self._still_generation != generation)
+        image = image_from_bytes(details.get('thumbnail')) if wanted else None
+        if image is not None:
             self._set_still(key, image, generation)
         elif image is None and self._still_pending and self._still_key != key:
             # Players often send the cover a read or two after the title.
