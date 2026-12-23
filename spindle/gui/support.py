@@ -2,7 +2,8 @@
 
 The support bundle dialog shows what the bundle holds (the categories, what is never included, and
 the exact text of support.json), takes an optional comment, and saves only where the streamer
-chooses. Cancel writes nothing. Nothing is ever sent.
+chooses. Cancel writes nothing. Nothing is ever sent. Saving runs on its own thread: a disk may be
+slow, and a file another program holds for a moment is tried again.
 
 The crash handler sits in front of Python's own ``sys.excepthook`` and ``threading.excepthook``.
 It always calls the hook that was there before first, so the error is reported exactly as it
@@ -39,6 +40,9 @@ CATEGORIES = (
                                                  'cooldowns. Whether a Client ID is set, never the ID itself.'),
     ('appearance', 'Appearance choices', 'Atmosphere, motion and compact player choices. No window positions or '
                                          'screen names.'),
+    ('local_export', 'Local export switches', 'Whether writing song information to files is on, whether you confirmed '
+                                              'your rights, and whether progress and viewer names are on. Not the '
+                                              'folder, and nothing from the files.'),
     ('requests', 'Request counts', 'How many requests are in each delivery state, and how many sending attempts '
                                    'and checks they took. No songs and no viewers.'),
     ('channel_points', 'Channel Points counts', 'How many redemptions are in each state, including those waiting '
@@ -81,7 +85,13 @@ class SupportBundleDialog(QDialog):
 
     ``collect`` returns the payload (support_bundle.collect); it is read once, when the dialog
     opens, so what is shown is exactly what is saved. ``choose_path(parent, suggested)`` returns
-    the destination or '' (tests replace it); ``on_saved(path)`` is told about a saved bundle."""
+    the destination or '' (tests replace it); ``on_saved(path)`` is told about a saved bundle.
+
+    The file work runs on a worker thread and its result comes back here (``save_finished`` follows).
+    Cancel while saving asks the worker to stop and closes once it has; a second Cancel closes at once."""
+
+    save_finished = Signal()
+    _written = Signal(object, str)          # the saved path or None, and what went wrong
 
     def __init__(self, collect, *, choose_path=None, on_saved=None, parent=None):
         super().__init__(parent)
@@ -92,6 +102,12 @@ class SupportBundleDialog(QDialog):
         self.choose_path = choose_path or choose_save_path
         self.on_saved = on_saved
         self.saved_path: Path | None = None
+        self.saving = False
+        self._closing = False
+        self._refocus = False
+        self._stop = threading.Event()
+        self._worker: threading.Thread | None = None
+        self._written.connect(self._save_done, Qt.ConnectionType.QueuedConnection)
         self.payload = collect()
         col = vbox(self, (28, 26, 28, 22), 10)
         col.addWidget(text('Save a support bundle', 'page'))
@@ -191,6 +207,9 @@ class SupportBundleDialog(QDialog):
         bar.setValue(keep)
 
     def choose_and_save(self) -> bool:
+        """Ask where, then start saving. False when nothing was started."""
+        if self.saving:
+            return False
         suggested = sb.default_folder() / sb.default_file_name()
         chosen = self.choose_path(self, suggested)
         if not chosen:
@@ -198,23 +217,64 @@ class SupportBundleDialog(QDialog):
         return self.save_to(chosen)
 
     def save_to(self, destination) -> bool:
-        try:
-            path = sb.write_bundle(destination, self.payload, self.comment_text())
-        except sb.BundleError as exc:
-            self._say(str(exc), 'bad')
+        """Start saving to ``destination`` on a worker thread. False when a save is already under way."""
+        if self.saving:
             return False
-        self.saved_path = path
-        self._say(f'Saved {path.name} in {path.parent}. Nothing was sent.', 'ok')
-        self.folder_button.show()
-        self.cancel_button.setText('Close')
-        self.cancel_button.setAccessibleName('Close')
-        self.save_button.setText('Save again…')
-        self.save_button.setAccessibleName('Save the support bundle again')
-        if self.on_saved is not None:
-            self.on_saved(path)
+        self.saving = True
+        self._closing = False
+        self._stop = stop = threading.Event()
+        self._refocus = self.save_button.hasFocus()
+        self.save_button.setEnabled(False)
+        self._say('Saving…', None)
+        payload, comment = self.payload, self.comment_text()
+
+        def body():
+            path, problem = None, 'Spindle could not save the support bundle. Nothing was saved.'
+            try:
+                path = sb.write_bundle(destination, payload, comment, sleep=stop.wait, stopped=stop.is_set)
+            except sb.BundleError as exc:
+                problem = str(exc)
+            finally:                        # any other error still goes to the crash handler
+                try:
+                    self._written.emit(path, '' if path is not None else problem)
+                except RuntimeError:
+                    pass                    # the dialog is gone
+        self._worker = threading.Thread(target=body, daemon=True, name='Support bundle')
+        self._worker.start()
         return True
 
-    def _say(self, message: str, tone: str):
+    def _save_done(self, path, problem: str):
+        self.saving = False
+        self.save_button.setEnabled(True)
+        if self._refocus:
+            self.save_button.setFocus(Qt.FocusReason.OtherFocusReason)      # back where the keyboard was
+        closing, self._closing = self._closing, False
+        if path is None:
+            self._say(problem, 'bad')
+            if closing:
+                super().reject()
+        else:                               # saved, even if Cancel came a moment later: say so, stay open
+            self.saved_path = path
+            self._say(f'Saved {path.name} in {path.parent}. Nothing was sent.', 'ok')
+            self.folder_button.show()
+            self.cancel_button.setText('Close')
+            self.cancel_button.setAccessibleName('Close')
+            self.save_button.setText('Save again…')
+            self.save_button.setAccessibleName('Save the support bundle again')
+            if self.on_saved is not None:
+                self.on_saved(path)
+        self.save_finished.emit()
+
+    def reject(self):
+        if self.saving:
+            self._stop.set()                # no further try to put the file in place
+            if not self._closing:
+                self._closing = True
+                self._say('Stopping…', None)
+                return
+        super().reject()
+
+    def _say(self, message: str, tone: str | None):
         self.status.setText(message)
         self.status.setProperty('tone', tone)
         self.status.style().unpolish(self.status)

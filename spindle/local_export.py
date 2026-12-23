@@ -9,7 +9,8 @@ file it did not make, never follows a link or junction, never deletes anything b
 and never empties a folder.
 
 Each file is written to a temporary file beside it, flushed, then swapped in with os.replace, so a
-reader sees the old file or the new one, never half of either. state.json is the authoritative
+reader sees the old file or the new one, never half of either. The folder and the file being replaced
+are looked at again at that moment, so one swapped for a link meanwhile is left alone. state.json is the authoritative
 file; the text files are best-effort companions. Nothing promises the files change together.
 
 One writer thread does all file work. The interface hands it the latest picture (one slot: newer
@@ -30,12 +31,13 @@ import os
 import re
 import stat
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .temp_files import create_temp
 
 SCHEMA_VERSION = 1
 CHILD_FOLDER = 'Spindle export'
@@ -57,6 +59,7 @@ POSITION_INTERVAL = 1.0           # seconds between writes that only move the pl
 HEARTBEAT_SECONDS = 30            # state.json is rewritten at least this often while export runs
 RETRY_DELAYS = (2.0, 5.0, 10.0, 30.0)
 REPLACE_TRIES = 5
+PLAIN_FOLDER = 'C:\\SpindleExport'          # an example the streamer can create; Spindle never does
 APPLE = 'apple_music'
 
 # Request statuses as the interface names them (spindle.gui.data.RequestView.key) -> exported status.
@@ -370,6 +373,18 @@ def _inside(path: str, parent: str) -> bool:
     return path == parent or path.startswith(parent.rstrip('\\/') + os.sep)
 
 
+def _cloud_synced(path, st) -> bool:
+    """A reparse point that belongs to a cloud-synced folder (OneDrive and others use the same family of
+    tags, IO_REPARSE_TAG_CLOUD*). An unknown tag counts where Windows says OneDrive keeps its files."""
+    tag = getattr(st, 'st_reparse_tag', 0)
+    if tag & 0xFFFF0FFF == 0x9000001A:
+        return True
+    if stat.S_ISLNK(st.st_mode) or tag in (0xA0000003, 0xA000000C):        # a junction or symbolic link
+        return False
+    roots = (os.environ.get(name) for name in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'))
+    return any(root and _inside(str(path), root) for root in roots)
+
+
 def folder_problem(folder: str, private_dirs=()) -> str:
     """'' when Spindle may write a "Spindle export" folder inside ``folder``; else the reason."""
     if not isinstance(folder, str) or not folder.strip():
@@ -395,23 +410,31 @@ def folder_problem(folder: str, private_dirs=()) -> str:
         except OSError:
             return 'Windows would not let Spindle look at that folder.'
         if os.path.islink(current) or _is_link(st):
-            return 'That folder is, or is inside, a link or junction. Choose a plain folder on this PC.'
+            if _cloud_synced(current, st):
+                return ('That folder is, or is inside, a cloud-synced folder such as OneDrive, which Spindle does '
+                        f'not write to. Choose or create a plain folder that is not synced, such as {PLAIN_FOLDER}.')
+            return ('That folder is, or is inside, a link or junction. Choose a plain folder on this PC, such as '
+                    f'{PLAIN_FOLDER}.')
     if not os.path.isdir(folder):
         return 'That is not a folder.'
     return ''
 
 
-def _describe(exc: BaseException, name: str = '') -> str:
+def _describe(exc: BaseException, name: str = '', again: bool = False) -> str:
+    """The problem in a sentence or two, with what to do about it. ``again``: Spindle will retry it."""
     what = f' {name}' if name else ''
+    later = ' Spindle tries again on its own.' if again else ''
     if isinstance(exc, ExportError):
         return str(exc)
     if isinstance(exc, FileNotFoundError):
         return 'The export folder is no longer there. Choose it again, or create it first.'
+    if isinstance(exc, PermissionError) and name:
+        return f'Windows refused access to{what}. It may be open in another program, or read-only.{later}'
     if isinstance(exc, PermissionError):
-        return (f'Windows refused access to{what or " the export folder"}. It may be open in another program, '
-                'or the folder may be read-only.')
+        return ('Windows refused access to the export folder. Choose or create a plain folder on this PC you can '
+                f'write to, such as {PLAIN_FOLDER}.')
     if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
-        return 'The disk is full. Nothing was changed.'
+        return f'The disk is full, so{what or " the export files"} could not be written. Free some space.{later}'
     if isinstance(exc, OSError):
         return f'Could not write{what or " the files"} (Windows error {exc.errno or "unknown"}).'
     return f'Could not write{what or " the files"} ({type(exc).__name__}).'
@@ -463,6 +486,7 @@ class LocalExport:
         self._started_at = None
         self._revision = 0
         self._opened: set = set()               # folders whose leftover temporary files were cleared
+        self._child_id = None                   # which folder "Spindle export" was when this work began
         self._last_files: dict = {}             # (folder key, name) -> bytes last written
         self._last_state = None                 # the state last written to state.json
         self._last_state_generation = None
@@ -725,6 +749,7 @@ class LocalExport:
             st = os.lstat(child)
         if os.path.islink(child) or _is_link(st) or not stat.S_ISDIR(st.st_mode):
             raise ExportError('"Spindle export" in that folder is a link or not a folder; Spindle will not use it.')
+        self._child_id = (st.st_dev, st.st_ino)
         manifest = self._read_manifest(child)
         if manifest is None:
             if any(True for _ in os.scandir(child)):
@@ -750,8 +775,8 @@ class LocalExport:
                               'Spindle will not use it.')
         try:
             raw = json.loads(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            raw = None
+        except ValueError:
+            raw = None                      # a list Windows would not open just now is not a foreign one
         if not isinstance(raw, dict) or raw.get('app') != 'Spindle' or not isinstance(raw.get('files'), list):
             raise ExportError("The export folder's list of files is not one Spindle wrote; Spindle will not "
                               'use that folder. Choose another folder.')
@@ -778,13 +803,43 @@ class LocalExport:
                 except OSError:
                     pass
 
-    def _swap(self, child: Path, name: str, data: bytes, generation):
+    def _check_folder(self, child: Path):
+        """``child`` is still the very folder this work began with (_open_folder looked at the whole path).
+        By identity, so a folder above it swapped for a link to somewhere else shows here too, and
+        the interface, which may be waiting for the commit lock, waits for one look and not for all."""
+        st = os.lstat(child)
+        if (st.st_dev, st.st_ino) == self._child_id and stat.S_ISDIR(st.st_mode) and not _is_link(st):
+            return
+        raise ExportError(folder_problem(str(child.parent), self._private)
+                          or 'The "Spindle export" folder changed or became a link while Spindle was using it, so '
+                             'Spindle left it alone.')
+
+    @staticmethod
+    def _check_target(child: Path, name: str, listed: bool = True):
+        """``name`` may be replaced: nothing there, or a plain file on Spindle's list."""
+        target = child / name
+        try:
+            st = os.lstat(target)
+        except FileNotFoundError:
+            return
+        if os.path.islink(target) or _is_link(st) or not stat.S_ISREG(st.st_mode):
+            raise ExportError(f'{name} in the export folder is a link or a folder; Spindle leaves it alone.')
+        if not listed:
+            raise ExportError(f'{name} in the export folder was not written by Spindle; Spindle leaves it alone '
+                              'and writes nothing over it.')
+
+    def _swap(self, child: Path, name: str, data: bytes, generation, listed: bool = True):
         """Write ``data`` to a temporary file beside ``name``, then swap it in. With a generation,
-        the swap happens only while that generation is current, checked under the commit lock."""
+        the swap happens only while that generation is current, checked under the commit lock. The
+        folder and the target are checked there too, before every try. Not ``listed``: Spindle has
+        never written this file, so one that has appeared since is the streamer's and stays."""
         target = child / name
         if generation is not None and generation != self._generation:
             raise _Stale()
-        fd, tmp = tempfile.mkstemp(prefix=TEMP_PREFIX, suffix=TEMP_SUFFIX, dir=child)
+        try:
+            fd, tmp = create_temp(child, TEMP_PREFIX, TEMP_SUFFIX)
+        except PermissionError as exc:
+            raise ExportError(_describe(exc)) from None      # the folder, not this file, is refused
         try:
             with os.fdopen(fd, 'wb') as handle:
                 handle.write(data)
@@ -796,6 +851,8 @@ class LocalExport:
                 with self._commit_lock:
                     if generation is not None and generation != self._generation:
                         raise _Stale()
+                    self._check_folder(child)
+                    self._check_target(child, name, listed)
                     try:
                         os.replace(tmp, target)
                         return
@@ -808,40 +865,28 @@ class LocalExport:
                 if os.path.lexists(tmp):
                     os.remove(tmp)
             except OSError:
-                pass
-
-    def _check_target(self, child: Path, manifest: dict, name: str):
-        target = child / name
-        try:
-            st = os.lstat(target)
-        except FileNotFoundError:
-            return
-        if os.path.islink(target) or _is_link(st) or not stat.S_ISREG(st.st_mode):
-            raise ExportError(f'{name} in the export folder is a link or a folder; Spindle leaves it alone.')
-        if name not in manifest['files']:
-            raise ExportError(f'{name} in the export folder was not written by Spindle; Spindle leaves it alone '
-                              'and writes nothing over it.')
+                self._opened.discard(os.path.normcase(str(child)))      # cleared when the folder is next opened
 
     def _remove_owned(self, child: Path, manifest: dict, name: str):
         """Remove one of Spindle's own files (a field the streamer turned off)."""
         if name not in manifest['files']:
             return
-        target = child / name
-        try:
-            st = os.lstat(target)
-        except FileNotFoundError:
-            st = None
-        if st is not None:
-            if os.path.islink(target) or _is_link(st) or not stat.S_ISREG(st.st_mode):
-                raise ExportError(f'{name} in the export folder is now a link or a folder; Spindle leaves it alone.')
-            self._remove_with_retries(target)
-        manifest['files'].remove(name)
-        self._write_manifest(child, manifest)
+        self._remove_with_retries(child, name)
+        self._unlist(child, manifest, name)
         self._last_files.pop((os.path.normcase(str(child)), name), None)
 
-    def _remove_with_retries(self, target: Path):
+    def _unlist(self, child: Path, manifest: dict, name: str):
+        manifest['files'].remove(name)
+        self._write_manifest(child, manifest)
+
+    def _remove_with_retries(self, child: Path, name: str):
         for attempt in range(REPLACE_TRIES):
+            self._check_folder(child)
+            target = child / name
             try:
+                st = os.lstat(target)
+                if os.path.islink(target) or _is_link(st) or not stat.S_ISREG(st.st_mode):
+                    raise ExportError(f'{name} is now a link or a folder and was left alone.')
                 os.remove(target)
                 return
             except FileNotFoundError:
@@ -861,7 +906,7 @@ class LocalExport:
         try:
             child, manifest = self._open_folder(config.folder)
         except Exception as exc:
-            self._failed(job, _describe(exc))
+            self._failed(job, exc)
             return
         state = job.state
         now = self._wall()
@@ -876,19 +921,16 @@ class LocalExport:
         files = render_files(state, config, envelope)
         if not state_changed:
             files[STATE] = self._last_files[(key, STATE)]
-        try:
-            for name in OUTPUT_FILES:
+        failure = None
+        for name in OUTPUT_FILES:
+            try:
                 data = files.get(name)
                 if data is None:
                     self._remove_owned(child, manifest, name)
                     continue
                 if self._last_files.get((key, name)) == data and os.path.lexists(child / name):
                     continue                          # unchanged since Spindle last wrote it
-                self._check_target(child, manifest, name)
-                if name not in manifest['files']:
-                    manifest['files'].append(name)    # listed before it exists: never an unlisted file of ours
-                    self._write_manifest(child, manifest)
-                self._swap(child, name, data, job.generation)
+                self._write_one(child, manifest, name, data, job.generation)
                 self._last_files[(key, name)] = data
                 self.writes[name] = self.writes.get(name, 0) + 1
                 if name == STATE:
@@ -899,11 +941,16 @@ class LocalExport:
                         self._last_state_at = self._clock()
                         self._last_update = now
                         self._last_status = state['status']
-        except _Stale:
-            self.dropped_stale += 1
-            return
-        except Exception as exc:
-            self._failed(job, _describe(exc))
+            except _Stale:
+                self.dropped_stale += 1
+                return
+            except Exception as exc:
+                failure = failure or (exc, name)
+                if not state_is_blank(state):
+                    break
+                # Blanking goes on: one file held open must not keep a song or a name in the others.
+        if failure is not None:
+            self._failed(job, *failure)
             return
         with self._lock:
             self._failures = 0
@@ -917,8 +964,29 @@ class LocalExport:
             elif job.kind == 'publish':
                 self._note = ''
 
-    def _failed(self, job: _Job, message: str):
+    def _write_one(self, child: Path, manifest: dict, name: str, data: bytes, generation):
+        listed = name in manifest['files']
+        self._check_target(child, name, listed)
+        if listed:
+            self._swap(child, name, data, generation)
+            return
+        manifest['files'].append(name)        # listed before it exists: never an unlisted file of ours
+        self._write_manifest(child, manifest)
+        try:
+            self._swap(child, name, data, generation, listed=False)
+        except Exception:
+            try:
+                self._unlist(child, manifest, name)     # not written after all: not Spindle's to replace later
+            except Exception:
+                pass
+            raise
+
+    def _failed(self, job: _Job, exc: Exception, name: str = ''):
         with self._lock:
+            if job.generation != self._generation:
+                self.dropped_stale += 1       # export was switched, turned off or changed meanwhile
+                return
+            message = _describe(exc, name, again=job.kind != 'stop')
             self._failures += 1
             self._last_error = message
             self._last_job = None
@@ -946,30 +1014,28 @@ class LocalExport:
                 return
             if os.path.islink(child) or _is_link(st) or not stat.S_ISDIR(st.st_mode):
                 raise ExportError('"Spindle export" there is a link or not a folder; nothing was removed.')
+            self._child_id = (st.st_dev, st.st_ino)
             manifest = self._read_manifest(child)
             if manifest is None:
                 return                       # nothing of Spindle's there
             problems = []
             for name in list(manifest['files']):
-                target = child / name
                 try:
-                    tst = os.lstat(target)
-                except FileNotFoundError:
-                    continue
-                if os.path.islink(target) or _is_link(tst) or not stat.S_ISREG(tst.st_mode):
-                    problems.append(f'{name} is now a link or a folder and was left alone.')
-                    continue
-                try:
-                    self._remove_with_retries(target)
-                except OSError as exc:
-                    problems.append(_describe(exc, name))
+                    self._remove_with_retries(child, name)
+                except (OSError, ExportError) as exc:
+                    words = _describe(exc, name)
+                    if isinstance(exc, PermissionError):
+                        words += ' Close it there, then choose Remove files.'
+                    if words not in problems:
+                        problems.append(words)
             key = os.path.normcase(str(child))
             for entry in [k for k in self._last_files if k[0] == key]:
                 del self._last_files[entry]
             if problems:
                 raise ExportError(' '.join(problems))
+            self._check_folder(child)
             self._clear_stale_temps(child)
-            os.remove(child / MANIFEST)
+            self._remove_with_retries(child, MANIFEST)
             try:
                 os.rmdir(child)              # only ever an empty folder
             except OSError:

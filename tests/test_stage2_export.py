@@ -8,6 +8,7 @@ import errno
 import json
 import os
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -506,16 +507,16 @@ def test_apple_export_leaves_out_other_providers_items(ex, chosen):
 
 def test_permission_denied_is_reported_and_retried(ex, chosen, monkeypatch):
     ex.configure(on(chosen))
-    real = le.tempfile.mkstemp
+    real = le.create_temp
 
     def refuse(*args, **kwargs):
         raise PermissionError(errno.EACCES, 'Access is denied')
-    monkeypatch.setattr(le.tempfile, 'mkstemp', refuse)
+    monkeypatch.setattr(le, 'create_temp', refuse)
     publish(ex)
     ex.run_pending()
     assert 'refused access' in ex.status().last_error
     assert not ex.idle()                           # a retry is waiting
-    monkeypatch.setattr(le.tempfile, 'mkstemp', real)
+    monkeypatch.setattr(le, 'create_temp', real)
     ex.clock.advance(le.RETRY_DELAYS[0])
     ex.run_pending()
     assert ex.status().last_error == '' and 'Harbour' in read(chosen, NOW_PLAYING)
@@ -562,6 +563,250 @@ def test_a_file_held_open_by_another_program(ex, chosen):
     ex.clock.advance(le.RETRY_DELAYS[0])
     ex.run_pending()
     assert ex.status().last_error == '' and read(chosen, NOW_PLAYING) == 'Harbour Lights — Wren Calloway'
+
+
+def _another(title='Another Song'):
+    return Track(title, 'Someone', '', 1, '2', playing=True)
+
+
+def _refuse_replacing(monkeypatch, name, refusals=None):
+    """os.replace refuses ``name`` (``refusals`` times, or always). Returns the tries, by thread name."""
+    real, tries = os.replace, []
+
+    def swap(src, dst):
+        if Path(dst).name == name:
+            tries.append(threading.current_thread().name)
+            if refusals is None or len(tries) <= refusals:
+                raise PermissionError(errno.EACCES, 'held')
+        return real(src, dst)
+    monkeypatch.setattr(le.os, 'replace', swap)
+    return tries
+
+
+def test_a_target_held_for_a_moment_is_retried_and_a_lasting_hold_is_given_up(ex, chosen, monkeypatch):
+    waits = []
+    ex._sleep = waits.append
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    with monkeypatch.context() as patch:
+        tries = _refuse_replacing(patch, STATE, refusals=4)
+        publish(ex, track=_another())
+        ex.run_pending()
+        assert len(tries) == 5 and len(waits) == 4 and sum(waits) <= 1
+        assert ex.status().last_error == '' and state_of(chosen)['now_playing']['title'] == 'Another Song'
+    waits.clear()
+    with monkeypatch.context() as patch:
+        tries = _refuse_replacing(patch, STATE)
+        publish(ex, track=_another('Third Song'))
+        ex.run_pending()
+        assert len(tries) == 5 and len(waits) == 4
+        error = ex.status().last_error
+        assert STATE in error and 'open in another program' in error and 'tries again' in error
+        assert str(chosen) not in error and 'Third Song' not in error
+        assert state_of(chosen)['now_playing']['title'] == 'Another Song' and not temps(chosen)
+        # Held for minutes: five tries a round, and the rounds further and further apart.
+        for delay in le.RETRY_DELAYS:
+            seen = len(tries)
+            ex.clock.advance(delay - 0.5)
+            ex.run_pending()
+            assert len(tries) == seen
+            ex.clock.advance(0.5)
+            ex.run_pending()
+            assert len(tries) == seen + 5
+    ex.clock.advance(60)
+    ex.run_pending()
+    assert ex.status().last_error == '' and state_of(chosen)['now_playing']['title'] == 'Third Song'
+
+
+def test_file_work_and_its_waits_run_on_the_writer_thread_only(chosen, monkeypatch):
+    caller = threading.current_thread().name
+    waits, waiting, go = [], threading.Event(), threading.Event()
+
+    def sleep(seconds):
+        waits.append(threading.current_thread().name)
+        waiting.set()
+        assert go.wait(10)
+    done = threading.Event()
+    export = LocalExport(sleep=sleep, private_dirs=(os.environ['LOCALAPPDATA'],),
+                         on_change=lambda: state_written() and done.set())
+
+    def state_written():
+        return export.status().last_status == 'playing'
+    tries = _refuse_replacing(monkeypatch, STATE, refusals=1)
+    export.configure(on(chosen))
+    try:
+        assert publish(export)
+        assert waiting.wait(10)
+        # The writer waits for the held file: the interface's calls still return, and nothing is written yet.
+        assert publish(export) and export.generation and not export.idle()
+        assert not (out(chosen) / STATE).exists()
+        go.set()
+        assert done.wait(10)
+    finally:
+        go.set()
+        export.shutdown()
+    assert set(waits) == {'Spindle local export'} == set(tries) and caller not in tries
+
+
+@pytest.mark.parametrize('stop', ['disable', 'provider', 'rights'])
+def test_a_write_waiting_for_a_held_file_is_dropped_when_export_stops(ex, chosen, monkeypatch, stop):
+    ex.configure(on(chosen, requesters=True))
+    publish(ex, track=_another('Earlier Song'))
+    ex.run_pending()
+    tries = _refuse_replacing(monkeypatch, STATE, refusals=1)
+
+    def meanwhile(_seconds):                        # it happens while the writer waits for the reader to let go
+        ex._sleep = lambda s: None
+        if stop == 'disable':
+            ex.configure(replace(ex.config, enabled=False))
+        elif stop == 'provider':
+            ex.set_provider('spotify')
+        else:
+            ex.configure(replace(ex.config, rights_confirmed=False))
+    ex._sleep = meanwhile
+    publish(ex)
+    ex.run_pending()
+    blob = every_byte(chosen)
+    assert b'Harbour' not in blob and b'Earlier Song' not in blob and b'tidewatcher' not in blob
+    assert ex.dropped_stale >= 1 and not temps(chosen)
+    if stop == 'disable':
+        assert len(tries) == 1 and not out(chosen).exists()
+        ex.clock.advance(120)
+        ex.run_pending()
+        assert not out(chosen).exists() and ex.idle()       # and nothing comes back later
+    else:
+        assert state_of(chosen)['status'] == 'suspended' and read(chosen, REQUESTER) == ''
+
+
+def test_a_failure_of_a_stale_write_is_not_reported_or_tried_again(ex, chosen, monkeypatch):
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    real = le.create_temp
+
+    def refuse(*a, **k):
+        monkeypatch.setattr(le, 'create_temp', real)
+        ex.configure(replace(ex.config, enabled=False))     # turned off while this write was failing
+        raise PermissionError(errno.EACCES, 'Access is denied')
+    monkeypatch.setattr(le, 'create_temp', refuse)
+    publish(ex, track=_another())
+    ex.run_pending()
+    assert ex.status().last_error == '' and ex.idle() and not out(chosen).exists()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows file sharing rules')
+@pytest.mark.parametrize('held', [STATE, NOW_PLAYING, QUEUE, REQUESTER])
+def test_one_file_held_open_never_keeps_the_others_from_going_blank(ex, chosen, held):
+    ex.configure(on(chosen, requesters=True))
+    publish(ex, requests=[view('Copper Rain')])
+    ex.run_pending()
+    with open(out(chosen) / held, 'rb'):            # OBS, or any reader without delete sharing
+        ex.shutdown()                               # closing: there is no later try
+    others = b''.join((out(chosen) / n).read_bytes() for n in le.OUTPUT_FILES if n != held)
+    for word in (b'Harbour', b'Copper', b'tidewatcher'):
+        assert word not in others, word
+    assert 'Could not blank' in ex.status().cleanup_error and held in ex.status().cleanup_error
+    assert not temps(chosen)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows file sharing rules')
+@pytest.mark.parametrize('sharing', [0x1, 0x3, 0x7], ids=['read', 'read-write', 'read-write-delete'])
+def test_a_reader_that_lets_go_gets_the_old_file_whole_and_then_the_new_one(ex, chosen, sharing):
+    """A program such as OBS opens the file, reads it and closes it. However it shares the file, Windows
+    refuses the swap while it is open (measured here), so the writer waits and tries again."""
+    import _winapi
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    handle = _winapi.CreateFile(str(out(chosen) / NOW_PLAYING), 0x80000000, sharing, 0, 3, 0, 0)     # read, existing
+    got = []
+
+    def let_go(_seconds):
+        if not got:
+            got.append(_winapi.ReadFile(handle, 1000)[0])
+            _winapi.CloseHandle(handle)
+    ex._sleep = let_go
+    publish(ex, track=_another())
+    ex.run_pending()
+    assert got == ['Harbour Lights — Wren Calloway'.encode('utf-8')]
+    assert ex.status().last_error == '' and read(chosen, NOW_PLAYING) == 'Another Song — Someone'
+
+
+def test_a_folder_that_refuses_new_files_is_an_answer_not_a_loop(ex, chosen, monkeypatch):
+    """tempfile.mkstemp tried a refused folder two billion times on Windows; the writer never came back."""
+    ex.configure(on(chosen))
+    publish(ex, requests=[view('Copper Rain')])
+    ex.run_pending()
+    real, made = os.open, []
+
+    def refuse(path, flags, *a, **k):
+        if flags & os.O_CREAT:
+            made.append(path)
+            assert len(made) < 50, 'the writer keeps trying a folder it may not write in'
+            raise PermissionError(errno.EACCES, 'Access is denied')
+        return real(path, flags, *a, **k)
+    monkeypatch.setattr(os, 'open', refuse)
+    publish(ex, track=_another())
+    ex.run_pending()
+    assert len(made) == 1 and 'refused access' in ex.status().last_error
+    ex.set_provider('spotify')                      # blanking asks once for each of the three files
+    ex.run_pending()
+    assert len(made) == 4 and 'Could not blank' in ex.status().cleanup_error
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows permissions')
+def test_write_permission_taken_away_on_this_pc(ex, chosen):
+    import subprocess
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    quiet = {'check': True, 'stdout': subprocess.DEVNULL}
+    subprocess.run(['icacls', str(out(chosen)), '/deny', '*S-1-1-0:(WD)'], **quiet)     # Everyone: no new files
+    try:
+        publish(ex, track=_another())
+        ex.run_pending()
+        error = ex.status().last_error
+        assert 'refused access' in error and le.PLAIN_FOLDER in error
+        assert state_of(chosen)['now_playing']['title'] == 'Harbour Lights'
+    finally:
+        subprocess.run(['icacls', str(out(chosen)), '/remove:d', '*S-1-1-0'], **quiet)
+    ex.clock.advance(le.RETRY_DELAYS[0])
+    ex.run_pending()
+    assert ex.status().last_error == '' and state_of(chosen)['now_playing']['title'] == 'Another Song'
+
+
+@pytest.mark.parametrize('step', ['write', 'replace'])
+def test_a_full_disk_while_blanking_is_reported_and_recovered(ex, chosen, monkeypatch, step):
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+    with monkeypatch.context() as patch:
+        patch.setattr(le.os, 'fsync' if step == 'write' else 'replace', full)
+        ex.set_provider('spotify')
+        ex.run_pending()
+    assert 'Could not blank' in ex.status().cleanup_error and 'disk is full' in ex.status().cleanup_error
+    assert not temps(chosen) and not ex.idle()      # it will try again
+    ex.clock.advance(le.RETRY_DELAYS[0])
+    ex.run_pending()
+    assert b'Harbour' not in every_byte(chosen) and ex.status().cleanup_error == ''
+
+
+def test_a_busy_list_of_files_is_not_taken_for_someone_elses(ex, chosen, monkeypatch):
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+
+    def busy(self, *a, **k):
+        raise PermissionError(errno.EACCES, 'busy')
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, 'read_text', busy)
+        publish(ex, track=_another())
+        ex.run_pending()
+    assert 'refused access' in ex.status().last_error and 'not one Spindle wrote' not in ex.status().last_error
 
 
 # --------------------------------------------------------------------------- ownership and links
@@ -684,6 +929,217 @@ def test_a_junction_in_place_of_an_export_file_is_left_alone(ex, chosen, tmp_pat
     assert sorted(os.listdir(elsewhere)) == ['keep.txt']
 
 
+class _Lstat:
+    """os.lstat that answers for chosen paths as if they were links (or cloud placeholders), so these
+    checks run on any PC: a real file link needs Developer Mode or administrator rights."""
+
+    def __init__(self, monkeypatch):
+        self.real, self.fakes = os.lstat, {}
+        monkeypatch.setattr(le.os, 'lstat', self)
+
+    def __call__(self, path, *a, **k):
+        st = self.real(path, *a, **k)
+        fake = self.fakes.get(os.path.normcase(str(path)))
+        return st if fake is None else SimpleNamespace(
+            **dict({n: getattr(st, n) for n in ('st_mode', 'st_ino', 'st_dev', 'st_size')}, **fake))
+
+    def link(self, path):
+        self.fakes[os.path.normcase(str(path))] = dict(
+            st_mode=stat.S_IFLNK | 0o777, st_file_attributes=0x420, st_reparse_tag=0xA000000C)
+
+    def tag(self, path, value):
+        self.fakes[os.path.normcase(str(path))] = dict(st_file_attributes=0x410, st_reparse_tag=value)
+
+
+@pytest.mark.parametrize('name', le.OUTPUT_FILES)
+def test_a_file_link_is_never_replaced_or_removed_without_needing_rights_to_make_one(ex, chosen, monkeypatch, name):
+    ex.configure(on(chosen, requesters=True))
+    publish(ex)
+    ex.run_pending()
+    before = (out(chosen) / name).read_bytes()
+    _Lstat(monkeypatch).link(out(chosen) / name)
+    touched = []
+    for call in ('replace', 'remove'):
+        monkeypatch.setattr(le.os, call, lambda path, *a, real=getattr(os, call): (
+            touched.append(Path((path, *a)[-1]).name), real(path, *a))[1])
+    publish(ex, track=_another(), attribution=SimpleNamespace(kind='viewer', who='@someone_else', detail=''),
+            requests=[view('Copper Rain')])
+    ex.run_pending()
+    assert f'{name} in the export folder is a link or a folder' in ex.status().last_error
+    ex.configure(replace(ex.config, enabled=False))
+    ex.run_pending()
+    assert f'{name} is now a link or a folder and was left alone' in ex.status().cleanup_error
+    assert name not in touched and (out(chosen) / name).read_bytes() == before
+
+
+def test_a_list_of_files_that_is_a_link_is_refused(ex, chosen, monkeypatch):
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    before = every_byte(chosen)
+    _Lstat(monkeypatch).link(out(chosen) / MANIFEST)
+    publish(ex, track=_another())
+    ex.run_pending()
+    assert 'holds a link' in ex.status().last_error and every_byte(chosen) == before
+
+
+def test_a_target_that_becomes_a_link_between_check_and_commit_is_left_alone(ex, chosen, monkeypatch):
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    lstat = _Lstat(monkeypatch)
+    ex.before_commit = lambda name, g: name == NOW_PLAYING and lstat.link(out(chosen) / name)
+    publish(ex, track=_another())
+    ex.run_pending()
+    assert 'is a link or a folder' in ex.status().last_error
+    assert read(chosen, NOW_PLAYING) == 'Harbour Lights — Wren Calloway' and not temps(chosen)
+
+
+def test_a_file_that_appears_between_check_and_commit_is_not_overwritten(ex, chosen):
+    """queue.txt was not there when Spindle looked; the streamer made one before Spindle's was swapped in."""
+    ex.configure(on(chosen, queue=False))
+    publish(ex)
+    ex.run_pending()
+    ex.before_commit = lambda name, g: name == QUEUE and (out(chosen) / QUEUE).write_text('mine', encoding='utf-8')
+    ex.configure(replace(ex.config, queue=True))
+    publish(ex, requests=[view('Copper Rain')])
+    ex.run_pending()
+    ex.before_commit = None
+    assert 'not written by Spindle' in ex.status().last_error and read(chosen, QUEUE) == 'mine'
+    assert QUEUE not in json.loads(read(chosen, MANIFEST))['files']
+    for _ in range(3):                              # nor by a later try
+        ex.clock.advance(60)
+        ex.run_pending()
+    ex.configure(replace(ex.config, enabled=False))
+    ex.run_pending()
+    assert read(chosen, QUEUE) == 'mine'
+
+
+def _swap_folder(chosen, tmp_path):
+    """The "Spindle export" folder moved away and a junction to another folder put in its place."""
+    elsewhere = tmp_path / 'elsewhere'
+    elsewhere.mkdir()
+    for name in (STATE, NOW_PLAYING, QUEUE):
+        (elsewhere / name).write_text('precious', encoding='utf-8')
+    os.rename(out(chosen), tmp_path / 'moved')
+    _junction(out(chosen), elsewhere)
+    return elsewhere
+
+
+def test_a_folder_above_swapped_for_a_junction_mid_write_is_left_alone(ex, tmp_path):
+    chosen = tmp_path / 'above' / 'chosen'
+    chosen.mkdir(parents=True)
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    theirs = tmp_path / 'theirs' / 'chosen' / CHILD_FOLDER
+    theirs.mkdir(parents=True)
+    (theirs / STATE).write_text('precious', encoding='utf-8')
+    swapped = []
+
+    def swap(name, _generation):
+        if not swapped:
+            swapped.append(name)
+            os.rename(tmp_path / 'above', tmp_path / 'moved')
+            _junction(tmp_path / 'above', tmp_path / 'theirs')
+    ex.before_commit = swap
+    publish(ex, track=_another())
+    ex.run_pending()
+    assert (theirs / STATE).read_text(encoding='utf-8') == 'precious' and os.listdir(theirs) == [STATE]
+    assert 'link or junction' in ex.status().last_error
+
+
+@pytest.mark.parametrize('before', ['temp', 'commit'])
+def test_an_export_folder_swapped_for_a_junction_mid_write_is_left_alone(ex, chosen, tmp_path, monkeypatch, before):
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    swapped = []
+    if before == 'temp':
+        real = le.create_temp
+
+        def create(*a, **k):
+            if not swapped:
+                swapped.append(_swap_folder(chosen, tmp_path))
+            return real(*a, **k)
+        monkeypatch.setattr(le, 'create_temp', create)
+    else:
+        ex.before_commit = lambda name, g: swapped or swapped.append(_swap_folder(chosen, tmp_path))
+    publish(ex, track=_another())
+    ex.run_pending()
+    elsewhere = swapped[0]
+    assert {p.name: p.read_text(encoding='utf-8') for p in elsewhere.iterdir()} == dict.fromkeys(
+        (STATE, NOW_PLAYING, QUEUE), 'precious')
+    assert 'link' in ex.status().last_error
+
+
+def test_an_export_folder_swapped_for_another_plain_folder_mid_write_is_left_alone(ex, chosen, tmp_path, monkeypatch):
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    real, swapped = le.create_temp, []
+
+    def create(*a, **k):
+        if not swapped:
+            swapped.append(1)
+            os.rename(out(chosen), tmp_path / 'moved')
+            out(chosen).mkdir()
+            (out(chosen) / STATE).write_text('precious', encoding='utf-8')
+        return real(*a, **k)
+    monkeypatch.setattr(le, 'create_temp', create)
+    publish(ex, track=_another())
+    ex.run_pending()
+    assert read(chosen, STATE) == 'precious' and os.listdir(out(chosen)) == [STATE]
+    assert 'changed or became a link' in ex.status().last_error
+
+
+def test_removal_looks_again_after_waiting_for_a_held_file(ex, chosen, tmp_path, monkeypatch):
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    real, swapped = os.remove, []
+
+    def held_once(path, *a, **k):
+        if Path(path).name == STATE and not swapped:
+            swapped.append(_swap_folder(chosen, tmp_path))
+            raise PermissionError(errno.EACCES, 'held')
+        return real(path, *a, **k)
+    monkeypatch.setattr(le.os, 'remove', held_once)
+    ex.configure(replace(ex.config, enabled=False))
+    ex.run_pending()
+    assert sorted(os.listdir(swapped[0])) == sorted([STATE, NOW_PLAYING, QUEUE])
+    assert 'Could not remove the export files' in ex.status().cleanup_error
+
+
+@pytest.mark.parametrize('tag', [0x9000001A, 0x9000601A, 0x9000F01A])
+def test_a_cloud_synced_folder_is_named_and_a_plain_one_suggested(ex, chosen, monkeypatch, tag):
+    lstat = _Lstat(monkeypatch)
+    lstat.tag(chosen, tag)
+    for folder in (chosen, chosen / 'inner'):       # the folder itself, or anything in it
+        problem = folder_problem(str(folder))
+        assert 'OneDrive' in problem and 'synced' in problem and le.PLAIN_FOLDER in problem
+        assert 'junction' not in problem and str(chosen) not in problem
+    ex.configure(on(chosen))
+    publish(ex)
+    ex.run_pending()
+    assert 'OneDrive' in ex.status().last_error and not out(chosen).exists()
+
+
+def test_other_reparse_points_say_what_to_choose_instead(chosen, monkeypatch):
+    lstat = _Lstat(monkeypatch)
+    for variable in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'):
+        monkeypatch.delenv(variable, raising=False)
+    lstat.tag(chosen, 0xA0000003)                   # a junction
+    problem = folder_problem(str(chosen))
+    assert 'link or junction' in problem and le.PLAIN_FOLDER in problem and 'OneDrive' not in problem
+    lstat.tag(chosen, 0x80000099)                   # something Spindle does not know
+    assert 'link or junction' in folder_problem(str(chosen))
+    monkeypatch.setenv('OneDrive', str(chosen))     # an unknown kind, but Windows says OneDrive is there
+    assert 'OneDrive' in folder_problem(str(chosen))
+    lstat.tag(chosen, 0xA0000003)                   # a junction stays a junction wherever it is
+    assert 'link or junction' in folder_problem(str(chosen))
+
+
 def test_reparse_points_are_recognised_from_their_attributes(monkeypatch):
     fake = SimpleNamespace(st_mode=0o040777, st_file_attributes=0x400)
     assert le._is_link(fake)
@@ -738,7 +1194,7 @@ def test_blanking_failure_is_reported(ex, chosen, monkeypatch):
 
     def refuse(*args, **kwargs):
         raise PermissionError(errno.EACCES, 'Access is denied')
-    monkeypatch.setattr(le.tempfile, 'mkstemp', refuse)
+    monkeypatch.setattr(le, 'create_temp', refuse)
     ex.set_provider('spotify')
     ex.run_pending()
     assert 'Could not blank' in ex.status().cleanup_error

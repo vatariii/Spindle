@@ -21,7 +21,9 @@ network or device names.
 The archive is built in memory (never in Spindle's own folder), is bounded in size, carries a
 ``manifest.json`` (schema version, files, sizes and SHA-256 checksums) and a ``schema.json`` (the
 JSON Schema of ``support.json``), and is written to the chosen place atomically: a temporary file
-beside the destination, flushed, then swapped in, and removed again if anything fails.
+beside the destination, flushed, then swapped in, and removed again if anything fails. A swap that
+Windows refuses because something holds the file for a moment (a virus scan, usually) is tried up to
+five times in all, so ``write_bundle`` may take a second or two: call it from a worker thread.
 """
 from __future__ import annotations
 
@@ -32,8 +34,8 @@ import json
 import os
 import platform
 import re
+import stat
 import sys
-import tempfile
 import threading
 import time
 import zipfile
@@ -42,6 +44,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .temp_files import create_temp
+
 SCHEMA_VERSION = 1
 BUNDLE_KIND = 'spindle-support-bundle'
 MAX_ARCHIVE_BYTES = 512 * 1024          # the whole zip; a normal bundle is a few kilobytes
@@ -49,6 +53,7 @@ MAX_ENTRY_BYTES = 256 * 1024            # any one file inside it, before compres
 MAX_COMMENT_CHARS = 2000
 MAX_RECENT_ERRORS = 50
 FILE_PREFIX = 'spindle-support-'
+REPLACE_WAITS = (0.1, 0.2, 0.4, 0.8)    # seconds between the tries to put the file in place: five tries in all
 
 # The files a bundle can hold, in the order they are written. Nothing else is ever added.
 SUPPORT_FILE = 'support.json'
@@ -276,6 +281,8 @@ PREFS_ENUMS = {'motion_quality': ('smart', 'balanced', 'maximum', 'other'),
                'listen_layout': ('editorial', 'centered', 'other'),
                'reduce_motion': ('system', 'on', 'off', 'other')}
 PREFS_INTS = ('motion_cache_mb',)
+# Local export: four of its switches, and nothing else about it (never the folder).
+EXPORT_BOOLS = ('export_enabled', 'export_rights_confirmed', 'export_progress', 'export_requesters')
 
 _SETTING_INT = Int(-1, 10 ** 6)
 _COUNT = Int(0, 10 ** 9)
@@ -309,6 +316,7 @@ SETTINGS_SPEC = Section(tuple((k, Bool()) for k in SETTINGS_BOOLS)
 APPEARANCE_SPEC = Section(tuple((k, Bool()) for k in PREFS_BOOLS)
                           + tuple((k, Enum(v)) for k, v in PREFS_ENUMS.items())
                           + tuple((k, Int(0, 10 ** 6)) for k in PREFS_INTS))
+LOCAL_EXPORT_SPEC = Section(tuple((k, Bool()) for k in EXPORT_BOOLS))
 REQUEST_GROUP = Obj((('provider', Enum(PROVIDERS)), ('status', Enum(REQUEST_STATUS)),
                      ('phase', Enum(REQUEST_PHASE)), ('outcome', Enum(REQUEST_OUTCOME)), ('count', _COUNT)))
 REQUESTS_SPEC = Section((('total', _COUNT), ('by_state', ListOf(REQUEST_GROUP, 400)),
@@ -330,8 +338,9 @@ DIAGNOSTICS_SPEC = Section((
 ))
 
 SECTIONS = (('app', APP_SPEC), ('platform', PLATFORM_SPEC), ('providers', PROVIDERS_SPEC),
-            ('settings', SETTINGS_SPEC), ('appearance', APPEARANCE_SPEC), ('requests', REQUESTS_SPEC),
-            ('channel_points', POINTS_SPEC), ('errors', ERRORS_SPEC), ('diagnostics', DIAGNOSTICS_SPEC))
+            ('settings', SETTINGS_SPEC), ('appearance', APPEARANCE_SPEC), ('local_export', LOCAL_EXPORT_SPEC),
+            ('requests', REQUESTS_SPEC), ('channel_points', POINTS_SPEC), ('errors', ERRORS_SPEC),
+            ('diagnostics', DIAGNOSTICS_SPEC))
 PAYLOAD_SPEC = Obj((('schema_version', Int(SCHEMA_VERSION, SCHEMA_VERSION)), ('kind', Enum((BUNDLE_KIND,))),
                     ('created_at_utc', Token(_TIMESTAMP, 20))) + SECTIONS)
 
@@ -577,6 +586,12 @@ def collect_appearance(prefs) -> dict:
     return out
 
 
+def collect_local_export(prefs) -> dict:
+    """The export switches exactly as they are: nothing is turned into a yes or no here, so one that is
+    not a real boolean fails the check in _section and the whole section is left out."""
+    return {'available': True, **{key: getattr(prefs, key) for key in EXPORT_BOOLS}}
+
+
 def collect_requests(store) -> dict:
     """Counts only: how many requests are in each state, and how many writes and checks they took.
     Grouped in SQL by state columns; no row is ever read whole."""
@@ -698,10 +713,11 @@ def collect(ctx=None, *, diagnostics_folder: Path | None = None, now: datetime |
         payload['providers'] = _section('providers', PROVIDERS_SPEC, lambda: collect_providers(ctx))
         payload['settings'] = _section('settings', SETTINGS_SPEC, lambda: collect_settings(ctx.settings))
         payload['appearance'] = _section('appearance', APPEARANCE_SPEC, lambda: collect_appearance(ctx.prefs))
+        payload['local_export'] = _section('local_export', LOCAL_EXPORT_SPEC, lambda: collect_local_export(ctx.prefs))
         payload['requests'] = _section('requests', REQUESTS_SPEC, lambda: collect_requests(ctx.store))
         payload['channel_points'] = _section('channel_points', POINTS_SPEC, lambda: collect_channel_points(ctx.store))
     else:
-        for name in ('providers', 'settings', 'appearance', 'requests', 'channel_points'):
+        for name in ('providers', 'settings', 'appearance', 'local_export', 'requests', 'channel_points'):
             payload[name] = dict(unavailable)
     record_timing('last_bundle_collect_seconds', time.perf_counter() - started)
     payload['diagnostics'] = _section('diagnostics', DIAGNOSTICS_SPEC,
@@ -726,8 +742,9 @@ You saved this file yourself. Spindle never sends it anywhere: attach it to a me
 want to.
 
 support.json  facts about this Spindle: version and build, Windows and Qt versions, connection
-              states, settings switches and numbers, counts of requests and Channel Points
-              redemptions by state, recent error codes and diagnostic timings.
+              states, settings switches and numbers, four local export switches (on or off),
+              counts of requests and Channel Points redemptions by state, recent error codes and
+              diagnostic timings.
 schema.json   the exact shape of support.json: every value is a yes/no, a number, a word from a
               fixed list, or a short code.
 comment.txt   only if you wrote a comment: your own words, as you wrote them.
@@ -814,39 +831,93 @@ def _failure(exc: OSError) -> BundleError:
                                              'exists. Nothing was saved. Choose another folder.')
     if isinstance(exc, (PermissionError, IsADirectoryError)):
         return BundleError('not_allowed', 'Spindle could not save the support bundle there: Windows did not allow '
-                                          'it, or another program has that file open. Nothing was saved. Choose '
-                                          'another folder or name.')
+                                          'it. Nothing was saved. Choose another folder, such as Documents.')
     if getattr(exc, 'errno', None) == errno.ENOSPC:
         return BundleError('disk_full', 'Spindle could not save the support bundle: the drive is full. Nothing was '
-                                        'saved.')
+                                        'saved. Free some space or choose another drive.')
     return BundleError('write_failed', 'Spindle could not save the support bundle there. Nothing was saved. '
                                        'Choose another folder.')
 
 
-def write_bundle(destination, payload: dict, comment: str = '') -> Path:
+def _in_the_way(path: Path) -> str:
+    """What stops ``path`` from being replaced: 'folder', 'read_only', 'held' (another program has it open)
+    or '' when nothing is there yet. Only the last two can clear on their own."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return ''
+    if stat.S_ISDIR(st.st_mode):
+        return 'folder'
+    if getattr(st, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_READONLY', 1):
+        return 'read_only'
+    return 'held'
+
+
+def _replace_failure(path: Path) -> BundleError:
+    words = {'folder': 'a folder with that name is already there. Nothing was saved. Choose another name.',
+             'read_only': 'the file already there is read-only. Nothing was saved. Choose another name.',
+             'held': 'another program has that file open. Nothing was saved, and the file already there is '
+                     'unchanged. Close it there, or save under another name.',
+             '': 'another program, such as a virus scan, kept the new file open. Nothing was saved. Try again, '
+                 'or choose another folder.'}
+    return BundleError('not_allowed', 'Spindle could not save the support bundle: ' + words[_in_the_way(path)])
+
+
+def _check_place(path: Path, completed: bool) -> None:
+    """May ``path`` be written? Asked first, and again just before every try to put the file in place."""
+    if inside_profile(path):
+        raise BundleError('inside_profile', "Support bundles are not saved in Spindle's own data folder. Nothing "
+                                            'was saved. Choose another folder, such as Documents.')
+    if completed and os.path.lexists(path):
+        raise BundleError('name_taken', 'A .zip file with that name is already there. Nothing was saved. Choose '
+                                        'another name, or pick that file itself to replace it.')
+
+
+def _put_in_place(tmp: str, path: Path, completed: bool, sleep, stopped) -> None:
+    """Swap the finished temporary file in. Only a refusal (PermissionError) is tried again, and only when
+    what caused it can go away by itself; the file already there stays whole until the swap works."""
+    for wait in (*REPLACE_WAITS, None):
+        if stopped():
+            raise BundleError('stopped', 'Saving was stopped. Nothing was saved.')
+        _check_place(path, completed)
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if wait is None or _in_the_way(path) in ('folder', 'read_only'):
+                raise _replace_failure(path) from None
+        sleep(wait)
+
+
+def write_bundle(destination, payload: dict, comment: str = '', *, sleep=time.sleep, stopped=lambda: False) -> Path:
     """Save the bundle at ``destination`` (a .zip path the streamer chose) and return it.
 
     Refuses Spindle's own folder. Writes a temporary file beside the destination, flushes it, then
     replaces the destination in one step; on any failure the temporary file is removed and a
-    BundleError says what happened, so a half-written bundle is never left behind."""
+    BundleError says what happened, so a half-written bundle is never left behind. It may wait for
+    a held file (REPLACE_WAITS), so the interface calls it from a worker thread; ``stopped`` is asked
+    before each try, and once it says yes nothing is saved."""
     path = Path(destination)
-    if path.suffix.lower() != '.zip':
+    completed = path.suffix.lower() != '.zip'       # the Save dialog asked about the name without it
+    if completed:
         path = path.with_name(path.name + '.zip')
-    if inside_profile(path):
-        raise BundleError('inside_profile', "Support bundles are not saved in Spindle's own data folder. Nothing "
-                                            'was saved. Choose another folder, such as Documents.')
+    _check_place(path, completed)
     data = build_archive(payload, comment)
     if not path.parent.is_dir():
         raise _failure(FileNotFoundError())
     tmp = None
     try:
-        fd, tmp = tempfile.mkstemp(prefix='.' + FILE_PREFIX, suffix='.partial', dir=path.parent)
+        fd, tmp = create_temp(path.parent, '.' + FILE_PREFIX, '.partial')
         with os.fdopen(fd, 'wb') as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        _put_in_place(tmp, path, completed, sleep, stopped)
         tmp = None
+    except BundleError as error:
+        if error.kind != 'stopped':
+            record_error(f'{error.kind}@support.write')
+        raise
     except OSError as exc:
         error = _failure(exc)
         record_error(f'{error.kind}@support.write')
