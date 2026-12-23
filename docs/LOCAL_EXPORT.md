@@ -53,7 +53,15 @@ Safety rules (all tested):
 - No component of the chosen path, the `Spindle export` folder or any output file may be a
   symbolic link, junction or other reparse point (checked with `os.lstat`, `os.path.islink` and the
   Windows `FILE_ATTRIBUTE_REPARSE_POINT` attribute). Links are never followed or replaced.
-  Folders synced by cloud storage that uses reparse points may therefore be refused.
+- A folder synced by cloud storage (OneDrive and others) is refused when Windows shows it as a
+  reparse point. Settings then names the reason and suggests a plain folder that is not synced, such
+  as `C:\SpindleExport`, which the streamer creates. Windows does not always show a synced folder that
+  way; one it does not show is accepted, and the sync program then uploads the files like any others.
+- The folder and the file being replaced are looked at again at the moment of every swap and every
+  removal: the folder must be the same one the write began with (by its file system identity), the
+  file must not have become a link, and a file Spindle had not written yet must not have appeared
+  meanwhile. Otherwise it is left alone. Windows offers no single step that checks and swaps, so an
+  instant between the two remains.
 - A `Spindle export` folder Spindle did not make (no manifest) is used only if it is empty.
 - Spindle writes only `state.json`, `now_playing.txt`, `queue.txt`, `requester.txt` and its
   manifest. A file with one of those names that Spindle did not make (not in the manifest) is never
@@ -66,8 +74,10 @@ Safety rules (all tested):
 
 - Every file is written to a temporary file in the same folder (`.spindle-*.tmp`), flushed and
   fsynced, then swapped in with `os.replace`. A reader sees the old file or the new one, never part
-  of either. If the target is held open for a moment (Windows refuses the swap), Spindle retries
-  briefly, then reports the problem and tries again later (2 s, 5 s, 10 s, then every 30 s).
+  of either. Windows refuses the swap while a reader has the target open, so Spindle tries up to
+  five times in about half a second, then reports the problem and tries again later (2 s, 5 s, 10 s,
+  then every 30 s). Only a refused swap is tried again like this; a full disk or a folder that
+  refuses new files is reported at once and tried again on the same later schedule.
   Leftover `.spindle-*.tmp` files from a crash are removed the next time the folder is opened; other
   `.tmp` files are left alone.
 - `state.json` is written first and is authoritative. The text files are best-effort companions
@@ -75,6 +85,8 @@ Safety rules (all tested):
   reader that needs consistency reads `state.json` only.
 - One writer thread does all the file work; the interface hands it the latest picture and never
   waits for the disk. Pictures that were not written yet are replaced by newer ones (one slot).
+- When the files are being blanked (another provider, rights withdrawn, Spindle closing), one file
+  that cannot be written does not stop the others: each is tried, then the problem is reported.
 - Unchanged content is not rewritten (per file). A change of song, play/pause or request list is
   written at once. A change that only moves the playing position is written at most once a
   second, and only while **Progress** is chosen and a song plays.
@@ -102,6 +114,11 @@ Safety rules (all tested):
 Failures (permission denied, file in use, disk full, folder removed, a link found, clean-up that
 could not finish) are shown in Settings under **Export status** as *Last problem*; the last
 successful write time is shown too. Spindle never recreates a chosen folder that was removed.
+
+Closing is the last chance to blank the files. If another program holds one of them open right
+then, that file keeps its last content until Spindle starts again with export on; `state.json` says
+`stopped` unless it was the one held. When turning export off cannot remove a held file, Settings
+says which one: close it there, then choose **Remove files**.
 
 ## `state.json`
 

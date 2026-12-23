@@ -24,6 +24,9 @@ every value it holds, choose where it goes, and may add a comment. Spindle never
 - which music service is active and whether each one is connected (yes/no words, never accounts);
 - chosen settings from an explicit list (on/off switches, limits, numbers), never Client IDs,
   reward titles, folder paths or window positions with screen names;
+- four local export switches, each only on or off: whether export is on, whether you confirmed your
+  rights, and whether progress and viewer names are on. Never the folder or anything in the files.
+  If one of them is not a real on/off value, all four are left out;
 - counts of requests and Channel Points redemptions grouped by state word (for example "sent: 12");
 - short error codes: the kind of error, the Spindle function and the line, never the message text;
 - the comment you type, as `comment.txt`, exactly as you typed it, so leave out anything private.
@@ -37,6 +40,12 @@ network or device names.
 does not fit is treated as a bug and that whole section is left out and marked unavailable. The
 zip carries `manifest.json` (files, sizes, SHA-256) and `schema.json` (the JSON Schema of
 `support.json`), is capped at 512 KB, and is never written inside Spindle's own data folder.
+
+**How it is saved.** A temporary file is written beside the destination and swapped in. If another
+program holds the file for a moment, such as a virus scan, Spindle tries up to five times in about a
+second and a half, away from the window, and you can cancel. If it does not work, a file already
+there is unchanged and Spindle removes only its own temporary file. If Windows still holds that one,
+it stays behind as `.spindle-support-….partial` and can be deleted.
 
 **Crashes.** If Spindle hits an unexpected error, a dialog offers the same bundle. Nothing is saved
 or sent unless you choose to.
@@ -54,7 +63,8 @@ contract is in [LOCAL_EXPORT.md](LOCAL_EXPORT.md). In short:
   titles, artists and states; viewers' display names only with their own separate switch (off by
   default). Never IDs, links, tokens, paths, logs or covers.
 - **Your folder, one child folder.** Spindle writes only into `Spindle export` inside the folder you
-  choose, refuses network folders and links, and removes only files it made.
+  choose, refuses network folders, links and folders Windows shows as cloud-synced, and removes only
+  files it made. Choose a folder that no sync program covers: what a sync program sees, it uploads.
 
 Files written by local export can be read by any program on your PC that can read that folder, and
 whatever OBS shows from them is broadcast to your viewers. Writing them gives nobody the right to
