@@ -43,6 +43,7 @@ class RequestView:
     artwork_id: str = ''     # an Apple Music catalog ID for cover art, or '' (other providers have none here)
     expect: tuple = ()       # (status, delivery_phase) as shown: the owner's actions compare and set against it
     art_key: str = ''        # cover key: the Apple catalog ID, or 'provider:id' (never looked up at Apple)
+    settled: str = ''        # local HH:MM it left the live list (past requests only), as Spindle recorded it
 
 
 APPLE = 'apple_music'
@@ -266,7 +267,7 @@ def past_view(request) -> RequestView:
                        request.track_id, actions, request.duration_ms or 0, request.viewer_name,
                        request.status, request.delivery_phase, 0, provider,
                        _artwork_id(request), (request.status, request.delivery_phase or ''),
-                       art_key(provider, request.track_id))
+                       art_key(provider, request.track_id), local_time(getattr(request, 'updated_at', '')))
 
 
 def duration_text(ms: int) -> str:

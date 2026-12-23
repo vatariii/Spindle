@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import html
 import sys
+from collections import Counter
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QKeySequence, QLinearGradient, QPainter, QPen, QShortcut
@@ -1171,6 +1172,18 @@ class MiniWindow(Compact):
         menu.addAction(icons.icon('micro', qcolor(TEXT, 0.86), 16), 'Micro player', self.smaller.emit)
 
 
+def nothing_next(ctx) -> str:
+    """What to say when no request is about to play: none is waiting, or why the waiting ones are not next."""
+    counts = Counter(v.key for v in ctx.request_views()) if hasattr(ctx, 'request_views') else {}
+    if counts.get('off'):
+        return f"{counts['off']} waiting, sending paused"
+    if counts.get('held'):
+        return f"{counts['held']} held for the other service"
+    if counts.get('look'):
+        return f"{counts['look']} {'needs' if counts['look'] == 1 else 'need'} a look"
+    return 'No requests waiting'
+
+
 class NextLine(QWidget):
     """What plays next, on the same surface as the rest of the player (a hairline, not a panel)."""
 
@@ -1183,7 +1196,7 @@ class NextLine(QWidget):
     def refresh(self, reserved=0):
         self.view = self.ctx.next_view()
         self.reserved = reserved
-        self.setAccessibleName(f'Next: {self.view.title}' if self.view else 'Nothing waiting')
+        self.setAccessibleName(f'Next: {self.view.title}' if self.view else nothing_next(self.ctx))
         self.update()
 
     def paintEvent(self, event):
@@ -1197,7 +1210,8 @@ class NextLine(QWidget):
         if v is None:
             p.setFont(fonts.compact('small'))
             p.setPen(qcolor(tk.muted))
-            p.drawText(QRectF(8, 2, right - 8, self.height() - 2), Qt.AlignmentFlag.AlignVCenter, 'No requests waiting')
+            p.drawText(QRectF(8, 2, right - 8, self.height() - 2), Qt.AlignmentFlag.AlignVCenter,
+                       nothing_next(self.ctx))
             p.end()
             return
         thumb = QRectF(8, 7, 28, 28)
@@ -1329,7 +1343,7 @@ class MicroWindow(Compact):
             title = html.escape(fm.elidedText(nxt.title, Qt.TextElideMode.ElideRight, 168))
             self.next.setText(f'<span style="color:{muted}">Next: </span><b>{title}</b>')
         else:
-            self.next.setText(f'<span style="color:{muted}">No requests waiting</span>')
+            self.next.setText(f'<span style="color:{muted}">{nothing_next(ctx)}</span>')
         self.progress.setVisible(track is not None)
         self.status.refresh()
         self.status.move(self.TEXT_X, 98)

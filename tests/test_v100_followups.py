@@ -87,3 +87,30 @@ def test_saving_settings_without_write_permission_on_this_pc(tmp_path):
         assert done.stdout.strip() == 'refused'
     finally:
         subprocess.run(['icacls', str(folder), '/remove:d', who], check=True, capture_output=True)
+
+
+def test_a_finished_request_shows_when_it_finished_not_when_it_was_asked_for():
+    from types import SimpleNamespace
+    from spindle.gui import data
+    row = SimpleNamespace(id=1, title='A', artist='B', album='', url='', track_id='1', duration_ms=1, viewer_name='v',
+                          viewer_id='v', status='played', delivery_phase='verified', last_reason='', observation='',
+                          provider='apple_music', created_at='2026-12-23T20:50:00+00:00',
+                          updated_at='2026-12-23T21:07:00+00:00')
+    view = data.past_view(row)
+    assert (view.created, view.settled) == (data.local_time(row.created_at), data.local_time(row.updated_at))
+    assert view.settled != view.created
+    row.updated_at = ''                         # an old row that never recorded it: no time is claimed
+    assert data.past_view(row).settled == ''
+
+
+def test_small_players_say_why_a_waiting_request_is_not_next():
+    from types import SimpleNamespace
+    from spindle.gui.modes import nothing_next
+
+    def says(*keys):
+        return nothing_next(SimpleNamespace(request_views=lambda: [SimpleNamespace(key=k) for k in keys]))
+    assert says() == 'No requests waiting'
+    assert says('off', 'off', 'look') == '2 waiting, sending paused'
+    assert says('held') == '1 held for the other service'
+    assert says('look') == '1 needs a look'
+    assert says('look', 'look') == '2 need a look'

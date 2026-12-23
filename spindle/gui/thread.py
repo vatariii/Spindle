@@ -271,7 +271,7 @@ class ThreadDelegate(QStyledItemDelegate):
         p.setFont(fonts.font('small'))
         fm = p.fontMetrics()
         if self.past:
-            line = (f'{v.label} at {v.created}' if v.created else v.label)
+            line = (f'{v.label} at {v.settled}' if v.settled else v.label)     # not the time it was asked for
             line += f' for {v.who}' if v.who.startswith('@') else (' from you' if v.who == 'you' else '')
             p.setPen(qcolor(tk.muted))
             p.drawText(QRectF(left, y, width, fm.height()), Qt.AlignmentFlag.AlignLeft,
