@@ -8,7 +8,8 @@ OBS and other apps on the same PC. This note says what each holds and what never
 > and has not been reviewed against any platform's terms.
 
 Neither feature sends anything over the network. There is no telemetry, no upload, no server, and
-no port. A file leaves your PC only if you move it yourself.
+no port. A file leaves your PC only if you move it yourself. The one request Spindle makes to its own
+project's page, the [update check](#update-check), is separate from both.
 
 ## Support bundle
 
@@ -70,8 +71,31 @@ Files written by local export can be read by any program on your PC that can rea
 whatever OBS shows from them is broadcast to your viewers. Writing them gives nobody the right to
 broadcast music or show song details.
 
+## Update check
+
+Settings → **Support** → **Check for updates**, on by default, with its switch beside the
+explanation. When Spindle starts, at most once in 24 hours, it asks GitHub whether there is a newer
+release, and shows a line in the same place if there is.
+
+- **Nothing is asked before you have seen it.** A new or upgraded profile sends nothing until the
+  explanation and its switch have been on screen, and even then the first request waits for the next
+  start. Turn the switch off before that and no request is ever made.
+- **What is sent:** one request to `https://api.github.com/repos/vatariii/Spindle/releases/latest`
+  with `Spindle/<version>` as the program name. As with any web request, GitHub sees your IP address
+  and when you asked, and handles them under its own privacy statement. No account, cookie, ID,
+  setting, song, viewer or usage information is sent, and redirects are not followed.
+- **What is kept:** `updates.json` in Spindle's own folder: the time of the last attempt and the last
+  release number found. A failed attempt counts for the day too. Your choice is in `settings.json`.
+- **Nothing is downloaded or installed.** **Open release page** opens the release on GitHub in your
+  browser, only when you click it.
+- If GitHub cannot be reached or gives an odd answer, Spindle says nothing and carries on. The check
+  has five seconds in all and never holds up starting or closing Spindle.
+- A copy run from source never checks.
+
 ## Deleting
 
+- Turning the update check off stops it at once; `updates.json` and `updates.lock` can be deleted
+  while Spindle is closed (it may then check at the next start, if the switch is on).
 - A support bundle is an ordinary file: delete it where you saved it.
 - Turning local export off removes the files Spindle made, then the `Spindle export` folder if it is
   empty. Your chosen folder is never removed.

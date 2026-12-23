@@ -314,6 +314,7 @@ class SpindleWindow(QMainWindow):
         if start_services:
             self.start_monitor()
             self.auto_queue.start()
+            self.settings_page.updates.start()   # asks nothing until its notice was seen in an earlier run
 
     # ================================================================== layout
 
@@ -1997,6 +1998,7 @@ class SpindleWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.settings_page.flush()      # a settings edit still waiting to save is kept
+        self.settings_page.updates.stop()
         self.export_feed.shutdown()     # local export files are blanked ("stopped"), never left half-written
         self.monitor.stop()
         if self.music is not None:

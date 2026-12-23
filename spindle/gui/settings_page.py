@@ -28,7 +28,7 @@ GROUPS = (('music', 'Music service', 'play', 'Where requests go: Apple Music, or
           ('appearance', 'Appearance', 'appearance', 'How Spindle looks, and how the current cover behaves.'),
           ('export', 'Local integrations', 'open', 'Files for OBS text sources and other apps on this PC. Off by default.'),
           ('diagnostics', 'Support', 'folder', 'A support bundle you can share, reports for troubleshooting, '
-                                               'and credits. Nothing is sent anywhere.'))
+                                               'updates and credits. Reports stay on this PC.'))
 
 
 class Row(QWidget):
@@ -389,6 +389,8 @@ class SettingsPage(QWidget):
                             self.folder_button))
         self.about_button = button('About Spindle', icon='about')
         diagnostics.add(Row('About Spindle', 'Version, credits and notices.', self.about_button))
+        from .update_notice import UpdateSection
+        self.updates = UpdateSection(ctx, diagnostics, Row, self)
 
         # Core settings save on their own shortly after an edit (and at once when
         # leaving the page or closing Spindle), like the appearance settings.

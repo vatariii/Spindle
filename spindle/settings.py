@@ -106,6 +106,12 @@ class Settings:
     # removed before it was sent). Off: those redemptions wait for the streamer's decision.
     channel_points_auto_refund: bool = True
 
+    # The update check (spindle.updates): on unless the streamer turns it off, but nothing is ever asked
+    # before the notice beside its switch (Settings, Support) has been on screen in this profile. A new,
+    # upgraded or damaged profile has not seen it.
+    update_check_enabled: bool = True
+    update_notice_seen: bool = False
+
     def limits_for(self, roles=()) -> tuple[int, int]:
         """(requests per viewer, cooldown seconds) for a viewer with these Twitch roles."""
         per_viewer, cooldown = self.max_per_viewer, self.cooldown_seconds
