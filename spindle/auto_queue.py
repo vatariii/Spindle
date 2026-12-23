@@ -165,6 +165,9 @@ class AutoQueueService:
     def stop(self):
         self.stop_event.set()
         self.wake_event.set()
+        feed = getattr(self.session, 'feed', None)
+        if feed is not None:
+            feed.unlisten(self._feed_woke)      # a playback feed that outlives this worker must not keep it
         if self.thread is not None and self.thread is not threading.current_thread():
             self.thread.join(timeout=2)
 

@@ -16,7 +16,7 @@ import json
 import queue
 import sys
 import threading
-from concurrent.futures import Future, TimeoutError as FutureTimeout
+from concurrent.futures import CancelledError, Future, TimeoutError as FutureTimeout
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +26,8 @@ from ..native_queue import Delivery
 DELIVER_TIMEOUT = 45.0
 VERIFY_TIMEOUT = 20.0
 KEEP_RECORDS = 60
+CLOSING = 'Spindle is closing; nothing was sent to Apple Music.'
+NOT_CHECKED = 'Spindle is closing; Playing Next was not checked.'
 
 
 def attempt_record_sink(folder: Path):
@@ -63,6 +65,7 @@ class Uia2Bridge:
         self._state = threading.Lock()
         self._busy = False
         self._stuck = False  # a timed-out call is still running
+        self._closed = False
 
     # ------------------------------------------------------------- worker
 
@@ -84,6 +87,10 @@ class Uia2Bridge:
             startup_error = f'Background delivery could not start: {type(exc).__name__}: {str(exc)[:200]}'
         while True:
             kind, track, gate, stop, future, position = self.tasks.get()
+            if future is None:
+                return                  # shutdown()
+            if not future.set_running_or_notify_cancel():
+                continue                # cancelled before it started: nothing was sent for it
             with self._state:
                 self._busy = True
             try:
@@ -104,12 +111,36 @@ class Uia2Bridge:
 
     def _ensure_worker(self):
         with self.lock:
-            if self.worker is None:
+            if self.worker is None and not self._closed:
                 if self.backend_factory is None and sys.platform != 'win32':
                     return False
                 self.worker = threading.Thread(target=self._run, daemon=True, name='SpindleBackgroundUIA')
                 self.worker.start()
         return True
+
+    def _put(self, *task) -> bool:
+        """Queue one call for the worker; False when Spindle is closing."""
+        with self.lock:
+            if self._closed:
+                return False
+            self.tasks.put(task)
+            return True
+
+    def shutdown(self):
+        """Cancel calls that have not started and let the worker thread end once the running one returns.
+        That one is left alone, so what it did is still recorded. Nothing new is accepted. Never waits,
+        and may be called again."""
+        with self.lock:
+            if self._closed:
+                return
+            self._closed = True
+            while True:
+                try:
+                    future = self.tasks.get_nowait()[4]
+                except queue.Empty:
+                    break
+                future.cancel()
+            self.tasks.put((None,) * 6)
 
     # ------------------------------------------------------------- public
 
@@ -130,9 +161,12 @@ class Uia2Bridge:
             return Delivery(False, 'A previous Apple Music call has not finished yet; this request will wait.')
         stop = threading.Event()
         future = Future()
-        self.tasks.put(('deliver', track, gate, stop, future, position))
+        if not self._put('deliver', track, gate, stop, future, position):
+            return Delivery(False, CLOSING)
         try:
             return future.result(timeout=self.deliver_timeout)
+        except CancelledError:
+            return Delivery(False, CLOSING)     # it never started
         except FutureTimeout:
             stop.set()  # checked before every write, even if the task has not started
             self._mark_stuck_if_running()
@@ -150,9 +184,12 @@ class Uia2Bridge:
             return Delivery(False, 'A previous Apple Music call has not finished yet.', uncertain=True)
         stop = threading.Event()
         future = Future()
-        self.tasks.put(('inspect', track, None, stop, future, None))
+        if not self._put('inspect', track, None, stop, future, None):
+            return Delivery(False, NOT_CHECKED, uncertain=True)
         try:
             return future.result(timeout=self.verify_timeout)
+        except CancelledError:
+            return Delivery(False, NOT_CHECKED, uncertain=True)
         except FutureTimeout:
             stop.set()
             self._mark_stuck_if_running()

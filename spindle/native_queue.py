@@ -1389,6 +1389,8 @@ class NativeQueueBridge:
                     self._background = Uia2Bridge(
                         record_sink=attempt_record_sink(data_dir() / 'diagnostics'),
                     )
+                if self._closed and callable(getattr(self._background, 'shutdown', None)):
+                    self._background.shutdown()     # Spindle closed as its first call was made: it sends nothing
             return self._background
 
     def enqueue_background(self, track: Track, gate, position: str = 'next') -> Delivery:
@@ -1397,6 +1399,8 @@ class NativeQueueBridge:
         'next' (Play Next) is used one request at a time by AutoQueueService,
         so requests play right after the current song and stay in order.
         """
+        if self._closed:
+            return Delivery(False, 'Spindle is closing; nothing was sent to Apple Music.')
         return self.background_bridge().deliver(track, gate, position)
 
     def _run(self):
@@ -1471,9 +1475,13 @@ class NativeQueueBridge:
             return future
 
     def shutdown(self):
-        """Cancel calls that have not started and let the worker finish. Nothing new is accepted."""
+        """Cancel calls that have not started and let the workers finish (the background one too, if it was
+        ever used). Nothing new is accepted. Never waits, and may be called again."""
         with self.lock:
+            if self._closed:
+                return
             self._closed = True
+            background = self._background
             pending = []
             while True:
                 try:
@@ -1484,6 +1492,13 @@ class NativeQueueBridge:
                 if future is not None:
                     future.cancel()
             self.tasks.put((None, None, None))
+        stop = getattr(background, 'shutdown', None)
+        if stop is not None:
+            stop()
+
+    def workers(self) -> list:
+        """The threads calls run on. A background call commits its request's state from its own."""
+        return [t for t in (self.worker, getattr(self._background, 'worker', None)) if t is not None]
 
     def diagnose(self) -> dict:
         """Return diagnostic details without modifying Apple Music or its queue."""
@@ -1504,6 +1519,8 @@ class NativeQueueBridge:
     def check_present(self, track: Track) -> Delivery:
         """Safe read-only check before retrying an uncertain insertion."""
         if self.background_alpha:
+            if self._closed:        # never a new background worker for a window that is closing
+                return Delivery(False, 'Spindle is closing; Playing Next was not checked.', uncertain=True)
             return self.background_bridge().check_present(track)
         if self.backend_factory is None and sys.platform != 'win32':
             return Delivery(False, 'Windows is required.')

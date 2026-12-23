@@ -97,6 +97,13 @@ class CommandEngine:
         self.stream_live: bool | None = None
         self._names = {}                    # casefolded display name -> Twitch user ids seen with it
         self.broadcaster_ids = set()        # the channel's own Twitch user id, once known
+        self.closed = False                 # Spindle is closing: see close()
+
+    def close(self) -> None:
+        """Spindle is closing: from now on a command changes nothing and gets no answer, also one that is
+        being searched for at this moment. Never waits. A Channel Points redemption stays recorded and
+        is taken at the next start (spindle.channel_points)."""
+        self.closed = True
 
     def set_current(self, current: Track | None):
         # Clear successfully queued songs only on a *new* playing-track transition.
@@ -139,7 +146,7 @@ class CommandEngine:
         """``roles``: the viewer's Twitch roles from the badges Twitch sent ('subscriber', 'vip')."""
         message = message.strip()
         match = re.match(r'^(!\S+)(?:\s+(.*))?$', message, re.DOTALL)
-        if not match:
+        if not match or self.closed:
             return None
         command = match.group(1).casefold()
         arg = (match.group(2) or '').strip()
@@ -255,6 +262,8 @@ class CommandEngine:
                     return (f'{track.title} — {track.artist} has a title and artist too long for Spindle to search '
                             'in Apple Music, so it cannot be requested while background delivery is on.')
                 with self.intake_lock:
+                    if self.closed:
+                        return None         # Spindle closed during the search: nothing is saved unanswered
                     if self.session is not session:
                         return 'Spindle just switched music service. Please send your request again.'
                     if self.policy is not None:

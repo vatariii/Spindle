@@ -7,12 +7,11 @@ worker thread; their results come back to the interface through a signal.
 """
 from __future__ import annotations
 
-import threading
-
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QGridLayout, QListWidget, QListWidgetItem, QSpinBox, QWidget
 
 from . import fonts
+from .points_attention import start_worker
 from .widgets import Switch, button, flow_row, hbox, text, vbox
 
 EXPLAIN = ('Viewers redeem a reward and type a song; it joins the same queue as !sr and follows the same rules '
@@ -328,7 +327,7 @@ class ChannelPointsSection:
                 self._bridge.done.emit(what, result)
             except RuntimeError:
                 pass                     # the page was destroyed meanwhile
-        threading.Thread(target=body, daemon=True, name=f'Channel Points {what}').start()
+        start_worker(self.ctx, body, f'Channel Points {what}')
 
     def load_rewards(self):
         client = self._client()

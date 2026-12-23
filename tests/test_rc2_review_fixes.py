@@ -172,9 +172,7 @@ def test_a_reload_keeps_an_edit_that_is_waiting_to_save(qapp, tmp_path, monkeypa
         saved = Settings.load(tmp_path / 'Spindle')
         assert saved.max_queue == 19 and saved.background_delivery_alpha is True
     finally:
-        w.session.shutdown()
-        w.thumbs.stop()
-        w.store.close()
+        w.shutdown()
         w.deleteLater()
 
 
@@ -200,7 +198,5 @@ def test_an_edit_whose_save_failed_is_written_on_the_next_save(qapp, tmp_path, m
         page._retry_save()                                         # the retry Spindle schedules
         assert Settings.load(tmp_path / 'Spindle').max_queue == 23
     finally:
-        w.session.shutdown()
-        w.thumbs.stop()
-        w.store.close()
+        w.shutdown()
         w.deleteLater()

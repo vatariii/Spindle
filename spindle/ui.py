@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import sys
 import threading
@@ -15,7 +16,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import (QAbstractAnimation, QCoreApplication, QEvent, QObject, QPointF, QRectF, QTimer, QUrl, Qt,
+                            Signal)
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout, QMainWindow, QMenu,
                                QStackedWidget, QSystemTrayIcon, QWidget)
@@ -46,6 +48,8 @@ from .gui.settings_page import SettingsPage
 from .gui.studio import StudioPage
 from .gui.system import dark_title_bar, set_app_user_model_id
 from .gui.widgets import stylesheet
+
+log = logging.getLogger(__name__)
 
 DELIVERY_WORDS = ('playing next', 'play next', 'apple music', 'request #', 'queue', 'delivery', 'search')
 
@@ -129,6 +133,17 @@ class SpindleWindow(QMainWindow):
 
     def __init__(self, *, start_services: bool = True, prefs_dir: Path | None = None, services=None):
         super().__init__()
+        self._shut_down = False
+        self._workers: list[threading.Thread] = []      # threads that may use the request database
+        self._owns_store = False
+        try:
+            self._construct(start_services, prefs_dir, services)
+        except BaseException:
+            self.shutdown()         # what was already started or opened does not outlive the failure
+            self.deleteLater()
+            raise
+
+    def _construct(self, start_services, prefs_dir, services):
         self._services = services
         self.preview_label = getattr(services, 'preview_label', None) or None
         self.preview_short = getattr(services, 'preview_short', None) or None
@@ -145,7 +160,10 @@ class SpindleWindow(QMainWindow):
         self.bus = Bus()
         given = (lambda name: getattr(services, name, None)) if services is not None else (lambda name: None)
         self.settings = given('settings') or Settings.load()
-        self.store = given('store') or QueueStore(data_dir() / 'requests.db')
+        self.store = given('store')
+        if self.store is None:
+            self.store = QueueStore(data_dir() / 'requests.db')
+            self._owns_store = True
         self.native_queue = given('native_queue') or NativeQueueBridge()
         self.native_queue.allow_focus_handoff = self.settings.effective_focus_handoff
         self.native_queue.protect_foreground = self.settings.protect_foreground
@@ -1014,7 +1032,14 @@ class SpindleWindow(QMainWindow):
     # ================================================================== original handlers
 
     def start_monitor(self):
-        threading.Thread(target=lambda: asyncio.run(self.monitor.run()), daemon=True, name='AppleMedia').start()
+        self.start_worker(lambda: asyncio.run(self.monitor.run()), 'AppleMedia')
+
+    def start_worker(self, target, name: str) -> None:
+        """Run ``target`` on a thread of its own that may use the request database: shutdown leaves the
+        database open while one is running. Interface thread only."""
+        thread = threading.Thread(target=target, daemon=True, name=name)
+        thread.start()
+        self._workers = [t for t in self._workers if t.is_alive()] + [thread]
 
     def _from_active_provider(self, track) -> bool:
         """A song reported for a provider that is no longer active (a late answer from before a
@@ -1031,6 +1056,8 @@ class SpindleWindow(QMainWindow):
     def on_media(self, track, session=None):
         """The media monitor's report (its thread). ``session`` is the provider session it was read
         from, when the monitor follows sessions (the developer preview)."""
+        if self._shut_down:
+            return                  # a read that was already out when Spindle closed
         if self._stale(session) or not self._from_active_provider(track) or self._left_behind(track):
             return
         self.engine.set_current(track)
@@ -1808,7 +1835,7 @@ class SpindleWindow(QMainWindow):
             except Exception as exc:
                 result = f'Could not complete request: {exc}'
             self.bus.local_result.emit(result or 'Could not process that request.', raw)
-        threading.Thread(target=work, daemon=True).start()
+        self.start_worker(work, 'Request box')
 
     def local_done(self, response, submitted=''):
         """A request from the box finished. Saved: the box is cleared, but only if nothing was typed in
@@ -1949,6 +1976,8 @@ class SpindleWindow(QMainWindow):
         self.refresh_queue()
 
     def connect_twitch(self):
+        if self._shut_down:
+            return                  # a Channel Points answer that came late asks for a reconnect
         if self._services is not None and getattr(self._services, 'twitch', True) is False:
             self.log('Twitch chat is not connected in this window.')
             return
@@ -1976,7 +2005,7 @@ class SpindleWindow(QMainWindow):
                               extra_scopes=scope_for(managed) if (points is not None or allow) else '',
                               ask_extra_scopes=allow)
         self.twitch = client
-        threading.Thread(target=lambda: asyncio.run(client.run()), daemon=True, name='Twitch').start()
+        self.start_worker(lambda: asyncio.run(client.run()), 'Twitch')
 
     def reconnect_twitch(self, allow_points: bool = False) -> None:
         """Leave chat and connect again with the saved login, so a Channel Points change applies now.
@@ -2066,27 +2095,103 @@ class SpindleWindow(QMainWindow):
         dialog.open()
 
     def closeEvent(self, event):
-        self.settings_page.flush()      # a settings edit still waiting to save is kept
-        self.settings_page.updates.stop()
-        self.export_feed.shutdown()     # local export files are blanked ("stopped"), never left half-written
-        self._monitor_start.stop()      # closed before the player was ever watched: do not start now
-        self.monitor.stop()
-        if self.music is not None:
-            self.music.close()
-        self.auto_queue.stop()
-        self.native_queue.shutdown()    # calls that never started are cancelled, never sent
-        if self.twitch: self.twitch.stop()
-        for window in (self.listen_window, self.mini_window, self.micro_window):
-            if window is not None:
-                window.close()
-        self.session.shutdown()
-        self.thumbs.stop()
-        self.history.close()            # the interface's read-only view; the store stays open
-        if self.tray is not None:
-            self.tray.hide()
-        # Threads are daemonic. Avoid closing SQLite while a chat command may still be active.
+        self.shutdown()
         super().closeEvent(event)
         QApplication.instance().quit() if QApplication.instance() else None
+
+    def shutdown(self) -> bool:
+        """Stop everything this window started and let go of it. Safe to call again, and on a window that
+        was only partly built. It never quits the application: that is closeEvent's.
+
+        Returns whether the request database is no longer in use. A worker thread cannot be stopped
+        from outside (Twitch may take seconds to answer the call it is in), and its last write must
+        not find the database closed, so while one is still running the database stays open and False
+        is returned; calling again later closes it. Waits only for the export's last write (1.5 s),
+        the delivery worker (2 s) and the cover lookup (1 s), each at most."""
+        if not self._shut_down:
+            self._shut_down = True
+            self._stop_everything()
+        return self._close_store()
+
+    def _stop_everything(self) -> None:
+        part = self.__dict__.get        # None for a part a failed start never made
+
+        def stop(what, name, action):
+            """One part. If it fails, the others are still stopped."""
+            thing = part(name)
+            if thing is not None:
+                try:
+                    action(thing)
+                except Exception:
+                    log.exception('Closing: %s did not stop cleanly.', what)
+
+        stop('settings', 'settings_page', lambda page: page.flush())    # an edit still waiting to save is kept
+        stop('the update check', 'settings_page', lambda page: page.updates.stop())
+        stop('requests', 'engine', lambda engine: engine.close())       # nothing new is taken or answered
+        # Local export files are blanked ("stopped"), never left half-written.
+        stop('local export', 'export_feed', lambda feed: feed.shutdown())
+        stop('Twitch', 'twitch', lambda client: client.stop())
+        stop('the delayed start of the monitor', '_monitor_start', lambda timer: timer.stop())
+        stop('the media monitor', 'monitor', lambda monitor: monitor.stop())
+        stop('Spotify', 'music', lambda music: music.close())
+        # Calls that never started are cancelled, never sent. The delivery worker is told first, so it
+        # takes no other request, and waited for after, so it can record how its last one ended.
+        stop('delivery', 'auto_queue', lambda worker: worker.stop_event.set())
+        stop('Apple Music calls', 'native_queue', lambda bridge: bridge.shutdown())
+        stop('delivery', 'auto_queue', lambda worker: worker.stop())
+        stop('what was still on its way', 'bus', lambda _bus: self._detach())
+        # Windows of their own: Qt does not delete them with this one, and each refers back to it.
+        for name in ('listen_window', 'mini_window', 'micro_window'):
+            stop('a compact window', name,
+                 lambda window: (window.cover.release(), window.close(), window.deleteLater()))
+            setattr(self, name, None)
+        stop('row covers', 'thumbs', lambda thumbs: thumbs.stop())
+        stop('artwork', 'session', lambda session: session.shutdown())
+        stop('history', 'history', lambda history: history.close())     # the interface's read-only view
+        stop('the tray icon', 'tray', lambda tray: tray.hide())
+        stop('the tray menu', '_tray_menu', lambda menu: menu.deleteLater())    # also a window of its own
+
+    def _detach(self) -> None:
+        """Nothing that arrives late touches the window: its timers, the signals worker threads use and
+        their calls already on the way, and its place on lists that may outlive it."""
+        timers = self.findChildren(QTimer)
+        for timer in timers:
+            timer.stop()
+            timer.blockSignals(True)        # started again by a late change, it still does nothing
+        for animation in self.findChildren(QAbstractAnimation):
+            animation.stop()
+        crossed = [self.__dict__.get(name)
+                   for name in ('bus', 'music', 'session', 'thumbs', 'points_feed', 'export_feed')]
+        for source in crossed:
+            if source is not None:
+                source.blockSignals(True)
+        for receiver in (self, *crossed, *timers):
+            if receiver is not None:
+                QCoreApplication.removePostedEvents(receiver, QEvent.Type.MetaCall.value)
+        if self.__dict__.get('points_feed') is not None:
+            self.points_feed.stop()
+        runtime, page = self.__dict__.get('runtime'), self.__dict__.get('settings_page')
+        if runtime is not None and self._provider_listener in runtime.listeners:
+            runtime.listeners.remove(self._provider_listener)
+        listeners = self.blocklist.listeners if page is not None else []
+        if page is not None and page.blocklist_section._changed_elsewhere in listeners:
+            listeners.remove(page.blocklist_section._changed_elsewhere)
+
+    def _close_store(self) -> bool:
+        store = self.__dict__.get('store')
+        if store is None:
+            return True
+        delivery, bridge = self.__dict__.get('auto_queue'), self.__dict__.get('native_queue')
+        threads = [*self._workers, getattr(delivery, 'thread', None),
+                   getattr(self.__dict__.get('monitor'), '_thread', None),
+                   *(getattr(bridge, 'workers', list)() if bridge is not None else ())]
+        busy = sorted({t.name for t in threads if t is not None and t.is_alive()})
+        if busy:
+            log.info('The request database is left open: %s may still use it.', ', '.join(busy))
+            return False
+        if self._owns_store:
+            store.close()
+        return True
 
     # ================================================================== signals and numbers
 
@@ -2150,6 +2255,8 @@ class SpindleWindow(QMainWindow):
     # ================================================================== windows
 
     def show_dashboard(self):
+        if self._shut_down:
+            return
         for window in (self.mini_window, self.micro_window):
             if window is not None and window.isVisible():
                 window.hide()
@@ -2161,6 +2268,8 @@ class SpindleWindow(QMainWindow):
         self.activateWindow()
 
     def open_listen(self):
+        if self._shut_down:
+            return
         if self.listen_window is None:
             self.listen_window = ListenWindow(self)
             self.listen_window.closed.connect(lambda: QTimer.singleShot(0, self._update_occlusion))
@@ -2192,6 +2301,8 @@ class SpindleWindow(QMainWindow):
         return self.micro_window
 
     def open_mini(self):
+        if self._shut_down:
+            return
         if self.micro_window is not None:
             self.micro_window.hide()
         self._style_container(self._compact('mini'))
@@ -2201,6 +2312,8 @@ class SpindleWindow(QMainWindow):
             self.update_details(self.details)
 
     def open_micro(self):
+        if self._shut_down:
+            return
         if self.mini_window is not None:
             self.mini_window.hide()
         self._style_container(self._compact('micro'))
@@ -2321,4 +2434,6 @@ def launch() -> int:
     _listen_for_second_launch(window)
     window.show()
     support_bundle.record_timing('startup_seconds', time.perf_counter() - started)
-    return app.exec()
+    code = app.exec()
+    window.shutdown()       # normally done when the window closed: this closes the database once no worker uses it
+    return code

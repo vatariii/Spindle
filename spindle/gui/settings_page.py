@@ -400,6 +400,8 @@ class SettingsPage(QWidget):
         self._unsaved = False
         self._save_timer = QTimer(self, singleShot=True, interval=700)
         self._save_timer.timeout.connect(self._save)
+        self._retry_timer = QTimer(self, singleShot=True, interval=5000)     # the page's own: it ends with the window
+        self._retry_timer.timeout.connect(self._retry_save)
         self._note_timer = QTimer(self, singleShot=True, interval=2500)
         self._note_timer.timeout.connect(lambda: self.saved_note.setText('Changes are saved automatically.'))
         right.addSpacing(16)
@@ -447,7 +449,7 @@ class SettingsPage(QWidget):
             except OSError:
                 # Applied now, written later: Spindle tries again shortly and on close.
                 self._unsaved = True
-                QTimer.singleShot(5000, self._retry_save)
+                self._retry_timer.start()
                 self.saved_note.setText('Could not save to disk yet; Spindle will try again.')
                 self._note_timer.start()
                 self.saved.emit()     # apply them anyway, as the dialog's Save would have

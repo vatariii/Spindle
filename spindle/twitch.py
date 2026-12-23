@@ -262,10 +262,12 @@ class TwitchClient:
                 self.on_status('Stored Twitch login expired. Please authorize again.')
 
         # Device Code Flow, supported for registered Twitch PUBLIC client apps.
+        self._still_wanted()
         details = self._request('POST', 'https://id.twitch.tv/oauth2/device', session=self._http(), data={
             'client_id': self.client_id, 'scopes': scopes,
         })
         code, url = details['user_code'], details['verification_uri']
+        self._still_wanted()                # stopped while Twitch answered: no code, and no browser, is opened
         self.on_device_code(code, url)
         self.on_status(f'Authorize Twitch in your browser. Your code is {code}.')
         webbrowser.open(url)
@@ -273,6 +275,7 @@ class TwitchClient:
         interval = max(5, int(details.get('interval', 5)))
         while self.running and time.monotonic() < deadline:
             time.sleep(interval)
+            self._still_wanted()            # stopped while waiting: Twitch is not asked for a login any more
             try:
                 data = self._request('POST', _TOKEN_URL, session=self._http(), data={
                     'client_id': self.client_id,
@@ -295,6 +298,10 @@ class TwitchClient:
             self.granted_scopes = self._token_scopes()
             return
         raise TwitchError('Twitch authorization timed out or was canceled.')
+
+    def _still_wanted(self):
+        if self._stopped:
+            raise TwitchError('Twitch authorization was canceled.')
 
     def _token_scopes(self):
         """The scopes a token response lists (Twitch sends them as 'scope'), or None if it does not."""

@@ -1231,13 +1231,7 @@ def wait_for(app, condition, seconds=10):
 
 
 def _close(window):
-    for child in (window.mini_window, window.micro_window, window.listen_window):
-        if child is not None:
-            child.close()
-    window.session.shutdown()
-    window.thumbs.stop()
-    if window.tray is not None:
-        window.tray.hide()
+    window.shutdown()
     window.hide()
 
 

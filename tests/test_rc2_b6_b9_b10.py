@@ -221,9 +221,7 @@ def test_the_settings_page_saves_only_what_was_edited(qapp, tmp_path, monkeypatc
         assert saved.max_queue == 17 and saved.requests_enabled is False
         assert w.settings.requests_enabled is False
     finally:
-        w.session.shutdown()
-        w.thumbs.stop()
-        w.store.close()
+        w.shutdown()
         w.deleteLater()
 
 
