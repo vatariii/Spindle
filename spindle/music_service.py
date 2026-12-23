@@ -355,6 +355,8 @@ class MusicService(QObject):
                 raise
             return (f'Spindle could not delete the Spotify requests ({type(exc).__name__}). Nothing was changed: '
                     'you are still signed in. Try again.')
+        window.forget_spotify_words()
+        self.session.feed.forget()
         unlinked = done['unlinked']
         from .providers.spotify.tokens import Cleared
         self._note_cleared(account.client_id, gone=unlinked.stored is not Cleared.FAILED)

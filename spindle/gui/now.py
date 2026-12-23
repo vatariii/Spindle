@@ -1081,10 +1081,11 @@ class NowPage(QWidget):
 
     ACTIVITY_LINES = 4
 
-    def set_activity(self, entries, seen: bool = True):
-        """The latest entries. The setup guide and the notes hear of each one at once."""
+    def set_activity(self, entries, seen: bool = True, new: bool = True):
+        """The latest entries. The setup guide and the notes hear of each one at once. ``new``: False when
+        entries only went away, so an old one is not told to them again."""
         shown = list(entries[:self.ACTIVITY_LINES])
-        if shown:
+        if shown and new:
             self._changed(shown[0][1])
         if seen:
             self._activity_unseen = None
@@ -1111,8 +1112,7 @@ class NowPage(QWidget):
                 self._activity_lines.append(line)
         self._activity_empty.setVisible(not shown)
         for n, line in enumerate(self._activity_lines):
-            if n < len(shown):
-                line.set_entry(*shown[n])
+            line.set_entry(*(shown[n] if n < len(shown) else ('', '', '')))     # hidden: keeps no words
             line.setVisible(n < len(shown))
 
     def set_numbers(self, confirmed, requesters, minutes, delivered_caption='songs delivered and confirmed'):

@@ -1525,14 +1525,19 @@ class StudioPage(QWidget):
         self.chat.model_.set_entries(chat[:20])
         self._refresh_delivery()
 
+    def lines_deleted(self):
+        """Replies and delivery steps were deleted: no list or row keeps their words, on screen or not."""
+        for chat in (self.chat, self.chat_full):
+            chat.model_.set_entries(chat.model_.entries)
+        self._refresh_delivery()
+
     def _refresh_delivery(self):
         ctx = self.ctx
         self.mode.setText(ctx.delivery_mode_text())
         steps = ctx.delivery_steps()[:len(self.step_rows)]
         self.steps_empty.setVisible(not steps)
         for i, row in enumerate(self.step_rows):
-            if i < len(steps):
-                row.set_step(*steps[i])
+            row.set_step(*(steps[i] if i < len(steps) else ('', '', '')))       # hidden: keeps no words
             row.setVisible(i < len(steps))
         rules = list(ctx.rules_summary())
         if rules == getattr(self, '_rules_shown', None):

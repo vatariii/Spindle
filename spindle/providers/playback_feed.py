@@ -109,6 +109,11 @@ class PlaybackFeed:
                 pass
         return observation
 
+    def forget(self) -> None:
+        """Drop the observations still kept: they name what was playing (Spotify's data is deleted)."""
+        with self._lock:
+            self._pending.clear()
+
     # The worker -------------------------------------------------------------------------------
     def listen(self, wake: Callable[[], None]) -> None:
         with self._lock:

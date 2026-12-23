@@ -81,6 +81,7 @@ class AutoQueueService:
         # Read through the module so tests that replace time.monotonic still apply.
         self.clock = clock or (lambda: time.monotonic())
         self._stepping = False          # run_once(): never block the caller
+        self.spotify_since = None       # when this step for Spotify began (see models.Said), None for any other
         self._generation = 0
         self._attempt_lock = threading.Lock()
         self._sample = None             # append providers: the last playback read (occurrence.Sample)
@@ -377,8 +378,10 @@ class AutoQueueService:
         # Local only (one indexed read a minute): accepted requests of any append-only provider,
         # active or not, leave the live list on time even while that provider is unreachable.
         self._sweep_accepted()
-        if self.session is not None and not self.session.is_apple:
-            self._append_step(self.session)
+        session = self.session
+        self.spotify_since = time.perf_counter() if session is not None and session.is_spotify else None
+        if session is not None and not session.is_apple:
+            self._append_step(session)
             return
 
         # Durable state survives restarts, crashes and external UIA timeouts.

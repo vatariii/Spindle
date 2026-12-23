@@ -11,7 +11,7 @@ from threading import Lock, RLock
 from .catalog import (Catalog, CatalogError, CatalogUnavailable, MAX_LINK_CHARS, MAX_REQUEST_CHARS, norm,
                       split_clean_request, is_song_url, apple_song_id)
 from .matching import VARIANT_CHOSEN_AT_DELIVERY, admission_refusal, explicit_policy
-from .models import Track
+from .models import Said, Track
 from .policy import Blocklist, BlocklistError, credited_names, id_key, normalize, song_key
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
@@ -47,7 +47,7 @@ def request_words(text: str) -> str:
     return ''.join(rest) if first.casefold() in REQUEST_COMMANDS else text
 
 
-class Reply(str):
+class Reply(Said):
     """A chat reply that also says, without parsing its text, whether a request was saved
     (``request_id``) or turned away only because nobody knows whether the stream is live
     (``live_unknown``). Behaves as the plain text everywhere else."""
@@ -58,6 +58,17 @@ class Reply(str):
         reply = super().__new__(cls, text)
         reply.request_id = request_id
         return reply
+
+
+def _names_songs(message: str, is_moderator: bool) -> bool:
+    """Whether the answer to this command can name a song. Requests turned on or off, and an artist or a
+    viewer blocked, are decisions: they name nothing from a catalog."""
+    command, *rest = message.casefold().split() or ['']
+    if command in ('!block', '!unblock'):
+        return rest[:1] == ['song']
+    if command in ('!sr', '!request'):
+        return not (is_moderator and rest in (['on'], ['off']))
+    return command in ('!song', '!np', '!queue', '!remove')
 
 
 def _a(name: str) -> str:
@@ -146,7 +157,17 @@ class CommandEngine:
 
     def handle(self, user_id: str, user_name: str, message: str,
                is_moderator=False, is_broadcaster=False, roles=()) -> str | None:
-        """``roles``: the viewer's Twitch roles from the badges Twitch sent ('subscriber', 'vip')."""
+        """``roles``: the viewer's Twitch roles from the badges Twitch sent ('subscriber', 'vip').
+        An answer that may name a song of Spotify's says so (``Said.spotify_since``)."""
+        began, session = time.perf_counter(), self.session
+        reply = self._answer(user_id, user_name, message, is_moderator, is_broadcaster, roles)
+        # The service can change in the middle of a command: either may have been asked for the song.
+        if reply and (session.is_spotify or self.session.is_spotify) and _names_songs(message, is_moderator):
+            reply = reply if isinstance(reply, Reply) else Reply(reply)
+            reply.spotify_since = began
+        return reply
+
+    def _answer(self, user_id: str, user_name: str, message: str, is_moderator, is_broadcaster, roles) -> str | None:
         message = message.strip()
         match = re.match(r'^(!\S+)(?:\s+(.*))?$', message, re.DOTALL)
         if not match or self.closed:

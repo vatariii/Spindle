@@ -3,6 +3,18 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 
+class Said(str):
+    """A line for the window's logs that knows whether it may name a song of Spotify's: ``spotify_since``
+    is when the work it tells of began (time.perf_counter()), None for every other line. "Disconnect and
+    delete" removes such lines by it, those that arrive late included. Behaves as the plain text."""
+    spotify_since = None
+
+    def __new__(cls, text: str, spotify_since=None):
+        said = super().__new__(cls, text)
+        said.spotify_since = spotify_since
+        return said
+
+
 @dataclass(frozen=True)
 class Track:
     title: str

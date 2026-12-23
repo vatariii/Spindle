@@ -21,6 +21,8 @@ import keyring.errors
 import requests
 import websockets
 
+from .models import Said
+
 SCOPES = 'user:read:chat user:write:chat'
 KEYRING_SERVICE = 'Spindle Twitch'
 # Reconnect waits after a dropped connection: 5 s, doubling to at most 2 minutes,
@@ -492,7 +494,7 @@ class TwitchClient:
             if isinstance(exc, TwitchLoginRevoked):
                 raise                       # the worker stops the client: nothing else can work
         else:
-            self.on_message(f'Replied to @{sender_name}: {response}')
+            self.on_message(Said(f'Replied to @{sender_name}: {response}', getattr(response, 'spotify_since', None)))
 
     async def _pause(self, seconds):
         """Wait before reconnecting; returns early once stop() is called."""

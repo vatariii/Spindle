@@ -24,6 +24,8 @@ Spindle uses the second permission only to add songs to your queue. It never sta
 | Songs requested while Spotify is in use: title, artist, album, length, Spotify track ID and link, the viewer's Twitch name and ID, the sign-in id it was taken under, and what happened to the request | Spindle's request database | Deleted 5 days after the request finishes, or at once with **Disconnect and delete** |
 | Covers of songs | Memory only | Until Spindle closes, you switch to Apple Music, you sign in to Spotify again, or you disconnect |
 | What is playing now | Memory only | Replaced every few seconds |
+| Lines that can name those songs: what Activity and Studio say about a Spotify request, and Spindle's replies in Studio's chat | Memory only | Until Spindle closes, for 5 days, or until **Disconnect and delete** |
+| Songs you or your moderators blocked while Spotify was in use: title, artist and Spotify track ID | Spindle's blocklist file | Until you remove them from the blocklist. They are your rules, so **Disconnect and delete** leaves them |
 
 Spindle doesn't keep Spotify's own error messages, the contents of your Spotify queue, or anything about the songs you play yourself beyond the song currently on screen.
 
@@ -45,7 +47,8 @@ Spindle doesn't keep Spotify's own error messages, the contents of your Spotify 
 1. signs you out of Spotify;
 2. deletes the saved sign-in from Windows Credential Manager and checks it is gone;
 3. deletes every Spotify request from Spindle's database and from Spindle's backup copies, then compacts the database so the deleted rows don't linger in the file;
-4. drops every Spotify cover Spindle holds: its cover cache, the request rows, the Now page, Studio, Listen and the mini and micro players. A cover still downloading when you disconnect is thrown away when it arrives.
+4. drops every Spotify cover Spindle holds: its cover cache, the request rows, the Now page, Studio, Listen and the mini and micro players. A cover still downloading when you disconnect is thrown away when it arrives;
+5. removes every line that can name a Spotify song from Activity, Studio's delivery steps and Spindle's replies in Studio's chat. A line still on its way is dropped. What viewers typed in chat stays, and so do lines about Apple Music, Twitch, settings and your own decisions. Stats counts again without the deleted requests.
 
 All of this happens in one step: no Spotify request can be taken from chat or sent to Spotify while it runs. If Windows Credential Manager refuses to delete the saved sign-in, the requests are still deleted, Spindle never uses that sign-in again, and it tries to delete it each time it starts.
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -67,16 +68,20 @@ def count(image, colour, tolerance=24) -> int:
 def drain(until, timeout=10.0) -> bool:
     """Run the event loop until ``until()`` is true, for at most ``timeout`` seconds."""
     from PySide6.QtCore import QEventLoop, QTimer
-    if until():
-        return True
-    loop = QEventLoop()
-    look = QTimer(interval=2)
-    look.timeout.connect(lambda: until() and loop.quit())
-    look.start()
-    QTimer.singleShot(int(timeout * 1000), loop, loop.quit)
-    loop.exec()
-    look.stop()
-    return bool(until())
+    end = time.monotonic() + timeout
+    while not until():
+        # Again when it was true for a moment only: the pass that saw it can still start another redraw.
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        loop = QEventLoop()
+        look = QTimer(interval=2)
+        look.timeout.connect(lambda: until() and loop.quit())
+        look.start()
+        QTimer.singleShot(int(left * 1000) + 1, loop, loop.quit)
+        loop.exec()
+        look.stop()
+    return True
 
 
 def flush(w):

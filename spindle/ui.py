@@ -27,9 +27,10 @@ from .media_monitor import PlaybackMonitor
 from .auto_queue import AutoQueueService
 from .catalog import Catalog
 from .commands import CommandEngine
+from .models import Said
 from .native_queue import NativeQueueBridge
 from .providers.session import ProviderSession, ensure_usable
-from .queue_store import QueueStore, StoreMigrationError
+from .queue_store import SPOTIFY_RETENTION_DAYS, QueueStore, StoreMigrationError
 from .settings import Settings, data_dir
 from . import support_bundle
 from .policy import Blocklist
@@ -63,12 +64,12 @@ class Bus(QObject):
     # the window applies them: a provider switch's generation, and the provider session a song or
     # its details were read from (None in a normal Apple Music run, where nothing ever switches).
     provider = Signal(object, object)       # (session, generation)
-    status = Signal(str)
+    status = Signal(object)                 # a line of text (models.Said when it is about a Spotify request)
     track = Signal(object, object)          # (track, session it was read from)
     details = Signal(object, object)        # (details, session they were read from)
     health = Signal(object)                 # the delivery worker's diagnostics changed (session concerned)
     queue_changed = Signal()
-    chat = Signal(str)
+    chat = Signal(object)                   # the same, from chat
     twitch_status = Signal(object, str)     # (the Twitch client it is from, its line)
     device_code = Signal(object, str, str)  # (the Twitch client that asks, code, address)
     local_result = Signal(object, str)     # (the engine's reply, the text that was submitted)
@@ -191,7 +192,7 @@ class SpindleWindow(QMainWindow):
         self.auto_queue = AutoQueueService(
             self.store, self.native_queue,
             lambda: self.settings.native_queue_enabled,
-            on_status=self.bus.status.emit,
+            on_status=self._delivery_line,
             on_change=self.bus.queue_changed.emit,
             on_health=self.bus.health.emit,
             alpha_enabled=lambda: self.settings.effective_background_alpha,
@@ -248,6 +249,7 @@ class SpindleWindow(QMainWindow):
         self.entries: list[tuple[str, str, str]] = []      # (HH:MM, message, kind), newest first
         self.chat_log: list[dict] = []
         self.delivery_log: list[tuple[str, str, str]] = []
+        self._spotify_words_gone = float('-inf')    # see forget_spotify_words
         self.twitch_state = 'offline'
         self.twitch_connected_at = None
         self.track = None
@@ -563,8 +565,13 @@ class SpindleWindow(QMainWindow):
 
     def _fill_tray_recovery(self):
         from .gui.modes import fill_recovery_menu
-        self._tray_recovery.clear()
+        self._clear_tray_recovery()
         fill_recovery_menu(self._tray_recovery, self)
+
+    def _clear_tray_recovery(self):
+        for request in self._tray_recovery.findChildren(QMenu):     # clear() leaves these alive, with their words
+            request.deleteLater()
+        self._tray_recovery.clear()
 
     def _fill_tray_song(self):
         from .gui.modes import provider_name
@@ -1254,7 +1261,44 @@ class SpindleWindow(QMainWindow):
         self.now_page.hero.progress.set_caption(caption)
         self.export_feed.changed()
 
+    def _delivery_line(self, message: str):
+        """A line from the delivery worker (its thread), marked when it comes from a step for Spotify."""
+        self.bus.status.emit(Said(message, self.auto_queue.spotify_since))
+
+    def _words_gone(self, line) -> bool:
+        """The line may name a song of Spotify's, and is from before those were deleted."""
+        since = getattr(line, 'spotify_since', None)
+        return since is not None and since <= self._spotify_words_gone
+
+    def forget_spotify_words(self, before: float | None = None):
+        """Spotify requests were deleted: so are the lines in memory that can name their songs (Activity,
+        Studio's delivery steps, Spindle's replies in chat, the answer under the request box, the tray's
+        menus), from the lists and from every page, on screen or not. One that is still on its way is
+        dropped when it arrives (_words_gone). What viewers typed stays, and so does every other line.
+        ``before`` (time.perf_counter()): only lines from up to then; all of them without it."""
+        self._spotify_words_gone = max(self._spotify_words_gone, time.perf_counter() if before is None else before)
+        self.entries[:] = [e for e in self.entries if not self._words_gone(e[1])]
+        self.delivery_log[:] = [e for e in self.delivery_log if not self._words_gone(e[1])]
+        self.activity = [line for line in self.activity if not self._words_gone(line)]
+        for e in self.chat_log:
+            if self._words_gone(e['reply']):
+                e['reply'] = ''
+        if self._words_gone(self._feedback_line):
+            self._feedback_line = ''
+            self.local_feedback.setText('')
+            self.local_feedback.setVisible(False)
+        if self.tray is not None:           # both are filled again each time the menu opens
+            self._clear_tray_recovery()
+            self._tray_song.setData('')
+        self.now_page.set_activity(self.entries, new=False)
+        self.activity_page.refresh()
+        self.studio_page.lines_deleted()
+        if self.stats_page.artists.items:   # it counts artists, and is otherwise only read when it is opened
+            self.stats_page.refresh()
+
     def on_status(self, message: str):
+        if self._words_gone(message):
+            return                          # said before Spotify's data was deleted
         self.log(message)
         lower = message.lower()
         request_id = self.reasons.observe(message)
@@ -1299,7 +1343,10 @@ class SpindleWindow(QMainWindow):
             self.show_code(code, url)
 
     def log(self, message: str):
-        entry = datetime.now().strftime('%H:%M') + '   ' + message
+        if self._words_gone(message):
+            return
+        since = getattr(message, 'spotify_since', None)
+        entry = Said(datetime.now().strftime('%H:%M') + '   ' + message, since)
         self.activity.insert(0, entry)
         self.activity = self.activity[:7]
         when = datetime.now().strftime('%H:%M')
@@ -1311,7 +1358,7 @@ class SpindleWindow(QMainWindow):
             who, reply = message[len('Replied to @'):].split(': ', 1)
             for e in self.chat_log:
                 if e['who'] == who and not e['reply']:
-                    e['reply'] = reply
+                    e['reply'] = Said(reply, since)
                     break
             self._refresh_page_soon()
             return    # the reply is shown under its chat line, not as separate activity
@@ -1702,7 +1749,10 @@ class SpindleWindow(QMainWindow):
                 window.refresh()                     # hidden ones too: Listen's next-up thumbnail
 
     def _prune_spotify(self):
-        if self.music is not None and self.music.prune():
+        pruned = self.music is not None and self.music.prune()
+        # The lines about requests finished that long ago are at least as old.
+        self.forget_spotify_words(time.perf_counter() - SPOTIFY_RETENTION_DAYS * 86400)
+        if pruned:
             self.refresh_queue(unseen_too=True)
 
     def switch_provider(self, target):
@@ -1894,6 +1944,7 @@ class SpindleWindow(QMainWindow):
         self.add_local()
 
     LOCAL_FEEDBACK_MS = 9000
+    _feedback_line = ''             # what the line under the request box says
 
     def _show_local_feedback(self, message, *, hide_after=True):
         """The line under the request box. One timer for every message, restarted each time, so an
@@ -1904,6 +1955,7 @@ class SpindleWindow(QMainWindow):
             timer.timeout.connect(lambda: self.local_feedback.setVisible(False))
         timer.stop()
         self.local_feedback.setVisible(True)
+        self._feedback_line = message
         self.local_feedback.setText(message)
         if hide_after:
             timer.start(self.LOCAL_FEEDBACK_MS)
@@ -1945,7 +1997,9 @@ class SpindleWindow(QMainWindow):
         failed: the text stays to fix and retry."""
         self._local_busy = False
         self.add_button.setEnabled(True)
-        message = str(response)
+        if self._words_gone(response):
+            response = 'Spotify was disconnected meanwhile. Please send your request again.'
+        message = response if isinstance(response, str) else str(response)
         self._show_local_feedback(message)
         self.log(message)
         saved = getattr(response, 'request_id', None) is not None
