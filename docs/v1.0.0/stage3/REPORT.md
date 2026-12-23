@@ -4,8 +4,8 @@ Stage 3 is the last round of corrections before Spindle 1.0.0 is offered for rel
 round 2 audit, builds the package and the installer, and prepares the owner's own checks.
 
 - Base: `1f721c2edd838f3e8b7853d54c86336f7308783a`, the accepted Stage 2.
-- Branch: `feature/v1.0.0-stage3`. This report describes the source up to `0775043`.
-- Version in the source: `1.0.0.dev3`.
+- Branch: `feature/v1.0.0-stage3`. This report describes the source up to `9c69db9`.
+- Version in the source: `1.0.0`.
 
 **What this document cannot say.** A file in the source cannot name the commit that contains it, or
 the hash of a package built from it. It also cannot report a run that happened after it was written.
@@ -220,7 +220,7 @@ next change.
 ## Findings F-01 to F-18
 
 "Verified unchanged" means that the code the finding names did not change between the base and
-`0775043`, and that its tests are still there. It does not mean the finding was tried again live.
+`9c69db9`, and that its tests are still there. It does not mean the finding was tried again live.
 
 | Item | Disposition | Code | Regression tests | Remaining risk |
 | :-- | :-- | :-- | :-- | :-- |
@@ -232,7 +232,7 @@ next change.
 | F-06 Refused switch keeps its reason | verified unchanged | `gui/music_settings.py` `_hold_note`, `_still_refused` | `test_a_refused_switch_keeps_its_reason_until_the_state_changes`, `test_refusal_and_disconnect_notes_persist_through_refreshes` | None known |
 | F-07 Bounded Twitch commands | fixed earlier; same file changed for D-06 | `twitch.py` bounded queue | `test_a_slow_search_never_stops_reading_and_replies_keep_their_order`, `test_a_full_queue_drops_the_command_says_so_and_never_answers_it` | Not tried with a real busy chat |
 | F-08 One playback reader | fixed earlier; now starts after the window and stamps the sign-in | `media_monitor.py` `PlaybackMonitor`; `providers/playback_feed.py` | `test_one_playback_read_per_cycle_serves_the_window_and_the_worker`, `test_idle_reads_every_15_seconds_and_active_every_4`, `test_the_player_is_watched_after_the_window_is_up` | Read rate with a real account: owner check |
-| F-09 Deletion and clean-up | storage code verified unchanged; its worker now counts at close | `queue_store.py` `delete_provider`, `compact`; `music_service.py` `disconnect_and_delete` | `test_the_window_compacts_off_the_interface_thread_and_reports_when_done`, `test_disconnect_and_delete_is_one_step_with_intake_and_delivery` | Not tried with a real sign-in |
+| F-09 Deletion and clean-up | storage code verified unchanged; its worker now counts at close, and the lists in memory are emptied too | `queue_store.py` `delete_provider`, `compact`; `music_service.py` `disconnect_and_delete` | `test_the_window_compacts_off_the_interface_thread_and_reports_when_done`, `test_disconnect_and_delete_is_one_step_with_intake_and_delivery` | Not tried with a real sign-in |
 | F-10 One Spotify loop across switches | verified unchanged | `media_monitor.py` `_ensure_loop`, `_spotify_loop` | `test_rapid_switches_leave_exactly_one_loop_that_resumes_and_stop_ends_it` | None known |
 | F-11 Nothing claimed while signed out | verified unchanged | `auto_queue.py` `_not_signed_in`, `_wait_for_sign_in` | `test_signed_out_nothing_is_claimed_sent_or_counted_and_it_is_said_once` | None known |
 | F-12 Service named, link back | fixed earlier; **owner check** | `gui/data.py` `safe_link`; `gui/modes.py` `ProviderCredit`; `gui/dialogs.py` `AboutDialog` | `test_only_a_canonical_spotify_track_page_is_built`, `test_every_player_names_the_service_and_links_back_to_the_song` | Look on a real display. Terms are the owner's to review |
@@ -241,7 +241,7 @@ next change.
 | F-15 Clean songs and role limits | matching verified unchanged; blocklist lookup changed by D-02 | `matching.py` `choose`; `settings.py` `limits_for`; `policy.py` | `test_filter_prefers_the_clean_edition_of_the_same_song_and_delivers_it_as_clean`, `test_role_limits_default_to_everyone_and_follow_precedence`, `test_random_competing_rules_match_as_the_linear_matcher_did` | None known |
 | F-16 Whole settings files, database close | fixed further | `settings.py` `write_atomically`; `queue_store.py` `close`; `ui.py` `keep_newest_inspections` | `test_concurrent_ui_preference_saves_leave_one_whole_file_and_no_temporaries`, `test_closing_the_store_checks_the_checkpoint`, `test_saving_settings_into_a_folder_that_refuses_files_is_an_answer_not_a_loop` | At close Spindle waits at most 250 ms for another reader of the database |
 | F-17 Bounded catalog answers, old logins | catalog code verified unchanged; login clean-up made stronger | `catalog.py` `MAX_CATALOG_BYTES`; `twitch.py` `forget_saved_login` | `test_a_catalog_answer_over_one_megabyte_is_refused_unparsed`, `test_changing_the_client_id_deletes_the_previous_login_and_retries_if_refused`, `test_a_login_deleted_by_disconnect_is_not_saved_again_by_a_renewal_in_flight` | None known |
-| F-18 Message timer, old versions | verified unchanged | `queue_store.py` `_DOWNGRADE_GUARD`; `ui.py` `_show_local_feedback` | `test_an_earlier_message_timer_never_hides_a_newer_message`, `test_spindle_0_7_0_cannot_send_a_spotify_request_to_apple_music` | The 0.7.0 limit stays as documented. Copy the profile before any change of version |
+| F-18 Message timer, old versions | timer verified unchanged; the line it shows is also remembered, for clean-up | `queue_store.py` `_DOWNGRADE_GUARD`; `ui.py` `_show_local_feedback` | `test_an_earlier_message_timer_never_hides_a_newer_message`, `test_spindle_0_7_0_cannot_send_a_spotify_request_to_apple_music` | The 0.7.0 limit stays as documented. Copy the profile before any change of version |
 
 ## Findings D-01 to D-18
 
