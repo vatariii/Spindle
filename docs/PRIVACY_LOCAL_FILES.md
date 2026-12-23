@@ -1,6 +1,6 @@
 # Spindle's local files: support bundles and local export
 
-Spindle 1.0.0 development builds (Stage 2) can write two kinds of file that are meant to leave
+Spindle 1.0.0 can write two kinds of file that are meant to leave
 Spindle's own folder: a **support bundle** you may choose to share, and **local export** files for
 OBS and other apps on the same PC. This note says what each holds and what never goes in.
 

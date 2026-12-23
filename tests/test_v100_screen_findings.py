@@ -473,3 +473,22 @@ def test_added_by_you_never_names_the_viewer_before(window, qapp):  # noqa: F811
         line.set(kind, who, '')
         assert line.line.toolTip() == ''
     line.deleteLater()
+
+
+def test_no_label_is_named_in_place_of_what_it_says(window, qapp):  # noqa: F811
+    """Every label of every page, shown or not: a name of its own holds the words on screen too."""
+    from PySide6.QtWidgets import QLabel
+    add(window, SONG)
+    window.refresh_queue()
+    v = window.request_views()[0]
+    for page in ('now', 'studio', 'activity', 'settings'):
+        window.show_page(page)
+        settle(qapp)
+    window.studio_page.inspector.show_view(v)
+    settle(qapp)
+    labels = window.findChildren(QLabel)
+    named = {label.accessibleName(): label for label in labels if label.accessibleName() and label.text()}
+    assert any(name.startswith('Export folder: ') for name in named)        # the settings are among them
+    wrong = {name: label.text() for name, label in named.items()
+             if getattr(label, 'full', words_in_tip(label.text())).casefold() not in name.casefold()}
+    assert not wrong

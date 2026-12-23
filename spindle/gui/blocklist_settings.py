@@ -275,7 +275,6 @@ class BlocklistSection:
         add_row.addWidget(self.cancel_edit_button)
         col.addLayout(add_row)
         self.state = text('', 'small', 'muted', wrap=True)
-        self.state.setAccessibleName('Blocklist message')
         col.addWidget(self.state)
 
         find_row = hbox(spacing=10)
@@ -294,7 +293,6 @@ class BlocklistSection:
         col.addLayout(find_row)
         counts_row = hbox(spacing=10)
         self.count = text('', 'small', 'faint')
-        self.count.setAccessibleName('Blocklist count')
         self.exact = text('', 'small', 'accent', wrap=True)
         self.exact.setAccessibleName('Exact match')
         counts_row.addWidget(self.count)
@@ -322,7 +320,6 @@ class BlocklistSection:
         self.view.addAction(unblock)
         col.addWidget(self.view)
         self.empty = text('', 'small', 'muted', wrap=True)
-        self.empty.setAccessibleName('Blocklist empty')
         col.addWidget(self.empty)
 
         actions = hbox(spacing=10)

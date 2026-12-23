@@ -160,7 +160,6 @@ class RequestPointsLine(QWidget):
         self.request_id = None
         col = vbox(self, spacing=0)
         self.label = text('', 'small', 'muted')
-        self.label.setAccessibleName('Channel Points status of this request')
         self.label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         col.addWidget(self.label)
         feed = _feed(ctx)

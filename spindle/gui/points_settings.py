@@ -130,7 +130,6 @@ class ChannelPointsSection:
         col = vbox(box, (18, 12, 18, 14), 10)
         col.addWidget(text('Reward viewers redeem to request a song', 'body_strong', wrap=True))
         self.state = text('', 'small', 'muted', wrap=True)
-        self.state.setAccessibleName('Channel Points status')
         col.addWidget(self.state)
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
@@ -140,7 +139,6 @@ class ChannelPointsSection:
         for row, (key, label) in enumerate(FACTS):
             name = text(label, 'small', 'faint')
             value = text('', 'small', None, wrap=True)
-            value.setAccessibleName(label)
             grid.addWidget(name, row, 0, Qt.AlignmentFlag.AlignTop)
             grid.addWidget(value, row, 1)
             self.facts[key] = (name, value)
@@ -184,7 +182,6 @@ class ChannelPointsSection:
         self.list.hide()
         col.addWidget(self.list)
         self.chosen = text('', 'small', 'faint', wrap=True)
-        self.chosen.setAccessibleName('Chosen reward')
         col.addWidget(self.chosen)
         group.extra.addWidget(box)     # its own restyled part, as the Blocklist's box is
         self.refresh()
@@ -271,6 +268,7 @@ class ChannelPointsSection:
         for key, (name, value) in self.facts.items():
             sentence = facts.get(key, '')
             value.setText(sentence)
+            value.setAccessibleName(f'{name.text()}: {sentence}' if sentence else '')
             name.setVisible(bool(sentence))
             value.setVisible(bool(sentence))
 

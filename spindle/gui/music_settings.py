@@ -67,10 +67,8 @@ class MusicSection(QWidget):
         # thing worth saying (a refused switch, a disconnect that could not finish), kept until it
         # no longer applies.
         self.state = text('', 'body', None, wrap=True)
-        self.state.setAccessibleName('Spotify connection')
         col.addWidget(self.state)
         self.note = text('', 'small', 'muted', wrap=True, selectable=True)
-        self.note.setAccessibleName('Spotify message')
         col.addWidget(self.note)
 
         # How to set it up: needed once, so it folds away while it does not matter.

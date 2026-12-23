@@ -1,8 +1,8 @@
 # Local export (schema 1)
 
 Spindle can keep a few small files up to date for OBS text sources and other apps on the same PC.
-This page is the contract those apps can rely on. It describes Spindle 1.0.0 development builds
-(Stage 2); nothing here says that any other Vatari app reads these files today.
+This page is the contract those apps can rely on. It describes Spindle 1.0.0;
+nothing here says that any other Vatari app reads these files today.
 
 Source: `spindle/local_export.py` (the exporter), `spindle/gui/export_settings.py` (the feed and
 the Settings group), tests in `tests/test_stage2_export.py`.

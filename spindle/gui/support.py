@@ -146,7 +146,6 @@ class SupportBundleDialog(QDialog):
         self.comment.textChanged.connect(self._comment_changed)
         col.addWidget(self.comment)
         self.status = text('', 'small', None, wrap=True, selectable=True)
-        self.status.setAccessibleName('Result')
         self.status.hide()
         col.addWidget(self.status)
         actions = hbox(spacing=8)
