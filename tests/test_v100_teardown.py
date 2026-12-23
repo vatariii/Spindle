@@ -669,7 +669,7 @@ def test_a_sign_in_nobody_waits_for_any_more_stores_no_login(live, monkeypatch):
     hold, asked = Held(), []
     live.http_hold['/oauth2/token'] = lambda: asked.append(1)
     w = live.build()
-    monkeypatch.setattr(twitch.time, 'sleep', lambda seconds: hold() if seconds == 5 else None)
+    monkeypatch.setattr(twitch.TwitchClient, '_wait_for_answer', lambda self, seconds: hold())
     w.connect_twitch()
     assert hold.entered.wait(15)        # between two looks for the streamer's answer in the browser
     monkeypatch.undo()

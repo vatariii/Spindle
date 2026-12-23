@@ -12,7 +12,7 @@ import re
 from collections import deque
 import time
 import webbrowser
-from threading import Lock, RLock
+from threading import Event, Lock, RLock
 
 import keyring
 import keyring.errors
@@ -145,6 +145,7 @@ class TwitchClient:
         self.on_device_code = on_device_code or (lambda code, url: None)
         self.running = False
         self._stopped = False           # stop() was called: this client never runs again
+        self._leaving = Event()         # the same, for a sign-in waiting on its own thread
         self._forgotten = _forgotten.get(self.client_id, 0)
         self.token = None
         self.user_id = None
@@ -274,7 +275,7 @@ class TwitchClient:
         deadline = time.monotonic() + min(int(details.get('expires_in', 1800)), 1800)
         interval = max(5, int(details.get('interval', 5)))
         while self.running and time.monotonic() < deadline:
-            time.sleep(interval)
+            self._wait_for_answer(interval)
             self._still_wanted()            # stopped while waiting: Twitch is not asked for a login any more
             try:
                 data = self._request('POST', _TOKEN_URL, session=self._http(), data={
@@ -298,6 +299,10 @@ class TwitchClient:
             self.granted_scopes = self._token_scopes()
             return
         raise TwitchError('Twitch authorization timed out or was canceled.')
+
+    def _wait_for_answer(self, seconds):
+        """Between two looks for the streamer's answer in the browser; stop() ends it at once."""
+        self._leaving.wait(seconds)
 
     def _still_wanted(self):
         if self._stopped:
@@ -794,6 +799,7 @@ class TwitchClient:
         is cancelled, and run() returns and closes the HTTP session."""
         self._stopped = True
         self.running = False
+        self._leaving.set()
         self._end_rewards()
         loop, receiver = self._loop, self._receiver
         if loop is not None and receiver is not None:
