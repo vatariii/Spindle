@@ -179,6 +179,30 @@ def test_a_blanking_that_failed_is_over_once_the_files_are_live_again(ex, chosen
     assert read(chosen, NOW_PLAYING) and ex.status().cleanup_error == ''
 
 
+@pytest.mark.parametrize('why', ['its drive is unplugged', 'Windows does not show it'])
+def test_a_folder_out_of_sight_is_not_taken_for_a_folder_that_is_gone(ex, chosen, other, why):  # noqa: F811
+    with left_in(ex, chosen, REQUESTER):
+        ex.configure(on(other, requesters=True))
+        ex.run_pending()
+    looks, exists, root = os.lstat, os.path.exists, os.path.splitdrive(chosen)[0] + os.sep
+
+    def lstat(path, *a, **k):
+        if os.path.normcase(str(path)).startswith(os.path.normcase(str(chosen))):
+            raise FileNotFoundError(errno.ENOENT, 'gone') if 'drive' in why else PermissionError(errno.EACCES, 'no')
+        return looks(path, *a, **k)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(le.os, 'lstat', lstat)
+        if 'drive' in why:
+            patch.setattr(le.os.path, 'exists', lambda path: path != root and exists(path))
+        ex.remove_files()
+        ex.run_pending()
+    assert ex.status().left == (str(chosen),) and str(chosen) in ex.status().cleanup_error
+    assert 'othing was removed' in ex.status().cleanup_error and state_of(other)['status'] == 'playing'
+    ex.remove_files()                                   # in sight again
+    ex.run_pending()
+    assert not out(chosen).exists() and ex.status().cleanup_error == ''
+
+
 # --------------------------------------------------------------------------- one held file, and the others
 
 @pytest.mark.parametrize('name', [STATE, NOW_PLAYING, REQUESTER])

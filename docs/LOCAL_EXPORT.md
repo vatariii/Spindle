@@ -123,8 +123,9 @@ then, that file keeps its last content until Spindle starts again with export on
 remove a held file, Settings says which one, and in which folder when it is not the one shown: close it
 there, then choose **Remove files**. While export is on, **Remove files** then removes only what was
 left in the earlier folder and leaves the files in use alone; with nothing left behind, or with export
-off, it removes the files in the chosen folder too. Spindle remembers such folders until it closes. After
-that, delete the files by hand, or choose that folder again and then **Remove files**.
+off, it removes the files in the chosen folder too. A folder on a drive that is not connected counts as left
+behind; one that was deleted does not. Spindle remembers such folders until it closes. After that, delete
+the files by hand, or choose that folder again and then **Remove files**.
 
 ## `state.json`
 

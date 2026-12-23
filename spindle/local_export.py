@@ -472,6 +472,21 @@ def _full(folder: str) -> str:
     return os.path.abspath(folder) if os.path.isabs(folder) else folder
 
 
+def _drive_missing(folder: str) -> bool:
+    return not os.path.exists(os.path.splitdrive(folder)[0] + os.sep)
+
+
+def _gone(folder: str) -> bool:
+    """Known to be gone, with what was in it: not on a drive that is unplugged, nor kept from view."""
+    try:
+        os.lstat(folder)
+    except FileNotFoundError:
+        return not _drive_missing(folder)
+    except OSError:
+        pass
+    return False
+
+
 def _same(folder: str) -> str:
     """One folder is one key, however it is written."""
     return os.path.normcase(_full(folder))
@@ -1043,9 +1058,12 @@ class LocalExport:
         note = ''
         try:
             if problem:
-                if not os.path.lexists(folder):
+                if _gone(folder):
                     self._forget_left(folder)       # the folder is gone, and Spindle's files with it
                     return
+                if os.path.isabs(folder) and _drive_missing(folder):
+                    raise ExportError('Its drive is not connected, so nothing was removed. Connect it, then choose '
+                                      'Remove files.')
                 raise ExportError(problem + ' Nothing was removed.')
             try:
                 st = os.lstat(child)
