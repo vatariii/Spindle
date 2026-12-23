@@ -4,10 +4,12 @@
 
 Takes the code of Spindle 0.7.0, 0.8.0, 0.9.0 and the Stage 2 preview out of Git, and lets each one
 create its own settings and request database (invented songs and viewers) in a new folder under
-OUT_DIR. Then this version opens each profile twice, with the real window (offscreen), a fake Apple
-Music and a fake Twitch, and the pre-upgrade backup is restored. Writes migration.json; exit code 0
-only if every check holds. Developers only: Windows Credential Manager is never opened, and no
-network connection is allowed.
+OUT_DIR. Then this version opens each profile three times, with the real window (offscreen), a fake
+Apple Music and a fake Twitch; in the third the streamer settles the uncertain request, so a waiting
+one is sent. The pre-upgrade backup is then restored. Writes migration.json, which names the commit.
+Exit code 0 only if every check holds and app.py and spindle/ were those of that commit; 1 for a
+failed check; 4 when only the files were changed. Developers only: Windows Credential Manager is
+never opened, and no network connection is allowed.
 """
 from __future__ import annotations
 
@@ -26,6 +28,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path[:0] = [str(HERE)]
+from source_state import judge, source_state, still  # noqa: E402
 STAGE2 = '1f721c2edd838f3e8b7853d54c86336f7308783a'
 VERSIONS = {'0.7.0': 'v0.7.0', '0.8.0': 'v0.8.0', '0.9.0': 'v0.9.0', 'stage2': STAGE2}
 CLIENT = '0123456789abcdef0123456789abcdef'
@@ -88,7 +92,7 @@ store.close()
 print(json.dumps(ids))
 '''
 
-# Runs under THIS tree: the first and second start of the upgraded profile.
+# Runs under THIS tree: each start of the upgraded profile.
 START = r'''
 import json, os, sys, threading
 tools, root, settle = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -173,6 +177,7 @@ out = {'sent_while_uncertain': sent_before, 'sent': bridge.sent, 'reward_writes'
                     'channel_points_enabled')}}
 window.close()
 window.store.close()
+out['network_attempts'] = counters.network_blocked      # closing counts too
 print(json.dumps(out), flush=True)
 os._exit(0)
 '''
@@ -222,6 +227,21 @@ def child(code: str, *args, code_root: Path, local: Path):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+def checks_of_starts(name: str, first: dict, second: dict, settled: dict) -> dict:
+    """What every start must keep to. The third counts most: only there a request is really sent."""
+    starts = (first, second, settled)
+    checks = {'no network, no exceptions': not any(s['network_attempts'] or s['exceptions'] for s in starts)}
+    if name == 'stage2':
+        # red-0 and red-2 were pending (one write each); red-1 was being sent (read first, then one
+        # write, because Twitch still shows it open); the refunded and the held one are left alone.
+        checks['reward decisions sent once each'] = sorted(first['reward_writes']) == ['red-0', 'red-1', 'red-2']
+        checks['an unfinished write was read before it was repeated'] = first['reward_reads'] == ['red-1']
+        checks['nothing sent again after a restart'] = not second['reward_writes'] and not settled['reward_writes']
+    else:
+        checks['no reward calls'] = not any(s['reward_writes'] or s['reward_reads'] for s in starts)
+    return checks
+
+
 def one(name: str, ref: str, out: Path) -> dict:
     from spindle.queue_store import StoreMigrationError
     from spindle.restore import RestoreRefused, restore_backup, spindle_closed
@@ -248,7 +268,8 @@ def one(name: str, ref: str, out: Path) -> dict:
     again = read(db)
     current_backup_state = sorted(db.parent.glob('requests.db.pre-v*'))
     settled = child(START, HERE, ROOT, ids['uncertain'], code_root=ROOT, local=local)
-    done = {r['id']: r for r in read(db)['requests']}
+    end = read(db)
+    done = {r['id']: r for r in end['requests']}
     facts['after'] = {'schema': after['version'], 'requests': len(after['requests']), 'indexes': after['indexes'],
                       'backups': [{'name': b.name, 'sha256': digest(b)} for b in backups]}
     facts['first_start'], facts['second_start'], facts['after_settling'] = first, second, settled
@@ -261,7 +282,7 @@ def one(name: str, ref: str, out: Path) -> dict:
     checks['song, viewer and id unchanged'] = all(was[i][k] == now[i][k] for i in was for k in fixed)
     checks['every request names a provider'] = all(
         r['provider'] == ('spotify' if r['track_id'].startswith('synth') else 'apple_music') for r in now.values())
-    checks['integrity ok'] = after['integrity'] == again['integrity'] == 'ok'
+    checks['integrity ok'] = after['integrity'] == again['integrity'] == end['integrity'] == 'ok'
     checks['settings kept'] = (first['settings']['max_queue'], first['settings']['max_per_viewer'],
                                first['settings']['cooldown_seconds'], first['settings']['allow_explicit'],
                                first['settings']['requests_enabled'], first['settings']['twitch_client_id']) == (
@@ -277,23 +298,15 @@ def one(name: str, ref: str, out: Path) -> dict:
         done[ids['waiting']]['status'] == 'queued' and done[ids['uncertain']]['status'] in ('removed', 'played')
     checks['the uncertain request was not retried'] = now[ids['uncertain']]['status'] == 'verifying' and \
         again['requests'][ids['uncertain'] - 1]['attempts'] == now[ids['uncertain']]['attempts']
-    checks['no network, no exceptions'] = not any((first['network_attempts'], second['network_attempts'],
-                                                   first['exceptions'], second['exceptions']))
+    checks.update(checks_of_starts(name, first, second, settled))
     checks['a second start changes no request'] = after['requests'] == again['requests']
     needs_backup = before['version'] < after['version']
     checks['one backup, only when the layout changed'] = len(backups) == int(needs_backup) and \
         current_backup_state == backups
     if name == 'stage2':
-        # red-0 and red-2 were pending (one write each); red-1 was being sent (read first, then one
-        # write, because Twitch still shows it open); the refunded and the held one are left alone.
-        checks['reward decisions sent once each'] = sorted(first['reward_writes']) == ['red-0', 'red-1', 'red-2']
-        checks['an unfinished write was read before it was repeated'] = first['reward_reads'] == ['red-1']
-        checks['nothing sent again after a restart'] = not second['reward_writes']
-        kept = {r['redemption_id']: r['points'] for r in again['redemptions']}
+        kept = {r['redemption_id']: r['points'] for r in end['redemptions']}
         checks['held and finished decisions unchanged'] = (kept['red-3'], kept['red-4']) == ('refunded', 'manual_review')
-        checks['no redemption lost'] = len(again['redemptions']) == len(before['redemptions'])
-    else:
-        checks['no reward calls'] = not first['reward_writes'] and not second['reward_writes']
+        checks['no redemption lost'] = len(end['redemptions']) == len(before['redemptions'])
 
     # ---- going back: the restore, with refusals first
     if needs_backup:
@@ -361,7 +374,7 @@ def main(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     os.environ['LOCALAPPDATA'] = str(out)               # nothing here may resolve to the real profile
     sys.path[:0] = [str(ROOT), str(HERE)]
-    head = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+    source = source_state(ROOT)
     results = {}
 
     def attempt(item):
@@ -373,13 +386,19 @@ def main(argv=None) -> int:
     with ThreadPoolExecutor(2) as pool:
         for name, result in pool.map(attempt, VERSIONS.items()):
             results[name] = result
-    text = json.dumps({'candidate': head, 'results': results}, indent=2, ensure_ascii=False)
+    source = still(ROOT, source)
+    word, code = judge(True, len(results) == len(VERSIONS) and all(r['passed'] for r in results.values()), source)
+    verdict = {'CORRECT': 'PASS', 'FAILED': 'FAIL'}.get(word, word)
+    text = json.dumps({'candidate': source['commit'], 'source': source, 'verdict': verdict, 'results': results},
+                      indent=2, ensure_ascii=False)
     (out / 'migration.json').write_text(text, encoding='utf-8')
     for name, result in results.items():
         failed = [k for k, ok in result['checks'].items() if not ok]
         print(name, 'PASS' if result['passed'] else 'FAIL', f"{len(result['checks'])} checks", failed or '',
               result.get('error', ''))
-    return 0 if all(r['passed'] for r in results.values()) else 1
+    print(verdict, 'for commit', source['commit'] or 'unknown',
+          f"with changed files: {', '.join(source['changed'])}" if source['changed'] else '')
+    return code
 
 
 if __name__ == '__main__':

@@ -226,6 +226,43 @@ def test_a_killed_run_keeps_its_raw_values(tmp_path):
     assert summary['verdict'] == 'INCOMPLETE' and summary['complete'] is False
 
 
+# ----------------------------------------------------------------------- upgraded profiles (BQ-7)
+
+def start(**more):
+    return {'network_attempts': 0, 'exceptions': [], 'reward_writes': [], 'reward_reads': [], **more}
+
+
+@pytest.mark.parametrize('name', ['0.9.0', 'stage2'])
+@pytest.mark.parametrize('which', [0, 1, 2])
+@pytest.mark.parametrize('wrong', [{'exceptions': ['invented']}, {'network_attempts': 1}, {'reward_writes': ['red-0']}])
+def test_every_start_of_an_upgraded_profile_is_checked(name, which, wrong):
+    import stage3_migration
+    good = start(reward_writes=['red-2', 'red-0', 'red-1'], reward_reads=['red-1']) if name == 'stage2' else start()
+    starts = [good, start(), start()]
+    assert all(stage3_migration.checks_of_starts(name, *starts).values())
+    starts[which] = {**starts[which], **wrong}
+    assert not all(stage3_migration.checks_of_starts(name, *starts).values())
+
+
+@pytest.mark.parametrize('passed, source, word, code', [
+    (True, CLEAN, 'PASS', 0), (True, CHANGED, 'CHANGED TREE', 4), (False, CLEAN, 'FAIL', 1),
+    (False, CHANGED, 'FAIL', 1)])
+def test_the_upgrade_check_vouches_only_for_a_commit(tmp_path, monkeypatch, capsys, passed, source, word, code):
+    import stage3_migration as tool
+    monkeypatch.setattr(sys, 'path', sys.path[:])
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    monkeypatch.setattr(tool, 'one', lambda name, ref, out: {'ref': ref, 'checks': {'invented': passed},
+                                                             'passed': passed})
+    monkeypatch.setattr(tool, 'source_state', lambda root: CLEAN)
+    monkeypatch.setattr(tool, 'still', lambda root, began: source)
+    assert tool.main([str(tmp_path / 'out')]) == code
+    written = json.loads((tmp_path / 'out' / 'migration.json').read_text(encoding='utf-8'))
+    assert written['verdict'] == word and written['source'] == source and written['candidate'] == source['commit']
+    said = capsys.readouterr().out
+    assert said.splitlines()[-1].startswith(f'{word} for commit {source["commit"]}')
+    assert ('spindle/ui.py' in said) == bool(source['changed'])
+
+
 def test_an_error_that_spindle_only_logged_counts_as_one(monkeypatch, capsys):
     import logging
     import soak_ui
