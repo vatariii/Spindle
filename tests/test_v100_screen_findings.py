@@ -169,3 +169,30 @@ def test_a_late_cover_reaches_what_plays_next_in_mini_and_listen(window, qapp): 
     assert count(line.grab().toImage(), RED) > 200
     assert red_in(listen.next_thumb) > 1000
     line.removeEventFilter(painted)
+
+
+# ------------------------------------------------------------------ screen-2: minutes since chat connected
+
+@pytest.mark.parametrize('leave', ['disconnect', 'reconnect', 'client id'])
+def test_leaving_chat_stops_its_minutes(window, qapp, monkeypatch, leave):  # noqa: F811
+    from spindle import twitch
+    w, stopped = window, []
+    monkeypatch.setattr(twitch, 'forget_saved_login', lambda _client_id: True)
+    monkeypatch.setattr(w, 'connect_twitch', lambda: None)
+    w.settings.twitch_client_id = w._twitch_id_seen = 'sample'
+    w.twitch = SimpleNamespace(stop=lambda: stopped.append(1), running=True)
+    w.on_status('Connected to Twitch chat as @spindle_sample')
+    settle(qapp)
+    minutes, caption = w.now_page.numbers[2]
+    assert minutes.text() == '0' and caption.text() == 'minutes since chat connected'
+    if leave == 'disconnect':
+        assert w._disconnect_twitch()
+    elif leave == 'reconnect':
+        w.reconnect_twitch()
+    else:
+        w.settings.twitch_client_id = 'another'
+        w._twitch_client_id_applied()
+    settle(qapp)
+    assert stopped == [1] and w.twitch is None and w.twitch_state == 'offline'
+    assert minutes.text() == '—' and caption.text() == 'Twitch chat not connected'
+    assert w.connect_button.text() == 'Connect Twitch' and w.connect_button.isEnabled()

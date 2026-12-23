@@ -2076,12 +2076,19 @@ class SpindleWindow(QMainWindow):
         ``allow_points``: the sign-in also asks Twitch for the Channel Points permission (the streamer
         clicked to allow it); a login that already has it is used without asking."""
         self._allow_points = bool(allow_points)
+        self._leave_twitch()
+        self.connect_twitch()
+
+    def _leave_twitch(self) -> None:
+        """Let go of the Twitch client, if there is one, and everything the window says about its connection.
+        A client that was left says nothing more about it (_twitch_status), so nobody else clears this."""
         client, self.twitch = self.twitch, None
         if client is not None:
             client.stop()
         self.twitch_state = 'offline'
+        self.twitch_connected_at = None
         self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
-        self.connect_twitch()
+        self._status_soon()
 
     def twitch_has_login(self) -> bool:
         from .twitch import saved_login_exists
@@ -2107,11 +2114,8 @@ class SpindleWindow(QMainWindow):
         if old == new or not old:
             return
         from .twitch import forget_saved_login
-        client, self.twitch = self.twitch, None
-        if client is not None:
-            client.stop()
-            self.twitch_state = 'offline'
-            self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
+        if self.twitch is not None:
+            self._leave_twitch()
             self._update_signals()
         if forget_saved_login(old):
             self.log('The Twitch Client ID changed. The login saved for the previous one was deleted from this PC.')
@@ -2140,11 +2144,7 @@ class SpindleWindow(QMainWindow):
 
     def _disconnect_twitch(self) -> bool:
         from .twitch import forget_saved_login
-        client, self.twitch = self.twitch, None
-        if client is not None:
-            client.stop()
-        self.twitch_state = 'offline'
-        self.connect_button.setText('Connect Twitch'); self.connect_button.setEnabled(True)
+        self._leave_twitch()
         gone = forget_saved_login(self.settings.twitch_client_id)
         self.log('Disconnected from Twitch. The saved Twitch login was deleted from this PC.' if gone else
                  'Disconnected from Twitch, but the saved login could not be deleted. Remove "Spindle Twitch" in '
