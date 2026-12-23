@@ -61,7 +61,10 @@ class UpdateSection(QObject):
 
     def start(self) -> bool:
         """Called once, when Spindle starts."""
-        return self.checker.start()
+        started = self.checker.start()
+        if started:
+            self._show(self.version)                     # from here on a request may have left
+        return started
 
     def stop(self) -> None:
         """Called when Spindle closes: a late answer goes nowhere, and nothing waits for it."""

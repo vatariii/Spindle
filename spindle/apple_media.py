@@ -93,6 +93,7 @@ class AppleMusicMonitor:
         # It never affects on_track or what the engine sees.
         self.on_details = on_details
         self.running = False
+        self._stopped = False           # for good: a stop may come before the thread reaches run()
         self._details_key = None
         self._thumbnail_tries = 0
         self._none_reported = False
@@ -116,6 +117,9 @@ class AppleMusicMonitor:
 
     async def run(self):
         self.running = True
+        if self._stopped:               # looked at after setting it, so a stop at this moment still wins
+            self.running = False
+            return
         try:
             from winsdk.windows.media.control import (
                 GlobalSystemMediaTransportControlsSessionManager as Manager,
@@ -214,4 +218,5 @@ class AppleMusicMonitor:
             pass  # a presentation error must never disturb playback reading
 
     def stop(self):
+        self._stopped = True
         self.running = False

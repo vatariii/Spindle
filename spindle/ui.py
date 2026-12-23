@@ -2188,6 +2188,8 @@ class SpindleWindow(QMainWindow):
                 except Exception:
                     log.exception('Closing: %s did not stop cleanly.', what)
 
+        # A window on its way out answers no second start: that one waits for the lock instead.
+        stop('second starts', '_instance_server', lambda server: server.close())
         stop('settings', 'settings_page', lambda page: page.flush())    # an edit still waiting to save is kept
         stop('the update check', 'settings_page', lambda page: page.updates.stop())
         stop('requests', 'engine', lambda engine: engine.close())       # nothing new is taken or answered
@@ -2472,6 +2474,7 @@ def clear_summary(removed: int, kept_states) -> str:
 
 
 INSTANCE_NAME = 'Vatari.Spindle.instance'
+SECOND_START_SECONDS = 8            # how long a second start waits for a Spindle that is still closing
 
 
 def _already_running(app) -> bool:
@@ -2479,21 +2482,29 @@ def _already_running(app) -> bool:
 
     Two copies would run two chat sessions and two delivery workers on one
     request database, answering every command twice (audit, Nov 24, 2026).
+
+    A Spindle on its way out answers nobody but keeps the lock until its last call to Twitch has ended:
+    then the lock is tried again for a few seconds. ``app._spindle_unanswered`` says that did not help.
     """
     from PySide6.QtCore import QLockFile
     from PySide6.QtNetwork import QLocalSocket
     lock = QLockFile(str(data_dir() / 'spindle.lock'))
     lock.setStaleLockTime(0)
-    if lock.tryLock(0):
-        app._spindle_lock = lock      # held for the life of the process
-        return False
-    socket = QLocalSocket()
-    socket.connectToServer(INSTANCE_NAME)
-    if socket.waitForConnected(500):
-        socket.write(b'show')
-        socket.waitForBytesWritten(500)
-        socket.disconnectFromServer()
-    return True
+    give_up = time.monotonic() + SECOND_START_SECONDS
+    while not lock.tryLock(0):
+        socket = QLocalSocket()
+        socket.connectToServer(INSTANCE_NAME)
+        if socket.waitForConnected(500):
+            socket.write(b'show')
+            socket.waitForBytesWritten(500)
+            socket.disconnectFromServer()
+            return True
+        if time.monotonic() >= give_up:
+            app._spindle_unanswered = True
+            return True
+        time.sleep(0.25)
+    app._spindle_lock = lock          # held for the life of the process
+    return False
 
 
 def _listen_for_second_launch(window):
@@ -2510,6 +2521,11 @@ def launch() -> int:
     set_app_user_model_id()
     app = QApplication(sys.argv)
     if _already_running(app):
+        if getattr(app, '_spindle_unanswered', False):
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(None, 'Spindle did not open', 'Another Spindle is still closing, or is not '
+                                    'answering, so this one did not start. Wait a moment, then open Spindle again. '
+                                    'If it keeps happening, end Spindle in Task Manager first.')
         return 0
     # Errors nothing else handled: still reported as before, then a sanitized code is recorded and
     # the streamer is offered safe diagnostics (spindle.gui.support). Installed before the window

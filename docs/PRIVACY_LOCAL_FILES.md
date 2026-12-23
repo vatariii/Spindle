@@ -97,7 +97,9 @@ release, and shows a line in the same place if there is.
 - Turning the update check off stops it at once; `updates.json` and `updates.lock` can be deleted
   while Spindle is closed (it may then check at the next start, if the switch is on).
 - A support bundle is an ordinary file: delete it where you saved it.
-- Turning local export off removes the files Spindle made, then the `Spindle export` folder if it is
-  empty. Your chosen folder is never removed.
+- Turning local export off, or choosing another folder, removes the files Spindle made, then the
+  `Spindle export` folder if it is empty. Your chosen folder is never removed. A file another program
+  keeps open stays, with what it says: Settings names it and its folder until **Remove files** has
+  removed it. Spindle forgets such a folder when it closes; delete the files there by hand after that.
 - **Disconnect and delete** for Spotify (see [SPOTIFY_PRIVACY_AND_TERMS.md](SPOTIFY_PRIVACY_AND_TERMS.md))
   does not need to touch either feature: neither one ever holds Spotify data.

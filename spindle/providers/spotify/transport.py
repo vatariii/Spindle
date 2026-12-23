@@ -2,10 +2,12 @@
 
 A failed call says whether the request can have reached Spotify. That decides whether a write
 may be retried: a connection that never opened sent nothing, while a read timeout or a reset
-after sending may have delivered it.
+after sending may have delivered it. A TLS failure can come at any moment, so only a refused
+certificate counts as never sent.
 """
 from __future__ import annotations
 
+import ssl
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 from urllib.parse import urlsplit
@@ -64,6 +66,22 @@ def check_allowed(method: str, url: str) -> None:
         raise NotAllowed(f'Refused {method} {path}.')
 
 
+def _certificate_refused(exc: BaseException) -> bool:
+    """Whether this TLS error is Spotify's certificate failing its check. Only what requests and urllib3
+    wrapped is looked at, not whatever else was being handled at the time."""
+    waiting, seen = [exc], []
+    while waiting:
+        found = waiting.pop()
+        if isinstance(found, ssl.SSLCertVerificationError):
+            return True
+        if any(found is s for s in seen):
+            continue
+        seen.append(found)
+        waiting += [inner for inner in (getattr(found, 'reason', None), found.__cause__, *found.args)
+                    if isinstance(inner, BaseException)]
+    return False
+
+
 class RequestsTransport:
     """The real transport, with the ``requests`` library the app already ships."""
 
@@ -91,10 +109,12 @@ class RequestsTransport:
         if self.closed:
             raise TransportError('Spotify connection was closed. Nothing was sent.', sent=False)
         exc_mod = self._requests.exceptions
+        answered = False
         try:
             with self.session.request(method, url, headers=headers, data=data, params=params,
                                       timeout=self.timeout, allow_redirects=False, verify=True,
                                       stream=True) as r:
+                answered = True
                 body = bytearray()
                 limit = MAX_IMAGE_BYTES if (urlsplit(url).hostname or '') == 'i.scdn.co' else MAX_BODY_BYTES
                 for chunk in r.iter_content(65536):
@@ -107,7 +127,11 @@ class RequestsTransport:
         except exc_mod.ConnectTimeout as exc:
             raise TransportError('Could not connect to Spotify (timed out).', sent=False) from None
         except exc_mod.SSLError as exc:
-            raise TransportError('Spotify\'s certificate could not be verified.', sent=False) from None
+            # The certificate is checked before anything is written. Any other TLS failure may be from
+            # after that, while the answer was awaited or read.
+            if not answered and _certificate_refused(exc):
+                raise TransportError('Spotify\'s certificate could not be verified.', sent=False) from None
+            raise TransportError('The secure connection to Spotify broke.', sent=None) from None
         except exc_mod.ConnectionError as exc:
             text = repr(exc)
             never = any(k in text for k in ('NewConnectionError', 'NameResolutionError', 'getaddrinfo'))

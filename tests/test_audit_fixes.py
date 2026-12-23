@@ -291,6 +291,7 @@ def test_a_second_launch_defers_to_the_running_spindle(qapp, tmp_path, monkeypat
     from spindle import ui as ui_module
     first = type('App', (), {})()
     assert ui_module._already_running(first) is False      # takes the lock
+    monkeypatch.setattr(ui_module, 'SECOND_START_SECONDS', 0)     # no window here that could answer it
     second = type('App', (), {})()
     assert ui_module._already_running(second) is True      # another copy is running: this one would exit
     first._spindle_lock.unlock()
