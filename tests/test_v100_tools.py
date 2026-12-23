@@ -130,9 +130,17 @@ def record(tmp_path):
 
 
 def read(folder):
+    """What is on disk now. Windows refuses to open summary.json in the instant the run replaces it, so again."""
     ticks, phases = array.array('q'), (folder / 'phases.bin').read_bytes()
     ticks.frombytes((folder / 'ticks.bin').read_bytes())
-    return list(ticks), list(phases), json.loads((folder / 'summary.json').read_text(encoding='utf-8'))
+    end = time.monotonic() + 5
+    while True:
+        try:
+            return list(ticks), list(phases), json.loads((folder / 'summary.json').read_text(encoding='utf-8'))
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.005)
 
 
 def test_a_run_says_it_is_incomplete_from_its_first_moment(record, tmp_path):
