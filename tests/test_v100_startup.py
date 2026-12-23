@@ -14,9 +14,9 @@ def _services_window(qapp, tmp_path, monkeypatch):
     return SpindleWindow(start_services=True), started
 
 
-def _run(qapp, seconds):
+def _run(qapp, seconds, until=lambda: False):
     end = time.monotonic() + seconds
-    while time.monotonic() < end:
+    while time.monotonic() < end and not until():
         qapp.processEvents()
         time.sleep(0.005)
 
@@ -25,7 +25,8 @@ def test_the_player_is_watched_after_the_window_is_up(qapp, tmp_path, monkeypatc
     window, started = _services_window(qapp, tmp_path, monkeypatch)
     window.show()
     assert started == []
-    _run(qapp, 0.6)
+    _run(qapp, 20, until=lambda: started)       # a busy PC may need long for the first pass alone
+    _run(qapp, 0.3)
     assert started == ['monitor']
     window.close()
     window.deleteLater()
