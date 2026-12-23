@@ -442,6 +442,15 @@ def test_the_wait_twitch_asks_for_is_kept_also_across_a_reconnect(live, headers)
     assert takes(w) and w.fake.on('session-2') == [REWARD]
 
 
+@pytest.mark.parametrize('named', ['1e300', '99999999999999', 'Fri, 31 Dec 9999 23:59:59 GMT'])
+def test_a_wait_that_cannot_be_meant_is_not_for_ever_and_can_be_shown(live, named):
+    w = live()
+    w.fake.script['SUB'] = [Response(429, {}, {'Retry-After': named})]
+    connect(w)
+    assert 'tries again' in sentence(w)
+    assert w.points._follow_at - cp.time.monotonic() <= 24 * 3600
+
+
 def test_a_rate_limit_while_checking_the_reward_waits_too(live):
     w = live()
     normal = w.http.handler

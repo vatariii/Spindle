@@ -46,6 +46,7 @@ REWARDS_SYNC_SECONDS = 5
 LIVE_RETRY_SECONDS = 30
 LIVE_TRIES = 4
 WAIT_MAX_SECONDS = 900      # a longer wait is a wrong clock, or too long to sit out
+RETRY_AFTER_MAX_SECONDS = 24 * 3600     # a Retry-After is kept to, but never for longer than this
 _TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
 _HELIX_URL = 'https://api.twitch.tv/helix/'
 _EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws'
@@ -154,7 +155,7 @@ def asked_wait(headers, status: int) -> float | None:
             except (TypeError, ValueError, IndexError, OverflowError):
                 wait = -1.0
         if math.isfinite(wait) and wait >= 0:
-            return wait
+            return min(wait, RETRY_AFTER_MAX_SECONDS)
     if status == 429:
         try:
             wait = float(headers.get('Ratelimit-Reset') or 0) - time.time()
