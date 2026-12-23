@@ -104,11 +104,16 @@ class ArtworkSession(QObject):
         self.track = None
         self.playing = False
         self._key = None              # (title, artist, album) of the current song
+        self._owner = None            # (provider, sign-in) the current song was read from
         self._coverless_reads = 0
         self._still_key = None        # the song the still belongs to
         self._still = None
         self._still_pending = False
         self._still_provider = None   # whose cover the still is ('spotify' covers are forgotten on disconnect)
+        self._still_generation = None # Spotify: the cover cache generation the still was read under
+        # Set by the window: the cover cache's generation now. A Spotify still of any other is not
+        # handed out from the moment the covers are cleared, whichever thread cleared them.
+        self.generation_now = None
         self._still_serial = 0        # a new still (or none): a palette read from an older one is dropped
         self._album_artist = ''
         self._requested_key = None
@@ -143,7 +148,7 @@ class ArtworkSession(QObject):
         """From the playback monitor's on_track. None when nothing is playing."""
         self.track = track
         if track is None:
-            self._key = None
+            self._key = self._owner = None
             self._requested_key = None    # the same song coming back is looked up again
             self._serial += 1             # and a lookup still running cannot load meanwhile
             self._set_playing(False)
@@ -151,12 +156,15 @@ class ArtworkSession(QObject):
             self._unload()
             return
         key = (track.title, track.artist, track.album)
+        owner = (getattr(track, 'provider', 'apple_music'), getattr(track, 'sign_in', ''))
         self._set_playing(bool(track.playing))
-        if key != self._key:
-            same_album = (self._key is not None and bool(track.album)
+        if self._still_provider is not None and self._still_provider != owner[0]:
+            self.forget_still(self._still_provider)     # one service's cover never stands for the other's song
+        if key != self._key or owner != self._owner:
+            same_album = (self._key is not None and owner == self._owner and bool(track.album)
                           and match.normalize_name(self._key[2]) == match.normalize_name(track.album)
                           and self._lead(self._key[1]) == self._lead(track.artist))
-            self._key = key
+            self._key, self._owner = key, owner
             self._serial += 1
             self._coverless_reads = 0
             if not same_album:
@@ -182,8 +190,10 @@ class ArtworkSession(QObject):
             return
         self._album_artist = details.get('album_artist') or ''
         image = image_from_bytes(details.get('thumbnail'))
-        if image is not None and (self._still_pending or self._still_key != key or self._still is None):
-            self._set_still(key, image)
+        generation = details.get('cover_generation')        # stamped by the reader before it read
+        if image is not None and (self._still_pending or self._still_key != key or self._still is None
+                                  or self._still_generation != generation):
+            self._set_still(key, image, generation)
         elif image is None and self._still_pending and self._still_key != key:
             # Players often send the cover a read or two after the title.
             self._coverless_reads += 1
@@ -201,6 +211,7 @@ class ArtworkSession(QObject):
         self._still = None
         self._still_key = None
         self._still_provider = None
+        self._still_generation = None
         self._still_serial += 1
         self._still_pending = self._key is not None
         self._extract_timer.stop()
@@ -277,7 +288,14 @@ class ArtworkSession(QObject):
     # ------------------------------------------------------------------ outputs
 
     def still(self) -> QImage | None:
+        if (self._still_generation is not None and self.generation_now is not None
+                and self._still_generation != self.generation_now()):
+            return None         # the covers were cleared since; the window lets go of it in a moment
         return self._still
+
+    def still_generation(self):
+        """The cover cache generation the still was read under (None for Apple Music, or no still)."""
+        return self._still_generation
 
     def still_key(self):
         return self._still_key
@@ -326,10 +344,11 @@ class ArtworkSession(QObject):
         atmosphere, and no animated cover is looked up for them anywhere else."""
         return getattr(self.track, 'provider', 'apple_music') == 'spotify'
 
-    def _set_still(self, key, image):
+    def _set_still(self, key, image, generation=None):
         self._still_key = key
         self._still = image
         self._still_provider = getattr(self.track, 'provider', 'apple_music') if image is not None else None
+        self._still_generation = generation if image is not None else None
         self._still_serial += 1
         self._still_pending = False
         self.stillChanged.emit()

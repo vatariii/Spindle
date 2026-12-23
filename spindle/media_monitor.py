@@ -66,6 +66,7 @@ class PlaybackMonitor:
         factory = apple_factory or AppleMusicMonitor
         self.apple = apple or factory(self._apple_track, on_status, on_details=self._apple_details)
         self._apple_last = (None, None)     # (track, details) last reported by Apple Music
+        self._apple_cover = (None, None)    # (song key, bytes): Windows gives a song's cover once, then only its key
         self._lock = threading.RLock()
         self._wake = threading.Event()
         self._stop_event = threading.Event()
@@ -100,6 +101,11 @@ class PlaybackMonitor:
     def _apple_details(self, details):
         with self._lock:
             self._apple_last = (self._apple_last[0], details)
+            key = details.get('key') if details else None
+            if details and details.get('thumbnail'):
+                self._apple_cover = (key, details['thumbnail'])
+            elif key != self._apple_cover[0]:
+                self._apple_cover = (None, None)
             if not self._following_apple() or self.on_details is None:
                 return
             session = self.session
@@ -120,6 +126,9 @@ class PlaybackMonitor:
             self._problem = ''
             self._cover_wait = None
             apple_track, apple_details = self._apple_last
+            key, cover = self._apple_cover
+            if apple_details and cover and key == apple_details.get('key'):
+                apple_details = dict(apple_details, thumbnail=cover)
             spotify = session is not None and not session.is_apple
             if previous is not None and previous is not session:
                 self._detach(previous)
