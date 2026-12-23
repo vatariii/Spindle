@@ -91,6 +91,7 @@ THICK = 6               # a surface holds a solid square this wide; a rule or an
 GLYPH_GAP = 9           # marks this close on one line are one word (or one icon)
 STABLE = 3              # a stroke colour counts when at least this many pixels reach it
 SPECK = 4               # fewer pixels than this is not a mark anyone reads
+ICON = 8                # a part of a word this wide and high is looked at on its own too: it may be an icon
 CUT = 6                 # how much of a line a scroll area's edge may leave: a tip too small to judge
 HIDDEN = -1             # stands for a picture's pixels: never compared with anything
 
@@ -248,6 +249,10 @@ def marks(image, exclude=()) -> list[Mark]:
         for other, n in around.items():
             if other != base and n >= 4 and contrast(other, base) > ratio:
                 ink, ratio = other, contrast(other, base)
+        for part in mark.get('icons', ()):          # an icon close to its word is no better for the word
+            weaker = _stroke(part, base)
+            if weaker[1] < min(ratio, 3.0):         # lost, not only a thin letter softened at its edges
+                ink, ratio = weaker
         w, h = x1 - x0, y1 - y0
         out.append(Mark(x0, y0, w, h, ink, base, ratio, pixels, h <= 3 or w <= 3 or pixels < 0.09 * w * h))
     return out
@@ -272,6 +277,9 @@ def _words(found: list[dict]) -> list[dict]:
     small = [m for m in found if m['box'][3] - m['box'][1] <= 40 and m['box'][2] - m['box'][0] <= 60]
     rest = [m for m in found if m not in small] if len(small) != len(found) else []
     small.sort(key=lambda m: (m['box'][0], m['box'][1]))
+    for mark in small:
+        x0, y0, x1, y1 = mark['box']
+        mark['icons'] = [mark['ink']] if x1 - x0 >= ICON and y1 - y0 >= ICON else []
     open_, done = [], []
     for mark in small:
         x0, y0, x1, y1 = mark['box']
@@ -280,7 +288,8 @@ def _words(found: list[dict]) -> list[dict]:
             overlap = min(y1, wy1) - max(y0, wy0)
             if x0 - wx1 <= GLYPH_GAP and overlap >= -2 and base(word) == base(mark):
                 word['box'] = [wx0, min(y0, wy0), max(x1, wx1), max(y1, wy1)]
-                word['ink'] += mark['ink']
+                word['ink'] = word['ink'] + mark['ink']
+                word['icons'] = word['icons'] + mark['icons']
                 word['around'] += mark['around']
                 break
         else:
@@ -763,10 +772,27 @@ def _app():
 
 # ------------------------------------------------------------------------------------- the checks
 
+def unseen(widget, image) -> list[str]:
+    """Labels, buttons and fields whose words left no mark at all. Words in exactly the colour behind
+    them are part of that colour to ``marks``, so ``failures`` cannot name the worst pair there is."""
+    from PySide6.QtCore import QPoint, QRect
+    from PySide6.QtWidgets import QAbstractButton, QLabel, QLineEdit, QWidget
+    out = []
+    for part in widget.findChildren(QWidget):
+        if not isinstance(part, (QAbstractButton, QLabel, QLineEdit)) or not part.isVisible() or not part.text():
+            continue
+        if part.visibleRegion().boundingRect() != part.rect():
+            continue                                # cut by a scroll area: its words may be outside
+        if not any(m.ratio >= 3 for m in marks(image.copy(QRect(part.mapTo(widget, QPoint(0, 0)), part.size())))):
+            out.append(f'nothing is seen of {type(part).__name__} "{part.accessibleName() or part.text()}"')
+    return out
+
+
 def check_marks(stage, widget, image) -> list[str]:
-    """Words, icons and lines that are too weak, and a ground that is not the system's window colour."""
+    """Words, icons and lines that are too weak or not there at all, and a ground that is not the
+    system's window colour."""
     out = [f'{mark.ratio:.2f}:1 at {mark.x},{mark.y} {mark.w}x{mark.h} {hexed(mark.ink)} on {hexed(mark.ground)}'
-           f'{" (line)" if mark.line else ""}' for mark in stage.weak(widget, image)]
+           f'{" (line)" if mark.line else ""}' for mark in stage.weak(widget, image)] + unseen(widget, image)
     if stage.palette:
         window = pixel(PALETTES[stage.palette]['window'])
         ground = surfaces(image).most_common(1)[0][0]
@@ -833,6 +859,10 @@ def check_live(make_stage, start, turns, only) -> list[str]:
             widget = stage.show(surface)
             for turn in turns:
                 stage.theme(turn)
+                for _ in range(20):         # long titles are laid out again a few passes later
+                    if same(stage.picture(widget), fresh[surface, turn]):
+                        break
+                    stage.pump()
                 if not same(stage.picture(widget), fresh[surface, turn]):
                     out.append(f'{surface}: changed to {turn or "normal"}, it differs from a window started there')
     return out

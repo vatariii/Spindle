@@ -100,6 +100,36 @@ def test_the_checker_measures_against_the_ground_that_is_really_there(qapp):
     assert weak and all(m.x >= 150 and m.y >= 70 and m.ground == check.pixel((210, 210, 210)) for m in weak)
 
 
+def test_a_faint_icon_is_found_beside_a_strong_word(qapp):
+    """They stand close enough to be read as one word: the word's strokes must not speak for the icon."""
+    image = drawn((255, 255, 255), (55, 0, 110))
+    p = QPainter(image)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(0, 0, 0), 1.6))
+    p.drawPolyline([QPointF(1, 36), QPointF(4, 39), QPointF(9, 32)])
+    p.end()
+    assert check.failures(drawn((255, 255, 255), (55, 0, 110))) == []
+    assert [m.ink for m in check.failures(image)] == [check.pixel((0, 0, 0))]
+
+
+def test_words_in_the_colour_behind_them_are_named(qapp):
+    """The worst pair there is: to the pixels it is only ground, so no mark is found to be judged."""
+    from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+    assert check.failures(drawn((255, 255, 255), (255, 255, 255))) == []
+    page = QWidget()
+    column = QVBoxLayout(page)
+    for name, ink in (('Seen', '#000000'), ('Lost', '#ffffff')):
+        part = QPushButton('-|-|-')
+        part.setAccessibleName(name)
+        part.setStyleSheet(f'background: #ffffff; border: none; color: {ink}; font-size: 24px;')
+        column.addWidget(part)
+    page.setStyleSheet('QWidget { background: #ffffff; }')
+    page.show()
+    found = check.unseen(page, page.grab().toImage())
+    page.deleteLater()
+    assert found == ['nothing is seen of QPushButton "Lost"']
+
+
 def test_a_picture_is_left_out_and_a_ring_is_counted(qapp):
     image = drawn((0, 0, 0), (255, 255, 255))
     p = QPainter(image)
