@@ -544,6 +544,7 @@ class History:
         self._stats = {}
         self._active = None
         self._points = None
+        self._made = {}             # active requests: id -> (the row as read, its Request)
 
     def _connect(self):
         conn = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=2)
@@ -575,6 +576,19 @@ class History:
         self._stats.clear()
         self._active = None
         self._points = None
+        self._made.clear()
+
+    def _converted(self, rows) -> list:
+        """The active rows as requests, reusing the Request of every row that reads exactly as it did
+        last time: one change in a long line no longer converts the whole line again. Only the rows
+        just read are kept, so a deleted request is not remembered here."""
+        from ..queue_store import QueueStore
+        made = {}
+        for row in rows:
+            read, known = tuple(row), self._made.get(row['id'])
+            made[row['id']] = known if known is not None and known[0] == read else (read, QueueStore._request(row))
+        self._made = made
+        return [request for _read, request in made.values()]
 
     def active(self):
         """The requests in line, being checked or in Apple Music, oldest first: the same rows, order
@@ -586,10 +600,9 @@ class History:
         try:
             conn = self._current()
             if self._active is None:
-                from ..queue_store import QueueStore
                 rows = conn.execute("SELECT * FROM song_requests "
                                     "WHERE status IN ('pending','verifying','queued') ORDER BY id ASC").fetchall()
-                self._active = [QueueStore._request(row) for row in rows]
+                self._active = self._converted(rows)
         except sqlite3.Error:
             self.close()
             return None
@@ -605,10 +618,8 @@ class History:
                 marks = ','.join('?' * len(statuses))
                 rows = conn.execute(f'SELECT * FROM song_requests WHERE status IN ({marks}) '
                                     'ORDER BY id DESC LIMIT ?', (*statuses, limit)).fetchall()
-                from ..models import Request
-                names = Request.__dataclass_fields__
-                self._recent[key] = [Request(**{k: (bool(row[k]) if k == 'clean_requested' else row[k])
-                                                for k in names if k in row.keys()}) for row in rows]
+                from ..queue_store import QueueStore
+                self._recent[key] = QueueStore._requests(rows)
         except sqlite3.Error:
             self.close()
             return []

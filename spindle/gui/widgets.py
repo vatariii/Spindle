@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QLayout,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
@@ -528,6 +528,7 @@ class SignalLine(QWidget):
         row.addStretch(1)
         self.items = {}
         self._elsewhere = set()     # signals another control on the same page already says in words
+        self._said = {}             # what each signal was last told, while its words still measure the same
         for key in keys:
             item = Signal_(tokens)
             item.setVisible(False)
@@ -539,9 +540,18 @@ class SignalLine(QWidget):
 
     def set(self, key, state, message, link=False, breathing=False, short=''):
         if key in self.items:
-            self.items[key].set(state, message, link, breathing, short or self.SHORT.get(key, ''))
+            told = (state, message, link, breathing, short or self.SHORT.get(key, ''))
+            if self._said.get(key) == told:
+                return              # the same again, as at almost every redraw of the queue
+            self._said[key] = told
+            self.items[key].set(*told)
             self.updateGeometry()
             self._fit()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
+            self._said.clear()      # the same words may take another width now: fitted again when next told
 
     def said_elsewhere(self, key, on: bool):
         """Leave a signal out while another control on the page says the same thing (Now's Sending

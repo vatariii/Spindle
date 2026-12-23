@@ -15,7 +15,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout, QMainWindow, QMenu,
                                QStackedWidget, QSystemTrayIcon, QWidget)
@@ -291,7 +291,8 @@ class SpindleWindow(QMainWindow):
         self._page_redraw.timeout.connect(self._refresh_page_now)
         self._status_redraw = QTimer(self, singleShot=True, interval=0)
         self._status_redraw.timeout.connect(self._refresh_status_now)
-        self.redraw_counts = {'page': 0, 'status': 0}     # passes actually drawn (tests and stress notes)
+        # Passes actually drawn (tests and stress notes); 'now': drawn on return, after changes nobody saw.
+        self.redraw_counts = {'page': 0, 'status': 0, 'now': 0}
         self.bus.chat.connect(self.log)
         self.bus.local_result.connect(self.local_done)
         self.bus.diagnostics_finished.connect(self.diagnostics_done)
@@ -735,6 +736,19 @@ class SpindleWindow(QMainWindow):
             self.stats_page.refresh()
         elif key == 'settings':
             self.settings_page.refresh()
+        elif key == 'now':
+            self._draw_now()            # before the page is on screen: its first frame is current
+
+    def _now_seen(self) -> bool:
+        """Whether anyone can see the Now page. When not, its drawing waits (NowPage.draw_unseen);
+        everything else follows the queue at once: the views, the credit, Mini and Micro, the export,
+        the tray, the signals and the setup guide."""
+        return (self.stack.currentWidget() is self.now_page and self.isVisible() and not self.isMinimized()
+                and not self._now_covered)
+
+    def _draw_now(self):
+        if self.now_page.draw_unseen():
+            self.redraw_counts['now'] += 1
 
     # ================================================================== context for pages
 
@@ -1101,7 +1115,7 @@ class SpindleWindow(QMainWindow):
         old_views = list(self._views)
         self.track = track
         active = self._active_requests()
-        self.attribution_now = views.attribution(track, active, self.history.recent(limit=20))
+        self.attribution_now = views.attribution(track, active, self.history.recent(limit=50)[:20])
         changed = (track is None) != (previous is None) or (
             track is not None and previous is not None
             and (track.title, track.artist, track.album, track.provider, track.sign_in)
@@ -1225,7 +1239,7 @@ class SpindleWindow(QMainWindow):
             return    # the reply is shown under its chat line, not as separate activity
         self.entries.insert(0, (when, message, classify(message)))
         del self.entries[300:]
-        self.now_page.set_activity(self.entries)
+        self.now_page.set_activity(self.entries, self._now_seen())
         self._refresh_page_soon()           # Studio or Activity, once per pass however many lines came
 
     def _active_requests(self):
@@ -1233,24 +1247,33 @@ class SpindleWindow(QMainWindow):
         active = self.history.active()
         return active if active is not None else self.store.active()
 
-    def refresh_queue(self):
+    def refresh_queue(self, unseen_too: bool = False):
+        """Read the queue and show it. ``unseen_too``: Now is drawn even if nobody can see it (requests
+        were deleted, or the provider changed: nothing of before may wait there)."""
         pending = self._active_requests()
         self.reasons.forget_missing({r.id for r in pending})
         alpha_line = bool(self.settings.effective_background_alpha)
         self._views = views.view_requests(pending, native_enabled=self.settings.native_queue_enabled,
                                           background_line=alpha_line, protect_foreground=self.settings.protect_foreground,
                                           reasons=self.reasons.reasons, active_provider=self.provider_session.name)
-        self._past = [views.past_view(r) for r in self.history.recent(limit=50)]
+        recent = self.history.recent(limit=50)
+        self._past = [views.past_view(r) for r in recent]
         earlier = [v for v in self._past if v.key == 'played'][:3]
-        self.now_page.set_requests(self._views, earlier)
+        self.now_page.set_requests(self._views, earlier, self._now_seen())
+        if unseen_too:
+            self._draw_now()
         if self.stack.currentWidget() is self.studio_page:
             self._page_redraw.stop()        # drawn now: a pending pass would only repeat it
             self.studio_page.refresh()
         if self.stack.currentWidget() is self.settings_page:
             self.settings_page.sync_from_settings()   # e.g. a moderator's !sr on/off
         if self.track is not None:
-            self.attribution_now = views.attribution(self.track, pending, self.history.recent(limit=20))
-            self._show_credit()
+            # The credit looks no further back than the 20 latest (as update_track does): the same rows,
+            # newest first, already read above.
+            credit = views.attribution(self.track, pending, recent[:20])
+            if credit != self.attribution_now:
+                self.attribution_now = credit
+                self._show_credit()
         self.thumbs.request([v.artwork_id for v in self._views[:30]] + [v.artwork_id for v in self._past[:5]])
         self._status_redraw.stop()          # drawn now: a pending pass would only repeat it
         self._refresh_status_now()
@@ -1587,7 +1610,7 @@ class SpindleWindow(QMainWindow):
             flight.hide()
         if self.details and self.details.get('provider') == 'spotify':
             self.details = None
-        self.refresh_queue()
+        self.refresh_queue(unseen_too=True)
         self.studio_page.refresh()                   # the inspector's thumbnail is redrawn without it
         for window in (self.listen_window, self.mini_window, self.micro_window):
             if window is not None:
@@ -1595,7 +1618,7 @@ class SpindleWindow(QMainWindow):
 
     def _prune_spotify(self):
         if self.music is not None and self.music.prune():
-            self.refresh_queue()
+            self.refresh_queue(unseen_too=True)
 
     def switch_provider(self, target):
         """Switch intake, delivery and this window together (developer preview and tests). Raises
@@ -1691,7 +1714,7 @@ class SpindleWindow(QMainWindow):
             self.log(f'Requests now go to {name}. Requests for {previous.profile.display_name} wait here until '
                      f'you switch back.')
         self._apply_provider_diagnostics()
-        self.refresh_queue()
+        self.refresh_queue(unseen_too=True)
         self._update_numbers()
         # The page on screen rewords itself for the new provider (Studio, Activity, Stats, Settings).
         shown = next((key for key, page in self.pages.items() if page is self.stack.currentWidget()), None)
@@ -2153,11 +2176,13 @@ class SpindleWindow(QMainWindow):
             self.show()
         self.raise_()
         self.activateWindow()
+        self._listen_in_front = False
+        self._update_occlusion()
 
     def open_listen(self):
         if self.listen_window is None:
             self.listen_window = ListenWindow(self)
-            self.listen_window.closed.connect(lambda: QTimer.singleShot(0, self._update_occlusion))
+            self.listen_window.closed.connect(self._listen_closing)
             self.listen_window.geometryChanged.connect(self._update_occlusion)
             self.listen_window.signals.set('twitch', *self.light_states()[0])
             self.listen_window.signals.set('delivery', *self._delivery_signal())
@@ -2211,15 +2236,42 @@ class SpindleWindow(QMainWindow):
             if window is not None and window.isVisible():
                 window.refresh()
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        # Restored, or in front of Listen again. (Qt also sends these while the window is being built.)
+        if event.type() == QEvent.Type.ActivationChange and getattr(self, 'listen_window', None) is not None:
+            self._update_occlusion()
+        elif event.type() == QEvent.Type.WindowStateChange and self.stack is not None and self._now_seen():
+            self._draw_now()
+
     def showEvent(self, event):
         super().showEvent(event)
+        if self._now_seen():
+            self._draw_now()          # changes that came while the window was hidden: before the first frame
         dark_title_bar(self, self.atmosphere.tokens.base)
         if stylesheet(self.atmosphere.tokens) != getattr(self, '_css', None):
             self._restyle()           # the album changed while every window was hidden
 
+    stack = None                    # until build_ui
+    _now_covered = False            # Listen hides the whole dashboard, Now included
+    _listen_in_front = False        # of the dashboard: the one of the two that was active last
+
+    def _listen_closing(self):
+        """Listen is about to close: Now is drawn while it is still covered, so what appears is current."""
+        if self._now_covered:
+            self._now_covered = False
+            if self._now_seen() and self.now_page.draw_unseen():
+                self.redraw_counts['now'] += 1
+                self.now_page.repaint()
+        QTimer.singleShot(0, self._update_occlusion)
+
     def _update_occlusion(self):
         """A full-screen Listen window over the dashboard: the hidden cover stops drawing and decoding for it."""
         lw = self.listen_window
+        if self.isActiveWindow():
+            self._listen_in_front = False
+        elif lw is not None and lw.isActiveWindow():
+            self._listen_in_front = True
         covered = bool(lw is not None and lw.isVisible() and not self.isMinimized()
                        and lw.frameGeometry().contains(self.frameGeometry()))
         cover = self.now_page.hero.cover
@@ -2227,6 +2279,10 @@ class SpindleWindow(QMainWindow):
             cover.suppressed = covered
             self.session.views_changed()
             self.field.set_occluded(covered)
+        # Now waits only if it is certainly out of sight: the dashboard can also be the one in front.
+        self._now_covered = covered and self._listen_in_front and not lw.isMinimized()
+        if self._now_seen():
+            self._draw_now()
 
 
 def clear_summary(removed: int, kept_states) -> str:

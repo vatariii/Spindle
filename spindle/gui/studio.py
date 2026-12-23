@@ -1204,6 +1204,7 @@ class StudioPage(QWidget):
         # When a row of controls would wrap, it gives way in place instead (see _fit_rows), so a
         # 1100x700 window keeps the request list and both Delivery buttons on screen.
         self._controls_compact = None
+        self._controls_said = None      # what set_controls last showed, while the words still measure the same
         self._diag_compact = None
         self.head_row.installEventFilter(self)
         self.controls_row.installEventFilter(self)
@@ -1292,6 +1293,11 @@ class StudioPage(QWidget):
         need = self._diag_flow.heightForWidth(max(1, self._diag_row.width()))
         if need > 0 and need != self._diag_row.minimumHeight():
             self._diag_row.setMinimumHeight(need)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.StyleChange, QEvent.Type.FontChange):
+            self._controls_said = None      # the same words may take another width now
 
     def _fit_rows(self):
         self._fit_head()
@@ -1510,6 +1516,10 @@ class StudioPage(QWidget):
 
     def set_controls(self, intake_open: bool, sending_on: bool, waiting: int, player: str) -> None:
         """Show whether requests are taken and sent, and how many could be cleared."""
+        told = (intake_open, sending_on, waiting, player)
+        if told == self._controls_said:
+            return                             # the same again, as at almost every redraw of the queue
+        self._controls_said = told
         self.intake_state.setText('Taking requests' if intake_open else 'Requests paused')
         tone = 'ok' if intake_open else 'wait'
         if self.intake_state.property('tone') != tone:
