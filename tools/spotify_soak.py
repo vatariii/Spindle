@@ -26,8 +26,9 @@ What it checks:
   steps by about 15.6 ms on Windows, so older lateness figures are only that exact.
 
 Verdict and exit code: PASS 0 (every check ran and holds, and app.py and spindle/ were those of the
-commit named in summary.json), FAIL 1, INCOMPLETE 3 (stopped early, or a check had nothing to look at:
-"not_exercised"), CHANGED TREE 4 (as PASS, but the app's files were not those of the commit).
+commit named in summary.json), FAIL 1 (a check failed, even if the run was then stopped), INCOMPLETE 3
+(stopped early, or a check had nothing to look at: "not_exercised"), CHANGED TREE 4 (as PASS, but the
+app's files were not those of the commit).
 
 Safety: LOCALAPPDATA points at a fresh folder under --out (the real data folder is never opened);
 Twitch is never started; Apple Music is a fake bridge and a fake catalog; outbound connections are

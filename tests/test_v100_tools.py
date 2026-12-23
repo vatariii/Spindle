@@ -106,6 +106,7 @@ def test_lateness_is_measured_with_a_clock_fine_enough_for_it():
         text = (TOOLS / name).read_text(encoding='utf-8')
         for function in ('tick', 'watchdog'):
             found = re.search(rf'\n    def {function}\(\):\n((?:        .*\n|\n)+)', text)
+            assert found or (name, function) == ('spotify_soak.py', 'watchdog')      # it has none
             if found:
                 assert 'perf_counter' in found.group(1) and 'time.monotonic' not in found.group(1), (name, function)
         assert "time.get_clock_info('perf_counter')" in text
@@ -114,7 +115,7 @@ def test_lateness_is_measured_with_a_clock_fine_enough_for_it():
 @pytest.mark.parametrize('complete, correct, source, word, code', [
     (True, True, CLEAN, 'CORRECT', 0), (True, False, CLEAN, 'FAILED', 1), (False, True, CLEAN, 'INCOMPLETE', 3),
     (True, True, CHANGED, 'CHANGED TREE', 4), (True, True, {**CLEAN, 'tree': 'unknown'}, 'CHANGED TREE', 4),
-    (True, False, CHANGED, 'FAILED', 1), (False, False, CHANGED, 'INCOMPLETE', 3)])
+    (True, False, CHANGED, 'FAILED', 1), (False, False, CHANGED, 'FAILED', 1), (False, False, CLEAN, 'FAILED', 1)])
 def test_only_a_finished_correct_run_of_a_named_commit_is_clean(complete, correct, source, word, code):
     import stage3_soak
     assert stage3_soak.judge(complete, correct, source) == (word, code)

@@ -64,9 +64,10 @@ def still(root: Path, began: dict) -> dict:
 
 
 def judge(complete: bool, correct: bool, source: dict) -> tuple[str, int]:
-    """A long run's verdict and its exit code. Only a clean tree can give the first one."""
-    if not complete:
-        return 'INCOMPLETE', 3
+    """A long run's verdict and its exit code. Only a clean tree can give the first one. A failed check
+    counts whether the run finished or not: running it again would not undo what it found."""
     if not correct:
         return 'FAILED', 1
+    if not complete:
+        return 'INCOMPLETE', 3
     return ('CORRECT', 0) if source['tree'] == 'clean' else ('CHANGED TREE', 4)

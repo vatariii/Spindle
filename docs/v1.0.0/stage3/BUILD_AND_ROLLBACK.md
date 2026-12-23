@@ -108,7 +108,8 @@ change the verdict. Run them from a clean checkout of the candidate.
 - **`stage3_soak.py` writes as it goes:** raw tick times every 5 seconds, samples every 30, everything else
   every minute and after each problem. `summary.json` says `INCOMPLETE` until the run has finished, so a
   crash, a kill or a power cut leaves what was collected, marked as such.
-- A check that had nothing to look at makes a soak `INCOMPLETE` and is named under `not_exercised`.
+- A check that had nothing to look at makes a soak `INCOMPLETE` and is named under `not_exercised`. A failed
+  check gives `FAILED` (`FAIL` in `spotify_soak.py`), also when the run was stopped afterwards.
 
 ## The installer
 

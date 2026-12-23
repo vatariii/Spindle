@@ -43,8 +43,8 @@ timing, so its figures are never used for the targets: run it as a second proces
 The verdict and exit code (the targets are reported separately and do not change them):
 - CORRECT, 0: the run is complete, every correctness check ran and holds, and app.py and spindle/ were
   those of the named commit from start to end;
-- FAILED, 1: a correctness check failed;
-- INCOMPLETE, 3: it stopped early, did not finish its plan, or a check had nothing to look at
+- FAILED, 1: a correctness check failed, in a finished run or a stopped one ("complete" says which);
+- INCOMPLETE, 3: it broke, stopped early, did not finish its plan, or a check had nothing to look at
   ("not_exercised" says which). --fast above about 120 is too short for some of them;
 - CHANGED TREE, 4: as CORRECT, but the app's files were not those of the commit, so it proves nothing
   about one.
