@@ -2419,6 +2419,8 @@ class SpindleWindow(QMainWindow):
 
     def _listen_closing(self):
         """Listen is about to close: Now is drawn while it is still covered, so what appears is current."""
+        if self._shut_down:
+            return                    # Spindle itself is closing: nothing appears, and nothing may call back
         if self._now_covered:
             self._now_covered = False
             if self._now_seen():
@@ -2427,6 +2429,8 @@ class SpindleWindow(QMainWindow):
 
     def _update_occlusion(self):
         """A full-screen Listen window over the dashboard: the hidden cover stops drawing and decoding for it."""
+        if self._shut_down:
+            return                    # asked for just before closing; the window may already be gone
         lw = self.listen_window
         if self.isActiveWindow():
             self._listen_in_front = False

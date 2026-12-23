@@ -56,6 +56,16 @@ def _open_and_tear_down(qapp, compact):
     return weakref.ref(window)
 
 
+def test_closing_over_an_open_listen_asks_the_gone_window_nothing(qapp, capfd):
+    """Listen's closing asks the dashboard to look again a moment later; by then there may be no dashboard."""
+    gone = _open_and_tear_down(qapp, compact=True)
+    for _ in range(5):
+        qapp.processEvents()
+    gc.collect()
+    assert 'already deleted' not in capfd.readouterr().err
+    assert gone() is None
+
+
 def test_a_closed_window_is_freed(qapp):
     plain = _open_and_tear_down(qapp, compact=False)
     with_compact_views = _open_and_tear_down(qapp, compact=True)
@@ -196,6 +206,7 @@ class Live:
         self.windows.append(w)
         w.resize(1100, 700)
         w.show()
+        self.until(lambda: self.named('AppleMedia'))    # the player is watched once the window is up
         return w
 
     def connected(self, **services):
@@ -232,9 +243,10 @@ def live(qapp, monkeypatch):
 
 def _join(before):
     """Every thread started since ``before`` ends by itself (none is left waiting for ever)."""
-    for thread in set(threading.enumerate()) - before:
-        thread.join(15)
-        assert not thread.is_alive(), f'{thread.name} never ended'
+    end = time.monotonic() + 15
+    while left := set(threading.enumerate()) - before:      # one may only just be starting: it cannot be joined yet
+        assert time.monotonic() < end, f'{sorted(t.name for t in left)} never ended'
+        time.sleep(0.005)
 
 
 def _running(root):
