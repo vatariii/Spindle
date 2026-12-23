@@ -78,6 +78,23 @@ def test_a_tree_that_changes_while_a_tool_runs_is_a_changed_one(repo):
                    check=True, capture_output=True)
     ended = still(repo, began)              # clean again, but another commit
     assert ended['tree'] == 'changed' and ended['commit'] == began['commit']
+    assert ended['changed'] == ['app.py']   # and the result says which file
+
+
+def test_work_beside_the_app_does_not_spoil_a_long_run(repo):
+    """Four hours are not thrown away because a tool was edited, or a note committed, meanwhile."""
+    from source_state import judge, source_state, still
+    began = source_state(repo)
+    (repo / 'tools' / 'a_tool.py').write_bytes(b'x = 2\n')
+    ended = still(repo, began)
+    assert ended['tree'] == 'clean' and ended['tools_changed'] == ['tools/a_tool.py']
+    (repo / 'docs' / 'note.md').write_bytes(b'a result\n')
+    subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c',
+                    'commit.gpgsign=false', '-c', 'core.autocrlf=false', 'commit', '-qm', 'a note', 'docs/note.md'], cwd=repo,
+                   check=True, capture_output=True)
+    ended = still(repo, began)
+    assert ended['tree'] == 'clean' and ended['commit'] == began['commit'] != ended['commit_at_the_end']
+    assert ended['tools_changed'] == ['tools/a_tool.py'] and judge(True, True, ended) == ('CORRECT', 0)
 
 
 # ------------------------------------------------------------------------ the four-hour run (BQ-1, BQ-3)

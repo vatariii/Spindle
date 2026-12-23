@@ -43,12 +43,23 @@ def source_state(root: Path) -> dict:
 
 
 def still(root: Path, began: dict) -> dict:
-    """``began`` when the source is as it was then; otherwise a changed tree, whatever it is now."""
+    """``began`` when the app's files are as they were then; otherwise a changed tree, whatever it is now.
+    Tools edited meanwhile are added to the list. A commit that left the app alone is only named."""
     now = source_state(root)
-    if now == began:
-        return began
-    return {**began, 'tree': 'changed', 'changed': sorted({*began['changed'], *now['changed']}),
-            'tools_changed': sorted({*began['tools_changed'], *now['tools_changed']}),
+    ended = {**began, 'tools_changed': sorted({*began['tools_changed'], *now['tools_changed']})}
+    names, moved = {*now['changed']}, now['commit'] != began['commit']
+    same = now['tree'] == began['tree'] and now['changed'] == began['changed']
+    if moved and now['commit'] and began['commit']:
+        try:
+            between = {n for n in _git(root, 'diff', '--name-only', '--no-renames', '-z', began['commit'],
+                                       now['commit'], '--', *APP).split('\0') if n}
+        except (OSError, subprocess.SubprocessError):
+            same, between = False, set()
+        names |= between
+        same = same and not between
+    if same:
+        return {**ended, 'commit_at_the_end': now['commit']} if moved else ended
+    return {**ended, 'tree': 'changed', 'changed': sorted({*began['changed'], *names}),
             'changed_while_it_ran': {'commit': now['commit'], 'tree': now['tree']}}
 
 

@@ -98,7 +98,8 @@ writes `smoke.json`: the zip's SHA-256, the commit the program names, every chec
 `tools\stage3_soak.py`, `tools\spotify_soak.py` and `tools\stage3_migration.py` run the source tree, not the
 package. Each result names the commit and lists changed files. With a changed, new or ignored file
 under `spindle/` or in `app.py`, at the start or at the end, the best verdict is `CHANGED TREE` (exit code
-4), never a pass. Run them from a clean checkout of the candidate.
+4), never a pass. Edited tools, and a commit made meanwhile that leaves the app alone, are named but do not
+change the verdict. Run them from a clean checkout of the candidate.
 
 - **Interface lateness** is timed with `time.perf_counter`. Runs before 23 December 2026 used
   `time.monotonic`, which steps by about 15.6 ms on Windows with Python 3.12: a 99th percentile near
