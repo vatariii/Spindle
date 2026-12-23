@@ -204,6 +204,14 @@ without it.
   players let go of their background pictures. `tests/test_v100_trial_paint.py`.
 - **Settings kept 65 copies of the whole style sheet.** Each part now gets only the rules it can use, which
   saves about 8 MB. `spindle/gui/part_styles.py`, `tests/test_v100_part_styles.py`.
+- **Memory was still over the limit.** Style sheets are written shorter, because Qt keeps every word of
+  them. A new background no longer exists beside the old one, a page fade no longer leaves a picture of
+  the page behind for each step, a blocklist save no longer builds the whole file in memory, and a library
+  that guesses text encodings is not loaded. An answer that names no encoding is now read as UTF-8.
+  `tests/test_v100_trial_memory.py`.
+- **A Spotify call could slip into a wait.** Spindle looked at the wait, then fetched its sign-in token,
+  then sent. If another call was told to wait in between, this one still went out. One long run of about
+  90 counted such a call. Spindle now looks again right before it sends. `tests/test_v100_pause_gap.py`.
 
 Left as they are: a Spindle whose window is frozen still counts as answering a second start, and
 **Remove files** pressed twice while export runs also removes the live files, which come back at the
@@ -340,19 +348,25 @@ script leaves out the first start after unpacking and takes the median of the ot
 An idle PC will give other numbers. The figures for the frozen package are in the evidence package.
 
 **The trial run, before and after its fixes.** 62 minutes of the four-hour workload at four times the
-speed, 5,000 blocklist rules, offscreen, with fakes. Both runs ended `CORRECT`: no duplicate, no
-exception, no network attempt. The runs differ in more than Spindle: the tool was corrected in between
-(next paragraph), and only the second used the heap `Spindle.exe` asks for. So the table shows where the
-candidate stands, not how much each fix gave.
+speed, 5,000 blocklist rules, offscreen, with fakes. No run had a duplicate, an exception or a network
+attempt. The first two ended `CORRECT`. The third ended `CHANGED TREE`, because its changes were not
+committed yet: it had the memory fixes, but not the second look before a Spotify call. The runs differ in
+more than Spindle: the tool was corrected in between (below), and only the last two used the heap
+`Spindle.exe` asks for. So the table shows where the candidate stands, not how much each fix gave.
 
-| | Limit | First, `52ce49e` | Second, `09f33e4` |
-| :-- | :-- | :-- | :-- |
-| private memory, highest | 120 MB | 174.9 MB, **missed** | 151.1 MB, **missed** |
-| private memory, minute 60 | | about 157 MB | about 132 MB |
-| interface delay, 99 in 100 below | 30 ms | 11.9 ms | 3.3 ms |
-| interface delay, longest | 100 ms | 170.8 ms, **missed** | 60.1 ms |
-| idle CPU, Apple Music | 4 % | 1.7 % | 1.5 % |
-| idle CPU, Spotify | 2 % | 4.9 %, **missed** | 1.6 % |
+| | Limit | First, `52ce49e` | Second, `09f33e4` | Third |
+| :-- | :-- | :-- | :-- | :-- |
+| private memory, highest | 120 MB | 174.9 MB, **missed** | 151.1 MB, **missed** | 115.4 MB |
+| private memory, minute 60 | | about 157 MB | about 132 MB | about 104 MB |
+| interface delay, 99 in 100 below | 30 ms | 11.9 ms | 3.3 ms | 3.7 ms |
+| interface delay, longest | 100 ms | 170.8 ms, **missed** | 60.1 ms | 43.9 ms |
+| idle CPU, Apple Music | 4 % | 1.7 % | 1.5 % | 1.9 % |
+| idle CPU, Spotify | 2 % | 4.9 %, **missed** | 1.6 % | 1.6 % |
+
+About 12 MB of the fall from the second to the third is not Spindle's own memory: 9 MB is the source text
+that only a run from source keeps, and 3 MB the tool's own. The package does not get smaller by that. The
+margin is small. Two runs of the same work with tests running beside them had an idle CPU with Spotify of
+2.7 % and 3.0 %, over the limit; three on a quieter PC had 1.4 % to 1.6 %.
 
 **A change of service and of song, one at a time.** Same tool, same heap, quiet PC. Five new processes
 each for the switches (medians), one for the songs and one for the memory.
@@ -366,8 +380,11 @@ each for the switches (medians), one for the songs and one for the memory.
 
 **The four-hour run's tool.** A trial run missed three limits: memory, the longest interface delay and
 idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so the tool was changed on
-23 December 2026. No limit and no check was relaxed.
+23 December 2026. No limit was relaxed. One check counts differently, the first below.
 
+- A Spotify call of another thread within 50 ms of an answer that says to wait was already under way.
+  It used to fail the run; now it is reported apart. A call sent later in the wait still fails it, and so
+  does one sent again by the thread that was told to wait.
 - A sign-in, a switch, a deletion and a page change each get a pass of the interface thread of their own,
   as separate clicks would. Before, one pass held three of them. Each pass is held to the same 100 ms.
 - Each Spotify period now has one plain switch to Apple Music and back. It was never tried before, and a
