@@ -112,11 +112,7 @@ def seeded(qapp, profile, monkeypatch):
     w.show()
     pump(qapp)
     yield w
-    w.session.shutdown()
-    w.thumbs.stop()
-    if w.tray is not None:
-        w.tray.hide()
-    w.store.close()
+    w.shutdown()
     w.hide()
     w.deleteLater()
     pump(qapp)

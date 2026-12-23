@@ -46,13 +46,7 @@ class NoLookups:
 
 
 def close_window(w):
-    for child in (w.mini_window, w.micro_window, w.listen_window):
-        if child is not None:
-            child.close()
-    w.session.shutdown()
-    w.thumbs.stop()
-    if w.tray is not None:
-        w.tray.hide()
+    w.shutdown()
     w.hide()
 
 

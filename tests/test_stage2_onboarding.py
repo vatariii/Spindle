@@ -80,15 +80,7 @@ def make_window(qapp, tmp_path, monkeypatch):
         return w
 
     def close(w):
-        for child in (w.mini_window, w.micro_window, w.listen_window):
-            if child is not None:
-                child.close()
-        w.session.shutdown()
-        w.thumbs.stop()
-        if w.tray is not None:
-            w.tray.hide()
-        w.history.close()
-        w.store.close()
+        w.shutdown()
         w.hide()
         w.deleteLater()
         pump(qapp)
