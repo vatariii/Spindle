@@ -196,3 +196,23 @@ def test_leaving_chat_stops_its_minutes(window, qapp, monkeypatch, leave):  # no
     assert stopped == [1] and w.twitch is None and w.twitch_state == 'offline'
     assert minutes.text() == '—' and caption.text() == 'Twitch chat not connected'
     assert w.connect_button.text() == 'Connect Twitch' and w.connect_button.isEnabled()
+
+
+# ------------------------------------------------------------------ screen-3: a credit that comes late
+
+def test_a_credit_that_comes_while_the_song_plays_gets_its_room(window, qapp):  # noqa: F811
+    show(qapp, window, 'now', SMALL)
+    window.update_track(Track('Until the Last Ferry Turns Its Lantern Toward the Harbour', 'Mira Okafor',
+                              'Low Tide Choir', 222_000, '9', playing=True))
+    settle(qapp)
+    hero = window.now_page.hero
+    assert hero.attribution.isHidden() and '\n' not in hero.title.text()
+    window.attribution_now = views.Attribution('viewer', '@viewer1', 'Requested in Twitch chat at 21:40', 1)
+    window._show_credit()
+    settle(qapp)
+    assert hero.attribution.isVisible()
+    shown = (hero.title.room, hero.block.geometry(), hero.title.font().pixelSize())
+    assert hero.title.height() >= hero.title.heightForWidth(hero.title.width())     # no line is cut
+    hero.fit_text()
+    settle(qapp)
+    assert shown == (hero.title.room, hero.block.geometry(), hero.title.font().pixelSize())

@@ -1220,8 +1220,7 @@ class SpindleWindow(QMainWindow):
     def _show_credit(self):
         """Who asked for the playing song changed while it plays: Now and the Studio say the same."""
         credit = self.attribution_now
-        self.now_page.hero.attribution.setVisible(credit.kind != 'none')
-        self.now_page.hero.attribution.set(credit.kind, credit.who, credit.detail)
+        self.now_page.set_credit(credit)
         self.studio_page.set_song(self.track, credit)
 
     def update_details(self, details):

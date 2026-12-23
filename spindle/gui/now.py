@@ -1009,11 +1009,15 @@ class NowPage(QWidget):
         self.hero.title.setText(track.title)
         self.hero.artist.setText(track.artist or 'Unknown artist', lines=self.hero.ARTIST_LINES)
         self.hero.set_album(track.album or '')
-        # Only a request says who asked for it; the streamer's own music needs no line.
+        self.set_credit(attribution)
+        self._changed()
+
+    def set_credit(self, attribution):
+        """Who asked for the playing song. Only a request says so; the streamer's own music needs no line.
+        The words are placed again: the line's height is the title's when it is not there."""
         self.hero.attribution.setVisible(attribution.kind != 'none')
         self.hero.attribution.set(attribution.kind, attribution.who, attribution.detail)
         self.hero.fit_text()
-        self._changed()
 
     # Drawing that waits while Now is on no screen (another page, minimised, in the tray, or under a
     # full-screen Listen): what it shows is kept here and drawn once, by draw_unseen(), on return.
