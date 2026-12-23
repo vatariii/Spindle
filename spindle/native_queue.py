@@ -1389,6 +1389,8 @@ class NativeQueueBridge:
                     self._background = Uia2Bridge(
                         record_sink=attempt_record_sink(data_dir() / 'diagnostics'),
                     )
+                if self._closed and callable(getattr(self._background, 'shutdown', None)):
+                    self._background.shutdown()     # Spindle closed as its first call was made: it sends nothing
             return self._background
 
     def enqueue_background(self, track: Track, gate, position: str = 'next') -> Delivery:

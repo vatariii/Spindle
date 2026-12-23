@@ -2133,7 +2133,7 @@ class SpindleWindow(QMainWindow):
         stop('delivery', 'auto_queue', lambda worker: worker.stop_event.set())
         stop('Apple Music calls', 'native_queue', lambda bridge: bridge.shutdown())
         stop('delivery', 'auto_queue', lambda worker: worker.stop())
-        self._detach()
+        stop('what was still on its way', 'bus', lambda _bus: self._detach())
         # Windows of their own: Qt does not delete them with this one, and each refers back to it.
         for name in ('listen_window', 'mini_window', 'micro_window'):
             stop('a compact window', name,

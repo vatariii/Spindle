@@ -107,6 +107,7 @@ _V1_COLUMNS = (
 # A claim made by another delivery worker is left alone for this long: that worker may be about
 # to commit add_in_flight. Its token still guards the write if the lease runs out first.
 CLAIM_LEASE_SECONDS = 120.0
+CLOSE_WAIT_MS = 250             # the longest close() waits for another program that is reading the database
 # Requests of every provider share the viewer cooldown (switching provider never resets it), and
 # all live requests together are capped at this many times the per-provider queue limit, so held
 # requests of an inactive provider cannot grow without bound.
@@ -1044,6 +1045,9 @@ class QueueStore:
                 return self.last_close_checkpoint
             emptied = False
             try:
+                # The interface thread closes the database: another program reading it must not hold the
+                # closing window for the whole lock timeout. The log is replayed at the next start instead.
+                self.conn.execute(f'PRAGMA busy_timeout={CLOSE_WAIT_MS}')
                 busy, _frames, _done = self.conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
                 emptied = not busy
             except sqlite3.Error:

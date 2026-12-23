@@ -8,11 +8,13 @@ import gc
 import json
 import logging
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
 import types
 import weakref
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer, qInstallMessageHandler
@@ -394,6 +396,49 @@ def test_closing_the_database_again_does_nothing(tmp_path, caplog):
     assert caplog.text == ''            # a second close used to say the log could not be written back
 
 
+def test_another_program_reading_the_database_does_not_hold_the_closing_window(tmp_path, caplog):
+    store = QueueStore(tmp_path / 'q.db')
+    reader = sqlite3.connect(tmp_path / 'q.db')
+    reader.execute('BEGIN')
+    reader.execute('SELECT COUNT(*) FROM song_requests').fetchone()
+    store.add(Track('Slow Orbit', 'The Lanterns', '', 1000, 'so', ''), 'ada', 'ada', max_queue=5, max_per_viewer=5,
+              cooldown_seconds=0)               # written after what the other program is looking at
+    began = time.monotonic()
+    assert store.close() is False
+    assert time.monotonic() - began < 3         # it was the lock timeout, 5 s, on the interface thread
+    assert 'replayed at the next start' in caplog.text
+    reader.close()
+    again = QueueStore(tmp_path / 'q.db')
+    assert [r.title for r in again.active()] == ['Slow Orbit'] and again.close() is True
+
+
+def test_a_list_that_cannot_let_go_does_not_keep_the_rest_running(live, caplog):
+    w = live.connected()
+    w.open_listen()
+
+    class Broken(list):
+        def remove(self, _item):
+            raise RuntimeError('invented')
+    w.blocklist.listeners = Broken(w.blocklist.listeners)
+    history, closed = w.history, []
+    history.close = lambda: closed.append(1)
+    w.shutdown()
+    assert w.listen_window is None and closed == [1] and w.session._closed
+    assert 'did not stop cleanly' in caplog.text
+
+
+def test_the_long_runs_can_still_read_their_database_after_the_window_closed(tmp_path):
+    """Qt closes the window as part of quit(), so what a soak checks at its end is read after that."""
+    root = Path(__file__).resolve().parent.parent
+    out = tmp_path / 'soak'
+    done = subprocess.run([sys.executable, str(root / 'tools' / 'stage3_soak.py'), str(out), '--minutes', '60',
+                           '--fast', '600', '--rules', '10'], cwd=root, capture_output=True, text=True, timeout=180)
+    crash = out / 'crash.txt'
+    assert not crash.exists(), crash.read_text(encoding='utf-8')
+    summary = json.loads((out / 'summary.json').read_text(encoding='utf-8'))
+    assert summary['requests_by_state'] and not summary['exceptions'], done.stdout
+
+
 def test_settings_that_could_not_be_saved_are_not_written_after_the_window_closed(live, monkeypatch):
     w = live.build()
     page, saves = w.settings_page, []
@@ -525,6 +570,20 @@ def test_nothing_starts_a_background_worker_for_a_closed_window(live):
     assert not w.native_queue.enqueue_background(track, lambda before: True).verified
     assert w.native_queue.check_present(track).uncertain
     assert w.native_queue._background is None and live.apple.calls == []
+
+
+def test_a_first_background_call_that_meets_the_close_sends_nothing(live):
+    """The worker is past its last look at the switch when Spindle closes, and no background call was made before."""
+    bridge = NativeQueueBridge(background_factory=lambda: Uia2Bridge(backend_factory=lambda: live.apple))
+    make, track = bridge.background_bridge, Track('Late', 'Artist', '', 1000, 'late', '')
+
+    def closes_first():
+        bridge.shutdown()
+        return make()
+    bridge.background_bridge = closes_first
+    answer = bridge.enqueue_background(track, lambda before: True)
+    assert not answer.verified and not answer.uncertain and 'closing' in answer.reason
+    assert live.apple.calls == [] and bridge.workers() == []
 
 
 def test_covers_that_land_after_the_window_closed_are_not_drawn(live, qapp, redraws):
