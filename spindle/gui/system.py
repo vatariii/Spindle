@@ -8,6 +8,9 @@ from __future__ import annotations
 import ctypes
 import sys
 
+from PySide6.QtCore import QEvent, QObject, QTimer
+from PySide6.QtGui import QGuiApplication
+
 SPI_GETCLIENTAREAANIMATION = 0x1042
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_CAPTION_COLOR = 35
@@ -161,32 +164,34 @@ def qt_reduces_motion():
         return None
 
 
+class _AppearanceWatcher(QObject):
+    """Defined once, not once per window: Qt for Python keeps every QObject class for the life of the
+    process, so a class made inside a function also keeps the window that function was given."""
+
+    KINDS = (QEvent.Type.ThemeChange, QEvent.Type.ApplicationPaletteChange)
+
+    def __init__(self, window, on_change):
+        super().__init__(window)
+        self.timer = QTimer(self, singleShot=True, interval=0)
+        self.timer.timeout.connect(on_change)
+        window.installEventFilter(self)
+        try:
+            hints = QGuiApplication.styleHints()
+            hints.colorSchemeChanged.connect(self.timer.start)
+            access = hints.accessibility()
+            access.contrastPreferenceChanged.connect(self.timer.start)
+            access.motionPreferenceChanged.connect(self.timer.start)
+        except (AttributeError, RuntimeError):
+            pass
+
+    def eventFilter(self, obj, event):
+        if event.type() in self.KINDS:
+            self.timer.start()
+        return False
+
+
 def watch_appearance(window, on_change):
     """Call ``on_change()`` once, in the next pass of the event loop, whenever the system theme,
     palette, contrast or motion preference may have changed. Watches only ``window``'s own
     events and Qt's style-hint signals: no global hook, no polling."""
-    from PySide6.QtCore import QEvent, QObject, QTimer
-    from PySide6.QtGui import QGuiApplication
-
-    class Watcher(QObject):
-        KINDS = (QEvent.Type.ThemeChange, QEvent.Type.ApplicationPaletteChange)
-
-        def __init__(self):
-            super().__init__(window)
-            self.timer = QTimer(self, singleShot=True, interval=0)
-            self.timer.timeout.connect(on_change)
-            window.installEventFilter(self)
-            try:
-                hints = QGuiApplication.styleHints()
-                hints.colorSchemeChanged.connect(self.timer.start)
-                access = hints.accessibility()
-                access.contrastPreferenceChanged.connect(self.timer.start)
-                access.motionPreferenceChanged.connect(self.timer.start)
-            except (AttributeError, RuntimeError):
-                pass
-
-        def eventFilter(self, obj, event):
-            if event.type() in self.KINDS:
-                self.timer.start()
-            return False
-    return Watcher()
+    return _AppearanceWatcher(window, on_change)

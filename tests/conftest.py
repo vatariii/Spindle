@@ -78,6 +78,16 @@ def _no_real_credential_manager():
         keyring.set_keyring(previous)
 
 
+@pytest.fixture(autouse=True)
+def _deliver_deferred_deletes():
+    """``deleteLater()`` is only honoured by a running event loop, and tests have none: without this
+    every window a test tore down would stay in memory until the run ends."""
+    yield
+    from PySide6.QtCore import QCoreApplication, QEvent
+    if QCoreApplication.instance() is not None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
+
 @pytest.fixture(scope='session')
 def qapp():
     from PySide6.QtWidgets import QApplication

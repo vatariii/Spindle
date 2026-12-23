@@ -377,6 +377,7 @@ def draw_pulse(p: QPainter, center: QPointF, first: float, t: float, tokens):
 
 # ---------------------------------------------------------------------- the GPU layer
 
+@lru_cache(maxsize=1)         # Qt for Python never frees a QObject class: make it once, not per layer
 def _gpu_layer_class():
     from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
