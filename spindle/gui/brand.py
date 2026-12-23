@@ -82,17 +82,28 @@ def _colours(mode: str, accent: QColor | None):
     return IVORY, COPPER                      # 'gradient': the brand colour on dark grounds
 
 
+def on_window(mode: str = 'gradient'):
+    """(waiting, playing) for a mark drawn straight on one of Spindle's windows. A contrast theme's
+    window can be any colour, so there the mark takes the theme's own text and accent colours."""
+    from . import theme
+    hc = theme.contrast_tokens()
+    if hc is None:
+        return _colours(mode, None)
+    return QColor(*hc.text), QColor(*(hc.text if mode == 'white' else hc.accent))
+
+
 def paint_mark(p: QPainter, rect: QRectF, mode: str = 'gradient', pixels: float | None = None,
-               rings: bool | None = None, accent: QColor | None = None):
+               rings: bool | None = None, accent: QColor | None = None, colours=None):
     """Draw the mark into a square rect.
 
     mode: 'gradient' (ivory and copper, dark grounds), 'gradient-light' (obsidian and
     deep copper, light grounds), 'white', 'obsidian', or 'accent' (the playing record
-    in the given colour). `rings` is accepted for older callers and ignored.
+    in the given colour). `colours` (see on_window) replaces the mode's own pair.
+    `rings` is accepted for older callers and ignored.
     """
     pixels = pixels or rect.width()
     waiting, playing = _parts(pixels)
-    c_wait, c_play = _colours(mode, accent)
+    c_wait, c_play = colours or _colours(mode, accent)
     scale = rect.width() / GRID
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -127,7 +138,8 @@ def lockup_path() -> QPainterPath:
     return path
 
 
-def paint_lockup(p: QPainter, rect: QRectF, word: QColor | None = None, mode: str = 'gradient'):
+def paint_lockup(p: QPainter, rect: QRectF, word: QColor | None = None, mode: str = 'gradient',
+                 colours=None):
     """The horizontal lockup, fitted to rect's height and aligned left."""
     x0, y0, w, h = P.LOCKUP_VIEWBOX
     scale = rect.height() / h
@@ -136,7 +148,7 @@ def paint_lockup(p: QPainter, rect: QRectF, word: QColor | None = None, mode: st
     p.translate(rect.left() - x0 * scale, rect.top() - y0 * scale)
     p.scale(scale, scale)
     p.setPen(Qt.PenStyle.NoPen)
-    c_wait, c_play = _colours(mode, None)
+    c_wait, c_play = colours or _colours(mode, None)
     p.fillPath(path_from_svg(P.MARK_WAITING) if rect.height() > 24 else path_from_svg(P.SMALL_WAITING), c_wait)
     p.fillPath(path_from_svg(P.MARK_PLAYING) if rect.height() > 24 else path_from_svg(P.SMALL_PLAYING), c_play)
     p.fillPath(lockup_path(), word or (OBSIDIAN if mode == 'gradient-light' else IVORY))

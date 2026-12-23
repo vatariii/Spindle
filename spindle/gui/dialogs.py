@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QDialog, QLabel, QScrollArea, QWidget
 
 from .. import __version__
 from ..build_info import build_line
-from . import brand
+from . import brand, theme
 from .settings_form import CoreSettingsForm
 from .widgets import Panel, button, clear_scroll, hbox, rule, text, vbox
 
@@ -117,7 +117,12 @@ class Mark(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        brand.paint_tile(p, QRectF(0, 0, self.width(), self.height()))
+        if theme.contrast_tokens() is None:
+            brand.paint_tile(p, QRectF(0, 0, self.width(), self.height()))
+        else:       # no tile of its own colour there: the mark, straight on the dialog
+            side = self.width() * 0.8
+            brand.paint_mark(p, QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side),
+                             colours=brand.on_window())
         p.end()
 
 

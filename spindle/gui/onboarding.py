@@ -19,9 +19,8 @@ from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Si
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QPushButton, QSizePolicy, QWidget
 
-from . import fonts, icons
+from . import fonts, icons, theme
 from .atmosphere import qcolor
-from .theme import TEXT
 from .widgets import Badge, IconButton, Panel, button, flow_row, hbox, text, tone_color, vbox
 
 TWITCH_CONSOLE_URL = 'https://dev.twitch.tv/console/apps'
@@ -253,8 +252,8 @@ class StepMark(QWidget):
         r = QRectF(1.5, 1.5, self.width() - 3, self.height() - 3)
         color = tone_color(tk, STATE_TONE.get(self.state, 'muted'))
         if self.state == 'done':
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(qcolor(tk.ok, 0.22))
+            p.setPen(QPen(qcolor(tk.text), 1.4) if tk.high_contrast else Qt.PenStyle.NoPen)
+            p.setBrush(Qt.BrushStyle.NoBrush if tk.high_contrast else qcolor(tk.ok, 0.22))
             p.drawEllipse(r)
             icons.paint(p, 'check', r.adjusted(4, 4, -4, -4), qcolor(tk.ok), 1.8)
         elif self.state in ('blocked', 'unknown'):
@@ -278,10 +277,10 @@ class StepMark(QWidget):
             c = r.center()
             p.drawLine(QPointF(c.x() - 4, c.y()), QPointF(c.x() + 4, c.y()))
         else:
-            p.setPen(QPen(qcolor(TEXT, 0.45), 1.2))
+            p.setPen(QPen(qcolor(theme.ink(0.45, tk)), 1.2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(r)
-            p.setPen(qcolor(TEXT, 0.86))
+            p.setPen(qcolor(theme.ink(0.86, tk)))
             p.setFont(fonts.font('number_small'))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, str(self.number))
         p.end()

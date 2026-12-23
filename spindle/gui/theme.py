@@ -372,6 +372,14 @@ class Tokens:
     veil: float           # base-coloured veil over everything
     neutral: bool
     high_contrast: bool = False   # a Windows contrast theme is on: system colours, no atmosphere
+    # Only in a contrast theme (empty otherwise), each with the colour it is drawn on or with:
+    select: tuple = ()            # the system's selection: chosen rows, tabs, switches that are on
+    select_text: tuple = ()       # words and icons on ``select``
+    select_edge: tuple = ()       # the line around ``select``, visible on ``base`` whatever the fill
+    link: tuple = ()              # on ``base``; always underlined as well
+    disabled: tuple = ()          # on ``base``; always with a dashed or missing outline as well
+    button: tuple = ()            # a button's face
+    button_text: tuple = ()       # and its words
 
 
 # Secondary (muted) and tertiary (faint) text: cream at these opacities at least, raised further on
@@ -449,13 +457,21 @@ class Contrast:
     def __init__(self):
         self.high = False
         self.colors = dict(HC_DEFAULT)
+        self._tokens = None
 
     def set(self, high: bool, colors: dict | None = None) -> bool:
         """Returns True when anything changed."""
         colors = dict(HC_DEFAULT, **(colors or {})) if high else self.colors
         changed = bool(high) != self.high or (high and colors != self.colors)
         self.high, self.colors = bool(high), colors
+        self._tokens = None
         return changed
+
+    def tokens(self) -> Tokens:
+        """These colours as tokens (kept: painters ask for them on every paint)."""
+        if self._tokens is None:
+            self._tokens = high_contrast_tokens(self.colors)
+        return self._tokens
 
 
 CONTRAST = Contrast()
@@ -468,28 +484,90 @@ def _first_readable(candidates, background, target):
     return None
 
 
+def _pair(ground, words, fallback):
+    """Two system colours that belong together, or ``fallback`` (a pair that is known to read) when
+    one is missing or they cannot be read on each other. Never one of them with a colour of ours."""
+    if ground is None or words is None or contrast(ground, words) < 4.5:
+        return fallback
+    return tuple(ground[:3]), tuple(words[:3])
+
+
 def high_contrast_tokens(colors: dict | None = None) -> Tokens:
-    """Tokens for a contrast theme: the system's own window, text and highlight colours, no album
+    """Tokens for a contrast theme: the system's own colours, light or dark, always as the pairs
+    Windows defines (window and its text, selection and its text, button and its text), no album
     colour, no glow, art layer or veil, opaque secondary text and strong hairlines.
 
-    Spindle's widgets draw their text in a light colour, so a light contrast theme (black on white)
-    keeps a black window with white text rather than mixing a light window with light text; its
-    highlight is used for accents and focus only where it reads at 4.5:1 against that window."""
+    A colour that is used alone on the window (accent, link, disabled words) is taken only where it
+    reads at 4.5:1 there; otherwise the window's own text colour stands in for it."""
     c = dict(HC_DEFAULT, **(colors or {}))
-    window, text_rgb = tuple(c['window'][:3]), tuple(c['text'][:3])
-    if luminance(window) > 0.4 or contrast(window, TEXT) < 7.0:
-        window, text_rgb = (0, 0, 0), (255, 255, 255)
+    window, text_rgb = _pair(c['window'], c['text'], (HC_DEFAULT['window'], HC_DEFAULT['text']))
+    select, select_text = _pair(c.get('highlight'), c.get('highlight_text'), (text_rgb, window))
+    button, button_text = _pair(c.get('button'), c.get('button_text'), (window, text_rgb))
     accent = _first_readable((c.get('highlight'), c.get('hotlight'), c.get('highlight_text')), window, 4.5) or text_rgb
     alert = _first_readable((c.get('hotlight'), c.get('highlight')), window, 4.5) or text_rgb
+    hair = 0.55
+    while contrast(over(text_rgb + (hair,), window), window) < 3.5 and hair < 1:
+        hair = round(hair + 0.05, 2)
     return Tokens(base=window, field=window, glow_color=window, accent=accent, accent_hi=accent, ring=accent,
-                  focus=accent, art_mean=window, text=text_rgb, muted=text_rgb + (0.92,), faint=text_rgb + (0.84,),
-                  hair=text_rgb + (0.55,), ok=text_rgb, wait=text_rgb, bad=alert, glow=0.0, art_opacity=0.0,
-                  veil=0.0, neutral=True, high_contrast=True)
+                  focus=accent, art_mean=window, text=text_rgb, muted=text_rgb + (1.0,), faint=text_rgb + (1.0,),
+                  hair=text_rgb + (hair,), ok=text_rgb, wait=text_rgb, bad=alert, glow=0.0, art_opacity=0.0,
+                  veil=0.0, neutral=True, high_contrast=True, select=select, select_text=select_text,
+                  select_edge=_first_readable((select,), window, CONTROL_CONTRAST) or text_rgb,
+                  link=_first_readable((c.get('hotlight'),), window, 4.5) or text_rgb,
+                  disabled=_first_readable((c.get('gray'),), window, 4.5) or text_rgb,
+                  button=button, button_text=button_text)
+
+
+def on_selection(tk: Tokens) -> Tokens:
+    """The same contrast theme for what is drawn on the selection's fill (a chosen row): everything
+    in the selection's text colour, which is the only one the system promises to be readable there."""
+    t = tk.select_text
+    return replace(tk, base=tk.select, field=tk.select, accent=t, accent_hi=t, ring=t, focus=t, text=t,
+                   muted=t + (1.0,), faint=t + (1.0,), hair=t + (1.0,), ok=t, wait=t, bad=t, link=t, disabled=t,
+                   select=t, select_text=tk.select, select_edge=t, button=tk.select, button_text=t)
+
+
+# ------------------------------------------------------------ the fixed light colour, by its purpose
+#
+# Painters and stylesheets draw words, tints and lines in one light colour at many strengths. In a
+# contrast theme a strength means nothing (a blend is not one of the system's colours), so each use
+# says what it is for. In the normal theme all of these are exactly TEXT at the given alpha.
+
+def contrast_tokens(tk: Tokens | None = None) -> Tokens | None:
+    """The contrast theme's tokens when one is on, else None. ``tk`` are the tokens being painted
+    with; without them, the theme as the window last read it."""
+    if tk is not None:
+        return tk if tk.high_contrast else None
+    return CONTRAST.tokens() if CONTRAST.high else None
+
+
+def ink(alpha: float = 1.0, tk: Tokens | None = None) -> tuple:
+    """Words and icons: the window's own text colour, opaque, in a contrast theme."""
+    hc = contrast_tokens(tk)
+    return hc.text + (1.0,) if hc else TEXT + (alpha,)
+
+
+def line(alpha: float, tk: Tokens | None = None) -> tuple:
+    """A line that separates or outlines (3:1 or more in a contrast theme)."""
+    hc = contrast_tokens(tk)
+    return hc.hair if hc else TEXT + (alpha,)
+
+
+def rule_lift(tk: Tokens) -> float:
+    """How far a one pixel rule under a row is moved up in a contrast theme: onto whole pixels. On the
+    boundary between two rows it is spread over both at half strength, under 3:1."""
+    return 0.5 if tk.high_contrast else 0.0
+
+
+def wash(alpha: float, tk: Tokens | None = None) -> tuple:
+    """A tint behind something. A contrast theme has none: an outline or the selection says it."""
+    hc = contrast_tokens(tk)
+    return hc.text + (0.0,) if hc else TEXT + (alpha,)
 
 
 def current_tokens(ex: Extracted, intensity: str = 'rich') -> Tokens:
     """tokens_for, unless a contrast theme is on (then its system colours, whatever the album)."""
-    return high_contrast_tokens(CONTRAST.colors) if CONTRAST.high else tokens_for(ex, intensity)
+    return CONTRAST.tokens() if CONTRAST.high else tokens_for(ex, intensity)
 
 
 def focus_rules(tk: Tokens) -> str:
@@ -498,6 +576,8 @@ def focus_rules(tk: Tokens) -> str:
     rule can hide it (navigation buttons and quiet buttons had a transparent or half-strength one).
     Borders keep their width, so focus never moves anything. List rows and switches paint their own
     ring in ``tokens.focus``."""
+    if tk.high_contrast:
+        return _contrast_focus_rules(tk)
     ring = css(tk.focus)
     soft = css(tk.focus, 0.20)
     return f'''
@@ -506,6 +586,83 @@ QPushButton[nav="true"]:focus {{ border: 1px solid {ring}; }}
 QPushButton[kind="primary"]:focus {{ border: 1px solid {css(TEXT)}; }}
 QPushButton[tab="true"]:focus {{ color: {css(TEXT)}; background: {soft}; }}
 QLineEdit:focus, QSpinBox:focus {{ border: 1px solid {ring}; }}
+'''
+
+
+def _contrast_focus_rules(tk: Tokens) -> str:
+    """The same rings in a contrast theme: two pixels wide, so focus is a change of shape and not only
+    of colour. On a filled (chosen or primary) control the ring is an inner line in the fill's own
+    text colour: the outer line alone could be the same colour as the window. Padding gives back what
+    the border takes, so nothing moves. A scroll area keeps two clear pixels for its ring; the setup
+    guide draws its own (now.GuideEdge)."""
+    ring = f'2px solid {css(tk.focus)}'
+    inner = f'3px double {css(tk.select_text)}'
+    return f'''
+QPushButton:focus {{ border: {ring}; padding: 6px 12px; }}
+QPushButton[segment="true"]:focus {{ border: {ring}; padding: 5px 10px; }}
+QPushButton[tab="true"]:focus {{ border: {ring}; padding: 6px 2px 8px 2px; }}
+QPushButton[nav="true"]:focus {{ border: {ring}; padding: 7px 11px; }}
+QPushButton:checked:focus, QPushButton[kind="primary"]:focus {{ border: {inner}; padding: 5px 11px; }}
+QPushButton[kind="quiet"]:checked:focus {{ border: {ring}; padding: 6px 12px; }}
+QPushButton[toggle="true"]:checked:focus {{ border: {inner}; }}
+QPushButton[segment="true"]:checked:focus {{ border: {inner}; padding: 4px 9px; }}
+QPushButton[tab="true"]:checked:focus {{ border: {inner}; padding: 5px 1px 7px 1px; }}
+QPushButton[nav="true"]:checked:focus {{ border: {inner}; padding: 6px 10px; }}
+QAbstractScrollArea:focus {{ border: {ring}; }}
+QScrollArea[guide="true"], QScrollArea[guide="true"]:focus {{ border: none; }}
+QLineEdit:focus, QSpinBox:focus {{ border: {ring}; padding: 6px 9px; }}
+QPlainTextEdit:focus {{ border: {ring}; padding: 5px; }}
+QLineEdit[search="true"]:focus {{ padding-left: 33px; }}
+QCheckBox:focus {{ border: {ring}; padding: 0; }}
+'''
+
+
+def contrast_rules(tk: Tokens) -> str:
+    """Stylesheet rules a contrast theme adds after Spindle's own: every colour comes from the system,
+    in the pairs it defines, and what is chosen or cannot be used also differs in shape."""
+    text, edge = css(tk.text), css(tk.select_edge)
+    chosen = f'background: {css(tk.select)}; color: {css(tk.select_text)};'
+    disabled = css(tk.disabled)
+    return f'''
+QPushButton {{ background: {css(tk.button)}; color: {css(tk.button_text)};
+    border: 1px solid {css(_first_readable((tk.button_text,), tk.base, CONTROL_CONTRAST) or tk.text)}; }}
+QPushButton:hover {{ background: {css(tk.button)}; border-color: {css(tk.focus)}; text-decoration: underline; }}
+QPushButton:pressed {{ {chosen} border-color: {edge}; }}
+QPushButton[kind="quiet"]:pressed {{ background: transparent; color: {text}; border-color: {text}; }}
+QPushButton:checked {{ {chosen} border-color: {edge}; }}
+QPushButton[kind="primary"], QPushButton[kind="primary"]:hover {{ {chosen} border-color: {edge}; }}
+QPushButton[kind="quiet"], QPushButton[kind="quiet"]:checked, QPushButton[segment="true"], QPushButton[tab="true"],
+QPushButton[nav="true"] {{ background: transparent; color: {text}; }}
+QPushButton[kind="quiet"]:hover, QPushButton[segment="true"]:hover, QPushButton[nav="true"]:hover {{
+    background: transparent; color: {text}; border-color: {css(tk.focus)}; }}
+QPushButton[segment="true"]:checked, QPushButton[nav="true"]:checked, QPushButton[toggle="true"]:checked {{
+    {chosen} border-color: {edge}; }}
+QPushButton[tab="true"]:checked {{ {chosen} border-bottom-color: {edge}; }}
+QPushButton:disabled {{ background: transparent; color: {disabled}; border: 1px dashed {disabled}; }}
+QPushButton[kind="quiet"]:disabled {{ border-color: transparent; }}
+QFrame[segments="true"] {{ background: {css(tk.base)}; }}
+QAbstractScrollArea {{ border: 2px solid transparent; }}
+QLineEdit, QSpinBox, QPlainTextEdit {{ background: {css(tk.base)}; color: {text}; border: 1px solid {text};
+    placeholder-text-color: {disabled}; selection-background-color: {css(tk.select)};
+    selection-color: {css(tk.select_text)}; }}
+QLineEdit:hover, QSpinBox:hover {{ border-color: {css(tk.focus)}; }}
+QLineEdit:disabled, QSpinBox:disabled {{ color: {disabled}; border: 1px dashed {disabled}; }}
+QAbstractItemView {{ selection-background-color: {css(tk.select)}; selection-color: {css(tk.select_text)}; }}
+QAbstractItemView::item:selected {{ {chosen} }}
+QMenu, QAbstractScrollArea > QMenu, QListView[popup="true"] {{ background: {css(tk.base)}; border: 1px solid {text};
+    border-radius: 0; }}
+QMenu::item {{ border: 1px solid transparent; padding: 6px 25px 6px 11px; }}
+QMenu::item:selected {{ {chosen} border-color: {edge}; }}
+QMenu::item:disabled {{ color: {disabled}; }}
+QMenu::item:disabled:selected {{ background: transparent; border-color: {disabled}; }}
+QToolTip {{ background: {css(tk.base)}; color: {text}; border-color: {text}; border-radius: 0; }}
+QScrollBar::handle:vertical {{ background: {text}; }}
+QScrollBar::handle:vertical:hover {{ background: {css(tk.focus)}; }}
+QCheckBox {{ border: 2px solid transparent; }}
+QCheckBox::indicator {{ width: 8px; height: 8px; padding: 2px; border: 1px solid {text}; background: {css(tk.base)};
+    background-clip: content; }}
+QCheckBox::indicator:checked {{ background: {text}; }}
+QCheckBox:disabled {{ color: {disabled}; }}
 '''
 
 

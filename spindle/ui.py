@@ -80,6 +80,8 @@ class Bus(QObject):
 # It costs nothing when no other thread is waiting.
 INTERFACE_SWITCH_INTERVAL = 0.0005
 
+STYLED = 'spindleStyled'        # the property of a dialog or menu that has Spindle's colours
+
 
 # How each state reads when an owner's action finds the request changed meanwhile.
 _STATE_WORDS = {
@@ -398,6 +400,8 @@ class SpindleWindow(QMainWindow):
         # theme or palette changed (no polling, no global hook).
         from .gui.system import watch_appearance
         self._appearance_watch = watch_appearance(self, self._system_appearance_changed)
+        if theme.CONTRAST.high:
+            self._follow_contrast()     # what Qt itself gave its own colours (a field's clear button)
 
     # ================================================================== keyboard and system appearance
 
@@ -442,10 +446,40 @@ class SpindleWindow(QMainWindow):
         motion = MOTION.reduced
         MOTION.refresh()
         if self._read_contrast():
-            self.atmosphere.refresh_contrast()      # every field and stylesheet follows at once
+            self.atmosphere.refresh_contrast()      # every field follows at once
+            self._follow_contrast()
             self._refresh_compact()
         elif MOTION.reduced != motion:
             self.atmosphere.modesChanged.emit()     # moving fields stop or resume
+
+    def _follow_contrast(self):
+        """A contrast theme came, changed or went: everything that keeps a colour takes the new ones now,
+        on screen or not. An album change styles only what shows, one part at a time; here a page or a
+        dialog left behind would be unreadable, and the parts an album never recolours change too."""
+        from .gui import icons
+        from .gui.system import follow_caption
+        app = QApplication.instance()
+        self._css = css = stylesheet(self.atmosphere.tokens)
+        self._style_generation += 1
+        self._style_queue.clear()
+        app.setStyleSheet(css)
+        for widget in (self.rail, *self.pages.values(), self.listen_window, self.mini_window, self.micro_window):
+            for part in self._style_parts(widget):
+                self._style_container(part)
+        for widget in app.allWidgets():
+            if widget.property(STYLED):         # a dialog or a menu that is open
+                widget.setStyleSheet(css)
+            follow_caption(widget)
+            widget.update()
+        icons.follow_theme()
+        for line in self.now_page.note_lines:
+            if line.note is not None:
+                line.set_note(line.note)        # its mark is a drawn picture
+        inspector = self.studio_page.inspector
+        inspector.show_view(inspector.view)     # drawn once per request, not with the page
+        for key, page in self.pages.items():
+            if self.stack.currentWidget() is page:
+                self._refresh_page(key)         # words and pictures made from the colours; others when shown
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -622,6 +656,7 @@ class SpindleWindow(QMainWindow):
     def style_dialog(self, dialog):
         """Dialogs are separate windows: give them the album colours when they open."""
         css = getattr(self, '_css', None)
+        dialog.setProperty(STYLED, True)        # a contrast theme that changes while it is open finds it
         if css:
             dialog.setStyleSheet(css)
         return dialog

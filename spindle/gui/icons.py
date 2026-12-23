@@ -7,8 +7,8 @@ from __future__ import annotations
 import math
 from functools import lru_cache
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QAction, QColor, QPainter, QPainterPath, QPen
 
 
 def _arc(path: QPainterPath, cx, cy, r, start, sweep):
@@ -160,3 +160,79 @@ def icon(name: str, color: QColor, size: int = 20, stroke: float = 1.6):
         painter.end()
         out.addPixmap(pm)
     return out
+
+
+# ------------------------------------------------------------ icons that follow the theme
+
+INKED = 'spindleInk'        # the property that remembers which icon a control was given
+
+
+def themed(name: str, alpha: float = 0.86, size: int = 16, role: str = 'button'):
+    """A light icon for a native control. In a contrast theme it is drawn in the colour of the words
+    beside it, one picture for each state that has its own: ``role`` 'button' (the button's face,
+    its chosen fill, disabled), 'primary', 'plain' or 'label' (on the window) or 'menu' (the line chosen)."""
+    from PySide6.QtGui import QIcon
+
+    from . import theme
+    from .atmosphere import qcolor
+    hc = theme.contrast_tokens()
+    if hc is None:
+        return icon(name, QColor(18, 14, 22) if role == 'primary' else qcolor(theme.TEXT, alpha), size)
+    mode, state = QIcon.Mode, QIcon.State
+    words = {'primary': hc.select_text, 'button': hc.button_text}.get(role, hc.text)
+    active = hc.select_text if role == 'menu' else words
+    out = QIcon()
+    for modes, on, color in (((mode.Normal, mode.Selected), False, words), ((mode.Active,), False, active),
+                             ((mode.Normal, mode.Active, mode.Selected), True,
+                              hc.text if role == 'menu' else hc.select_text),
+                             ((mode.Disabled,), False, hc.disabled), ((mode.Disabled,), True, hc.disabled)):
+        picture = icon(name, qcolor(color), size)
+        for ratio in (1, 2):
+            pm = picture.pixmap(QSize(size, size), ratio)
+            for m in modes:
+                out.addPixmap(pm, m, state.On if on else state.Off)
+    return out
+
+
+def give(target, name: str, alpha: float = 0.86, size: int = 16, role: str = 'button'):
+    """Set ``target``'s icon (a button, a menu action, or a label with role 'label') so that
+    ``follow_theme`` can draw it again when a contrast theme comes, changes or goes. Returns ``target``."""
+    target.setProperty(INKED, [name, alpha, size, role])
+    _put(target, name, alpha, size, role)
+    return target
+
+
+def _put(target, name, alpha, size, role):
+    drawn = themed(name, alpha, size, role)
+    if role == 'label':
+        target.setPixmap(drawn.pixmap(size, size))
+    else:
+        target.setIcon(drawn)
+
+
+def follow_theme() -> None:
+    """Draw every icon given with ``give`` again, wherever it is: icons are pictures, so a stylesheet
+    cannot recolour them. Walks the widgets that exist now; nothing is registered or kept."""
+    from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
+    for widget in QApplication.allWidgets():
+        for target in (widget, *QWidget.actions(widget)):       # some of ours keep an ``actions`` of their own
+            given = target.property(INKED)
+            if given:
+                _put(target, *given)
+        if isinstance(widget, QLineEdit):
+            _clear_button(widget)
+
+
+def _clear_button(field):
+    """The clear button Qt puts in a field has Qt's own grey icon: a contrast theme needs one in the
+    field's text colour. Set on the button itself: a change of its action shows the button, and an
+    empty field then loses the room for it. Afterwards the button takes its action's icon again."""
+    from PySide6.QtWidgets import QToolButton
+
+    from . import theme
+    action = field.findChild(QAction, '_q_qlineeditclearaction')
+    if action is None:
+        return
+    for button in field.findChildren(QToolButton):
+        if button.defaultAction() is action:
+            button.setIcon(themed('close', role='plain') if theme.CONTRAST.high else action.icon())

@@ -515,6 +515,8 @@ class Field(QWidget):
         centre, first = rings if rings else (None, 0.0)
         overlay = render_overlay(self.size(), self.devicePixelRatioF(), atmos.target, model, self.mode, cover, texts,
                                  centre, first)
+        if self.surface == 'compact' and atmos.target.high_contrast:
+            self._outline(overlay)
         self._model = model
         self._overlay = QPixmap.fromImage(overlay)
         self._frame = model.render(self._now(), self.size())
@@ -522,6 +524,14 @@ class Field(QWidget):
         self._key = (self.size().toTuple(), self.devicePixelRatioF(), atmos.generation, self.mode)
         self._sync_timer()
         self._repaint()
+
+    def _outline(self, overlay: QImage):
+        """A contrast theme's edge for the frameless players: without it, one lying on another window
+        of the same colour has no visible boundary (elsewhere the cover's colours mark it)."""
+        p = QPainter(overlay)
+        p.setPen(QPen(qcolor(self.atmosphere.target.text), 1))
+        p.drawRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1))
+        p.end()
 
     def _composite(self, frame: QImage, overlay: QPixmap) -> QImage:
         dpr = self.devicePixelRatioF()

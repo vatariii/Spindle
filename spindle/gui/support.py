@@ -59,13 +59,6 @@ COMMENT_HINT = ('Optional. What happened, and what were you doing? It is saved i
                 'it, so leave out names, links and passwords.')
 
 
-def _field(widget):
-    """A visible edge for a text box (the app stylesheet styles line edits only), 3:1 against the dialog."""
-    from .theme import TEXT, css
-    widget.setStyleSheet(f'QPlainTextEdit {{ border: 1px solid {css(TEXT, 0.4)}; border-radius: 8px; padding: 6px; }}'
-                         f'QPlainTextEdit:focus {{ border: 1px solid {css(TEXT, 0.85)}; }}')
-
-
 def _mono(widget):
     font = QFont('Consolas')
     font.setStyleHint(QFont.StyleHint.Monospace)
@@ -133,7 +126,6 @@ class SupportBundleDialog(QDialog):
         self.preview.setAccessibleName('Contents of the support bundle')
         self.preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         _mono(self.preview)
-        _field(self.preview)
         self.preview.setMinimumHeight(240)
         bcol.addWidget(self.preview, 1)
         scroll = QScrollArea()
@@ -150,7 +142,6 @@ class SupportBundleDialog(QDialog):
         self.comment.setAccessibleDescription(COMMENT_HINT)
         self.comment.setTabChangesFocus(True)
         self.comment.setFixedHeight(74)
-        _field(self.comment)
         self.comment.textChanged.connect(self._comment_changed)
         col.addWidget(self.comment)
         self.status = text('', 'small', None, wrap=True, selectable=True)
