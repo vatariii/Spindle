@@ -78,6 +78,21 @@ def _no_real_credential_manager():
         keyring.set_keyring(previous)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_update_check(monkeypatch):
+    """No test may ask GitHub for the newest release. The check runs on its own thread and is silent
+    about failures, so reaching the real connection is also remembered and fails the test at its end."""
+    from spindle import updates
+    reached = []
+
+    def refuse(deadline):
+        reached.append('reached')
+        raise AssertionError('A test tried to ask GitHub about updates; give it a fake transport.')
+    monkeypatch.setattr(updates, '_connect', refuse)
+    yield reached
+    assert reached == [], 'A test tried to ask GitHub about updates; give it a fake transport.'
+
+
 @pytest.fixture(scope='session')
 def qapp():
     from PySide6.QtWidgets import QApplication
