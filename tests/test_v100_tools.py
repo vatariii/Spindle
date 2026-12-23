@@ -577,3 +577,36 @@ def test_an_error_that_spindle_only_logged_counts_as_one(monkeypatch, capsys):
         log.exception('Closing: %s did not stop cleanly.', 'Twitch')
     assert len(counters.exceptions) == 1 and 'did not stop cleanly' in counters.exceptions[0]
     assert 'invented' in counters.exceptions[0] and 'expected during a fault' in capsys.readouterr().err
+
+
+def test_a_log_line_that_cannot_be_formatted_does_not_break_the_app_under_test(monkeypatch, capsys):
+    """Python's own handlers only complain about one; it must not become an error inside Spindle."""
+    import logging
+    import soak_ui
+    monkeypatch.setattr(sys, 'excepthook', sys.excepthook)
+    monkeypatch.setattr(threading, 'excepthook', threading.excepthook)
+    root, counters = logging.getLogger(), soak_ui.Counters()
+    monkeypatch.setattr(root, 'handlers', [])
+    soak_ui.guard_exceptions(counters)
+    logging.getLogger('spindle.ui').error('%d songs', 'many')
+    assert len(counters.exceptions) == 1 and '%d songs' in counters.exceptions[0]
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows figures')
+@pytest.mark.parametrize('library, call, measure', [
+    ('_psapi', 'GetProcessMemoryInfo', 'memory_mb'), ('_k32', 'GetProcessHandleCount', 'handle_count')])
+def test_a_figure_windows_did_not_give_is_not_a_zero(monkeypatch, library, call, measure):
+    import soak_ui
+    assert getattr(soak_ui, measure)()
+    monkeypatch.setattr(getattr(soak_ui, library), call, lambda *a: 0)
+    with pytest.raises(OSError):
+        getattr(soak_ui, measure)()
+
+
+def test_a_manifest_that_lists_nothing_is_not_a_match(tmp_path, capsys):
+    from tools import package_check
+    (tmp_path / 'empty').mkdir()
+    (tmp_path / 'manifest.json').write_text('{"files": []}', encoding='utf-8')
+    with pytest.raises(SystemExit) as refused:
+        package_check.main([str(tmp_path / 'empty'), '--manifest', str(tmp_path / 'manifest.json')])
+    assert refused.value.code == 2 and 'lists no files' in capsys.readouterr().err

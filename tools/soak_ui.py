@@ -265,7 +265,10 @@ def guard_exceptions(counters):
 
     class Logged(logging.Handler):
         def emit(self, record):
-            text = self.format(record)
+            try:
+                text = self.format(record)
+            except Exception:                   # Python only complains about one; so must this
+                text = f'{record.msg!r} could not be formatted'
             print(text, file=sys.stderr, flush=True)
             if record.levelno >= logging.ERROR:
                 counters.exception(f'logged by {record.name}: {text}')
