@@ -215,20 +215,26 @@ class Record:
                          'ticks_on_disk': self.kept, 'saved_utc': datetime.now(timezone.utc)
                          .isoformat(timespec='seconds'), **more}, 2.0)
 
+    def try_save(self) -> bool:
+        """False when a reader held the file, or something changed while it was copied: no reason to end
+        a run. The next save, or ``finish``, writes it."""
+        try:
+            self.save()
+            return True
+        except (PermissionError, RuntimeError):
+            return False
+
     def pump(self, stop: threading.Event, every=None):
         every = every or self.EVERY
-        saved = time.monotonic()
+        saved, owed = time.monotonic(), False
         while not stop.is_set():
-            asked = self.wake.wait(every)
+            owed = self.wake.wait(every) or owed
             self.wake.clear()
             began = time.perf_counter()
             self.flush()
-            if asked or time.monotonic() - saved >= self.SUMMARY_EVERY:
-                try:
-                    self.save()
-                    saved = time.monotonic()
-                except (PermissionError, RuntimeError):     # held by a reader, or changed while it was copied
-                    pass                                    # the next pass writes it
+            if owed or time.monotonic() - saved >= self.SUMMARY_EVERY:
+                owed = not self.try_save()
+                saved = time.monotonic()
             self.longest_pass_ms = max(self.longest_pass_ms, (time.perf_counter() - began) * 1000)
 
     def finish(self, summary: dict):
@@ -1106,7 +1112,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
                         started_utc=datetime.now(timezone.utc).isoformat(timespec='seconds'))
     baseline_entry = measure('start')
     record.collected = collected
-    record.save()
+    record.try_save()
     timers = []
     for interval, slot, kind in ((TICK_MS, tick, Qt.TimerType.PreciseTimer), (500, step, Qt.TimerType.CoarseTimer),
                                  (1000, watch_stop, Qt.TimerType.CoarseTimer)):
@@ -1135,7 +1141,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             thread.join(seconds)
             if thread.is_alive():       # it stopped working at some point, so what it checks was not checked
                 problem(f'{thread.name} did not end within {seconds} s')
-    record.save()                       # all of it is on disk before anything below can go wrong
+    record.try_save()                   # all of it is on disk before anything below can go wrong
     gc.callbacks.remove(gc_watch)
     check_no_double_add()
     final = measure('end')

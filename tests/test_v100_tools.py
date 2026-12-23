@@ -169,6 +169,30 @@ def test_what_was_collected_is_on_disk_as_the_run_goes(record, tmp_path):
     assert summary['problems'] == ['added twice']
 
 
+def test_a_problem_that_could_not_be_saved_is_saved_by_the_next_pass(record, tmp_path, monkeypatch):
+    """Something changed while it was copied, or a reader held the file: not left for a minute."""
+    refusals = [1]
+
+    def collected():
+        if refusals[0]:
+            refusals[0] -= 1
+            raise RuntimeError('dictionary changed size during iteration')
+        return {'problems': ['added twice']}
+    record.collected = collected
+    stop = threading.Event()
+    thread = threading.Thread(target=record.pump, args=(stop, 0.02))
+    thread.start()
+    try:
+        record.soon()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and 'problems' not in read(tmp_path)[2]:
+            time.sleep(0.01)
+        assert read(tmp_path)[2]['problems'] == ['added twice']
+    finally:
+        stop.set()
+        thread.join(10)
+
+
 def test_ticks_that_do_not_fit_are_counted_not_forgotten(record):
     for n in range(103):
         record.tick(n, 1)
@@ -221,6 +245,24 @@ def test_an_error_at_the_very_end_loses_nothing_of_a_run(tmp_path):
     assert 'invented' in (out / 'crash.txt').read_text(encoding='utf-8') and 'invented' in summary['stopped_by']
     assert summary['complete'] is False and summary['verdict'] == 'INCOMPLETE'
     assert summary['workload']['messages'] > 0 and summary['checkpoints'] and len(summary['source']['commit']) == 40
+
+
+def test_a_summary_held_by_a_reader_at_the_end_does_not_break_a_finished_run(tmp_path):
+    out = tmp_path / 'soak'
+    run = soak(out, """import threading
+save = stage3_soak.Record.save
+def held(self, **more):
+    if self.used and threading.current_thread() is threading.main_thread():
+        raise PermissionError(13, 'held by another program')
+    save(self, **more)
+stage3_soak.Record.save = held""")
+    said, _ = run.communicate(timeout=180)
+    assert not (out / 'crash.txt').exists(), said
+    ticks, _, summary = read(out)
+    assert 'correctness' in summary and summary['interface_late_ms']['all']['n'] == len(ticks) - 1
+    # And the clock is really a fine one: with time.monotonic every gap is a multiple of 15.625 ms.
+    gaps = [(b - a) / 1e6 for a, b in zip(ticks, ticks[1:])]
+    assert sum(min(g % 15.625, 15.625 - g % 15.625) > 1 for g in gaps) > len(gaps) / 2
 
 
 def test_a_killed_run_keeps_its_raw_values(tmp_path):
