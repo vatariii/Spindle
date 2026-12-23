@@ -389,13 +389,13 @@ def _undo(plan: _Plan, current: bool, unverified: tuple) -> None:
         except OSError:
             raise StoreMigrationError(
                 f'The restore failed and the original could not be put back because {db.name} is in use. The '
-                f'original is at {original}; close every program using {db.name} and start Spindle 0.8 to put it '
-                'back.') from None
+                f'original is at {original}; close every program using {db.name} and start this version of Spindle '
+                'to put it back.') from None
     try:
         _move_set(original, db)
     except OSError:
         raise StoreMigrationError(f'The restore failed and the original could not be put back. It is at {original}; '
-                                  'start Spindle 0.8 to put it back.') from None
+                                  'start this version of Spindle to put it back.') from None
     _remove_set(plan.staging)
 
 
@@ -477,7 +477,7 @@ def describe(result: RestoreResult) -> str:
     else:
         text += f'The database it replaced is kept at {result.kept}.'
     if result.restored.version < SCHEMA_VERSION:
-        text += ' This version of Spindle upgrades it again (with a new backup) the next time it starts.'
+        text += ' This version of Spindle will upgrade it again (with a new backup) the next time it starts.'
     return text
 
 
