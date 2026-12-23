@@ -4,7 +4,8 @@ Stage 3 is the last round of corrections before Spindle 1.0.0 is offered for rel
 round 2 audit, builds the package and the installer, and prepares the owner's own checks.
 
 - Base: `1f721c2edd838f3e8b7853d54c86336f7308783a`, the accepted Stage 2.
-- Branch: `feature/v1.0.0-stage3`. This report describes the source up to `9c69db9`.
+- Branch: `feature/v1.0.0-stage3`. This report describes the source of `3aa1f96`. Commits after it
+  change tests and this report only; `app.py` and `spindle/` stay the same.
 - Version in the source: `1.0.0`.
 
 **What this document cannot say.** A file in the source cannot name the commit that contains it, or
@@ -220,7 +221,7 @@ next change.
 ## Findings F-01 to F-18
 
 "Verified unchanged" means that the code the finding names did not change between the base and
-`9c69db9`, and that its tests are still there. It does not mean the finding was tried again live.
+`3aa1f96`, and that its tests are still there. It does not mean the finding was tried again live.
 
 | Item | Disposition | Code | Regression tests | Remaining risk |
 | :-- | :-- | :-- | :-- | :-- |
@@ -262,7 +263,7 @@ next change.
 | D-13 Prefix and Dismiss here | fixed | `commands.py` `request_words`; `channel_points.py` `dismiss` | `test_one_leading_request_command_is_not_part_of_the_song`, `test_dismissing_follows_what_was_shown_and_never_touches_spindle_s_own_reward` | Dismiss has no undo. Never run against real Twitch |
 | D-14 Support bundle and export folder | fixed | `support_bundle.py` `_put_in_place`; `local_export.py`; `temp_files.py` | `test_a_file_that_stays_held_is_given_up_after_five_tries_and_kept`, `test_an_export_switch_that_is_not_a_boolean_never_gets_in`, `test_an_export_folder_swapped_for_a_junction_mid_write_is_left_alone` | Not tried with a real cloud folder, OBS or antivirus |
 | D-15 Closed windows and links | fixed offscreen | `ui.py` `shutdown`, `_detach`; `uia2/bridge.py` `shutdown` | `test_shutting_down_twice_stops_each_part_once_and_in_order`, `test_the_database_stays_open_until_the_last_worker_is_done`, `test_a_file_link_is_never_replaced_or_removed_without_needing_rights_to_make_one` | See known limits. The test that makes a real symbolic link is skipped where Windows does not allow one |
-| D-16 Split `ui.py` | **deferred** by the brief | none | `test_forbidden_modules_are_named` for the packaging part | The file grew from 2,252 to 2,561 lines. Done anyway: test, experiment and fake-provider code is left out of the package and refused by its check |
+| D-16 Split `ui.py` | **deferred** by the brief | none | `test_forbidden_modules_are_named` for the packaging part | The file grew from 2,252 to 2,691 lines. Done anyway: test, experiment and fake-provider code is left out of the package and refused by its check |
 | D-17 Role limits and redemptions | fixed as help text | `gui/settings_form.py` `ROLE_NOTE` | `test_a_redemption_follows_everyones_limits_and_the_help_says_so` | Roles come only from chat badges, so this is a rule and not a gap |
 | D-18 Points badge in Studio | **deferred** by the brief | none in Studio | none for a badge | No badge was added. Done anyway: the closing order, under D-15 |
 
@@ -360,7 +361,7 @@ more than Spindle: the tool was corrected in between (below), and only the last 
 | private memory, minute 60 | | about 157 MB | about 132 MB | about 104 MB |
 | interface delay, 99 in 100 below | 30 ms | 11.9 ms | 3.3 ms | 3.7 ms |
 | interface delay, longest | 100 ms | 170.8 ms, **missed** | 60.1 ms | 43.9 ms |
-| idle CPU, Apple Music | 4 % | 1.7 % | 1.5 % | 1.9 % |
+| idle CPU, Apple Music | 4 % | 1.6 % | 1.5 % | 1.9 % |
 | idle CPU, Spotify | 2 % | 4.9 %, **missed** | 1.6 % | 1.6 % |
 
 About 12 MB of the fall from the second to the third is not Spindle's own memory: 9 MB is the source text
