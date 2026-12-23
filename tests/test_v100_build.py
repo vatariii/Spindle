@@ -506,9 +506,12 @@ def test_the_installer_removes_only_what_it_recorded(installer):
     assert 'Registry' not in installer.sections and 'INI' not in installer.sections
     assert 'DelTree' not in installer.code and 'filesandordirs' not in installer.code
     assert installer.code.count('DeleteFile(') == 1
-    # One [Files] entry: the packaged tree, into the app folder.
+    # The packaged tree, into the app folder, and last of all the list of its files: a Setup that is
+    # stopped part way must leave the older version's list for the next one.
     assert installer.sections['Files'] == [
-        r'Source: "{#AppTree}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs']
+        r'Source: "{#AppTree}\*"; Excludes: "\packaged-files.txt"; DestDir: "{app}"; '
+        r'Flags: ignoreversion recursesubdirs',
+        r'Source: "{#AppTree}\packaged-files.txt"; DestDir: "{app}"; Flags: ignoreversion']
     # The profile is named only to refuse it as an install folder.
     assert installer.code.count(r'{localappdata}\Spindle') == 1
     assert r"Profile := ExpandConstant('{localappdata}\Spindle')" in installer.code

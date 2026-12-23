@@ -5,9 +5,10 @@ disposable VM, never a PC with Spindle on it):
         --manifest OUT\\Spindle-v1.0.0-build-manifest.json --disposable-machine
 
 Installs silently, compares every file with the build's manifest, checks the Start Menu shortcut,
-that an open Spindle stops Setup, repair, older-file cleanup, links, and that uninstalling keeps
-the profile and files Setup did not install. Spindle itself is never started: the running copy is
-this script holding the same mutex, and the profile is a folder of invented files.
+that an open Spindle stops Setup, repair, older-file cleanup, also after an upgrade that stopped part
+way, links, and that uninstalling keeps the profile and files Setup did not install. Spindle itself is
+never started: the running copy is this script holding the same mutex, and the profile is a folder of
+invented files.
 """
 from __future__ import annotations
 
@@ -57,6 +58,33 @@ def expect(ok, what: str):
 
 def snapshot(folder: Path) -> dict:
     return {f['path']: f['sha256'] for f in package_check.hash_tree(folder)}
+
+
+def interrupted_upgrade(app: Path, setup, differences):
+    """An older version's folder, a Setup that stops while it copies, and the next one, which must
+    still know which files were the older version's. A file held open stops it: Setup tries again for
+    a few seconds, then gives up, because /SUPPRESSMSGBOXES answers Abort."""
+    listing = app / package_check.FILE_LIST
+    blocked = app / '_internal' / 'python312.dll'
+    # One small file from every folder Setup may start with, so that any order leaves a trace.
+    texts = [p for p in sorted(app.rglob('*')) if p.is_file() and p not in (blocked, listing)]
+    marked = {p.relative_to(app).parts[0] if p.parent != app else '': p for p in reversed(texts)
+              if not p.name.startswith('unins') and p.name != 'my note.txt' and 'old' not in p.relative_to(app).parts}
+    for path in marked.values():
+        path.write_bytes(b'the older version of this file')
+    dropped = app / 'old' / 'dropped' / 'plugin.dll'
+    dropped.parent.mkdir(parents=True, exist_ok=True)
+    dropped.write_bytes(b'only in the older version')
+    older = listing.read_bytes() + f'{package_check._sha256(dropped)}  old/dropped/plugin.dll\n'.encode('ascii')
+    listing.write_bytes(older)
+    with blocked.open('rb'):                    # shared for reading only: it cannot be replaced
+        expect(setup() != 0, 'an upgrade that cannot replace a file stops')
+    expect(any(p.is_file() and p.read_bytes() != b'the older version of this file' for p in marked.values())
+           or not all(p.is_file() for p in marked.values()), 'it had replaced part of the files by then')
+    expect(listing.read_bytes() == older, "the older version's list is still there")
+    expect(setup() == 0, 'running Setup again ends with 0')
+    expect(differences() == [], 'every file is the packaged one')
+    expect(not dropped.parent.exists(), 'and the file only the older version had is gone')
 
 
 def main(argv=None):
@@ -125,6 +153,8 @@ def main(argv=None):
     expect(not (app / 'old' / 'deep').exists(), "the older version's file and its empty folder are gone")
     expect((app / 'old' / 'edited.dll').is_file() and (app / 'my note.txt').is_file(), 'other files are left alone')
     expect(outside.read_bytes() == b'outside', 'nothing outside the folder is touched')
+
+    interrupted_upgrade(app, setup, lambda: differences({'my note.txt', 'old/edited.dll'}))
 
     target = app.parent / 'moved-internal'
     (app / '_internal').rename(target)
