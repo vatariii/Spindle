@@ -444,6 +444,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
     app.setStyle('Fusion')
     app.setFont(fonts.font('body'))
     app.setQuitOnLastWindowClosed(False)
+    from spindle.gui.collector import install as collect_here
+    collect_here(app)               # as launch() does
 
     problems, problem_lock = [], threading.Lock()
     events = []

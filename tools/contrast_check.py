@@ -22,6 +22,7 @@ show how a real contrast theme looks or what Narrator says.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import sys
@@ -345,22 +346,29 @@ class Stage:
 
     ``palette`` is a name in PALETTES, or None for the normal theme. The system's answers
     (system.high_contrast and system.system_colors) are replaced, so ``theme()`` can change them
-    while the window is open, as Windows does."""
+    while the window is open, as Windows does.
+
+    Python's collector is off while a stage is up, and runs before it opens and in ``leave()`` instead.
+    Left alone it runs on any thread that allocates, and the palette worker would destroy the widgets of
+    an earlier stage while Qt goes through its list of them to change the style: that crashes the process."""
 
     SIZE = (1280, 860)
 
     def __init__(self, folder: Path, palette: str | None, *, covers: bool = True):
-        self.app = _app()
-        from spindle.gui import system
         self.palette = palette
-        self._kept = []
-        self._replace(system, 'high_contrast', lambda preference='system': self.palette is not None)
-        self._replace(system, 'system_colors', lambda: dict(PALETTES[self.palette]) if self.palette else {})
-        self._stop_the_clock()
-        import preview_sim
-        self.sim = preview_sim
         self.world = None
+        self._kept = []
+        self._collects = gc.isenabled()
+        gc.disable()
         try:
+            gc.collect()
+            self.app = _app()
+            from spindle.gui import system
+            self._replace(system, 'high_contrast', lambda preference='system': self.palette is not None)
+            self._replace(system, 'system_colors', lambda: dict(PALETTES[self.palette]) if self.palette else {})
+            self._stop_the_clock()
+            import preview_sim
+            self.sim = preview_sim
             self._build(Path(folder), covers)
         except BaseException:
             self.close()
@@ -472,6 +480,7 @@ class Stage:
         if not self.win.isVisible():
             self.win.show()
         self.win.resize(*self.SIZE)
+        gc.collect()
 
     def _page(self, key):
         self.win.show_page(key)
@@ -747,16 +756,21 @@ class Stage:
                 if not (m.ratio >= 3 and _inside(m, arrows))]
 
     def close(self) -> None:
-        if self.world is not None and getattr(self, 'win', None) is not None:
-            self.leave()
-            self.win.hide()
-            self.sim.shutdown(self.world)
-            self.pump(0.05)
-            from spindle.gui import theme
-            theme.CONTRAST.set(False)
-            self.app.setStyleSheet('')      # Spindle sets it once: the next stage starts as the program does
-        while self._kept:
-            setattr(*self._kept.pop())
+        try:
+            if self.world is not None and getattr(self, 'win', None) is not None:
+                self.leave()
+                self.win.hide()
+                self.sim.shutdown(self.world)
+                self.pump(0.05)
+                from spindle.gui import theme
+                theme.CONTRAST.set(False)
+                self.app.setStyleSheet('')  # Spindle sets it once: the next stage starts as the program does
+        finally:
+            while self._kept:
+                setattr(*self._kept.pop())
+            if self._collects:
+                self._collects = False      # closed twice, it does not turn it on under a later stage
+                gc.enable()
 
 
 def _app():

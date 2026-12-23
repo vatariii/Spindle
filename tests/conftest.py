@@ -1,4 +1,6 @@
+import gc
 import os
+import sys
 
 import pytest
 
@@ -13,6 +15,10 @@ os.environ.setdefault('SPINDLE_HIGH_CONTRAST', '0')
 # motion chooses it in its own preferences.
 import spindle.gui.system as _system  # noqa: E402
 _system.system_reduces_motion = lambda: False
+
+# Python's collector, left alone, runs on any thread at any moment, and that can end the process while Qt
+# deletes a dialog or changes a style (spindle/gui/collector.py). Here it runs between two tests only.
+gc.disable()
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +102,6 @@ def _close_windows_left_open(_deliver_deferred_deletes, _private_data_folder, _n
     minutes. So each is closed after its test, by the window's own shutdown, while the throwaway folder
     and keyring are still in place. (That closing keeps nothing is tested in test_v100_teardown.py.)"""
     yield
-    import sys
     if 'spindle.ui' not in sys.modules:
         return
     import shiboken6
@@ -109,6 +114,30 @@ def _close_windows_left_open(_deliver_deferred_deletes, _private_data_folder, _n
             window.shutdown()
             window.hide()
             window.deleteLater()
+
+
+def _owned_widgets():
+    """The widgets without a parent that Python deletes, dead ones a collection has yet to find included."""
+    if 'PySide6.QtWidgets' not in sys.modules:
+        return []
+    import shiboken6
+    from PySide6.QtWidgets import QApplication
+    if QApplication.instance() is None:
+        return []
+    return [widget for widget in QApplication.topLevelWidgets() if shiboken6.ownedByPython(widget)]
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    """A closed window's parts refer to each other, so the widgets among them that have no parent live until
+    Python's collector runs: the palette worker of a later test destroyed them while Qt was going through
+    its list of widgets, and the process crashed. So they go here, on the interface thread, once the test
+    and its fixtures have let go of them. Also when the test made none: one that was still in use after an
+    earlier test may have been let go of in this one."""
+    result = yield
+    if _owned_widgets() or gc.get_count()[0] > gc.get_threshold()[0]:
+        gc.collect()            # about 20 ms
+    return result
 
 
 @pytest.fixture(autouse=True)

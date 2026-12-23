@@ -2652,6 +2652,8 @@ def launch() -> int:
                                     'answering, so this one did not start. Wait a moment, then open Spindle again. '
                                     'If it keeps happening, end Spindle in Task Manager first.')
         return 0
+    from .gui.collector import install as collect_here
+    app._spindle_collector = collect_here(app)      # never on a worker: that can end the process
     # Errors nothing else handled: still reported as before, then a sanitized code is recorded and
     # the streamer is offered safe diagnostics (spindle.gui.support). Installed before the window
     # exists, so an error while starting is offered too (with Close only).
