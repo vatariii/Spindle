@@ -6,6 +6,7 @@ Everything happens on a Windows desktop of its own (CreateDesktop), so no window
 desktop in use and nothing there loses the keyboard. Each start gets a throwaway LOCALAPPDATA. The
 package is unpacked to a path with spaces and letters outside ASCII. ``--profile`` also opens a COPY of
 an existing test profile (a folder holding ``Spindle``), as an upgrade would; never give it a real one.
+One that names an account, or holds a request still to be sent or checked, is refused.
 
 What it does not isolate: the packaged program can read the Windows media session and Credential
 Manager of this account. A new profile names no account, so it has nothing to look up there. No request
@@ -241,6 +242,17 @@ def named_build(exe: Path) -> dict:
     return {'version': strings.get('FileVersion', '').strip(), 'commit': commit.group(1) if commit else ''}
 
 
+def still_to_send(source: Path) -> int:
+    """Requests in a profile that the packaged program would act on, in this account's own Apple Music."""
+    db = source / 'Spindle' / 'requests.db'
+    if not db.is_file():
+        return 0
+    with closing(sqlite3.connect(f'{db.resolve().as_uri()}?mode=ro', uri=True)) as conn:
+        if 'status' not in {row[1] for row in conn.execute('PRAGMA table_info(song_requests)')}:
+            return 0                                                # no database of a Spindle that sends
+        return conn.execute("SELECT COUNT(*) FROM song_requests WHERE status IN ('pending', 'verifying')").fetchone()[0]
+
+
 class Smoke:
     """The checks on one unpacked program. ``checks`` fills as they are made."""
 
@@ -421,6 +433,8 @@ def main(argv=None) -> int:
         named = json.loads(kept.read_text(encoding='utf-8')) if kept.is_file() else {}
         if any(value for key, value in named.items() if key.endswith('client_id')):
             ap.error(f'{source} names an account; only a made-up profile without one is opened')
+        if still_to_send(source):
+            ap.error(f'{source} holds a request still to be sent or checked: the program would use the real Apple Music')
     result = a.out / 'smoke.json'
     if result.exists():
         ap.error(f'{result} is the result of an earlier run: choose a new folder')

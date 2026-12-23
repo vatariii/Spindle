@@ -244,7 +244,9 @@ def test_an_error_at_the_very_end_loses_nothing_of_a_run(tmp_path):
     assert len(ticks) == len(phases) > 5
     assert 'invented' in (out / 'crash.txt').read_text(encoding='utf-8') and 'invented' in summary['stopped_by']
     assert summary['complete'] is False and summary['verdict'] == 'INCOMPLETE'
-    assert summary['workload']['messages'] > 0 and summary['checkpoints'] and len(summary['source']['commit']) == 40
+    assert summary['workload']['messages'] > 0 and summary['checkpoints']
+    from source_state import source_state
+    assert summary['source']['commit'] == source_state(ROOT)['commit']          # '' outside a checkout
 
 
 def test_a_summary_held_by_a_reader_at_the_end_does_not_break_a_finished_run(tmp_path):
@@ -461,6 +463,26 @@ def test_the_smoke_needs_a_second_start_and_a_new_folder(smoke, tmp_path):
     (tmp_path / 'earlier' / 'smoke.json').write_text('{}', encoding='utf-8')
     with pytest.raises(SystemExit):
         tool.main([str(smoke.package), str(tmp_path / 'earlier')])
+
+
+@pytest.mark.parametrize('status, refused', [('pending', True), ('verifying', True), ('queued', False), ('played', False)])
+def test_a_profile_with_a_song_still_to_be_sent_is_never_opened(smoke, tmp_path, capsys, status, refused):
+    """The packaged program would hand it to the real Apple Music of this account."""
+    import sqlite3
+    source = tmp_path / 'made up' / 'Spindle'
+    source.mkdir(parents=True)
+    conn = sqlite3.connect(source / 'requests.db')
+    conn.execute('CREATE TABLE song_requests (id INTEGER, status TEXT)')
+    conn.execute('INSERT INTO song_requests VALUES (1, ?)', (status,))
+    conn.commit()
+    conn.close()
+    if refused:
+        with pytest.raises(SystemExit) as stopped:
+            smoke('', '--profile', str(source.parent))
+        assert stopped.value.code == 2 and 'still to be sent' in capsys.readouterr().err
+    else:
+        code, result, _ = smoke('', '--profile', str(source.parent))
+        assert code == 0 and result['checks']['profile made up keeps its requests']['ok']
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows pipes')
