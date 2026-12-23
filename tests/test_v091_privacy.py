@@ -296,6 +296,49 @@ def test_after_a_new_sign_in_only_a_cover_read_under_it_comes_back(spotify_windo
     assert w.details.get('cover_generation') == generation
 
 
+@pytest.mark.parametrize('order', ['earlier cover lands first', 'earlier cover lands last'])
+def test_with_the_reader_running_only_the_new_sign_ins_cover_is_drawn(spotify_window, order):
+    """The same event with the window's own reader left running, as in the app: both sign-ins play the
+    same song at the same cover address, red under the first and blue under the second, each held
+    back until it is released. The wider set of cases is in test_v100_identity.py."""
+    from test_v100_identity import BLUE, RED, HeldCovers, assert_no, assert_shows, count, drain, flush
+    w, made, _pump = spotify_window
+    song = spotify_sim.track_id(1)
+    w.music.set_client_id('0123456789abcdef0123456789abcdef')
+    account = made['account']
+    account._sign_in(threading.Event())
+    gate = HeldCovers(account)                       # the red cover, held
+    try:
+        assert w.music.switch_to('spotify')[0]
+        w.open_mini()
+        assert gate.started['A'].wait(10)
+        worker = account.covers._thread
+        account._sign_in(threading.Event())
+        generation = account.covers.generation
+        assert gate.started['B'].wait(10)            # the reader asked again, under the new sign-in
+        if order == 'earlier cover lands first':
+            gate.release['A'].set()
+            worker.join(10)
+            assert not worker.is_alive()
+            flush(w)
+            assert not account.covers._images and w.session.still() is None
+            assert_no(w, RED)
+        gate.release['B'].set()
+        assert drain(lambda: w.session.still() is not None)
+        if order == 'earlier cover lands last':
+            gate.release['A'].set()
+            worker.join(10)
+            assert not worker.is_alive()
+        flush(w)
+        assert_no(w, RED)
+        assert_shows(w, BLUE)
+        assert count(w.session.still(), BLUE) == 64 and w.session.still_generation() == generation
+        assert list(account.covers._images) == [song] and account.covers.get(song) == gate.data['B']
+        assert w.details['cover_generation'] == generation == account.covers.generation
+    finally:
+        gate.let_go()
+
+
 def test_changing_the_client_id_drops_covers(spotify_window):
     w, made, pump = spotify_window
     _spotify_showing_covers(w, made, pump)
