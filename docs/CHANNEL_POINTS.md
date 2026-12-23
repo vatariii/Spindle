@@ -2,7 +2,8 @@
 
 Code: `spindle/channel_points.py`; hooks in `spindle/twitch.py`, `spindle/queue_store.py`
 (`admission_hook`) and `spindle/settings.py`. Tests: `tests/test_stage1_rewards.py`,
-`tests/test_stage2_points.py`, `tests/test_v100_twitch_lifecycle.py` (all mocked).
+`tests/test_stage2_points.py`, `tests/test_v100_twitch_lifecycle.py`,
+`tests/test_v100_points_subscription.py` (all mocked).
 
 ## What Twitch documents (read 2026-12-16)
 
@@ -34,10 +35,13 @@ The pages do not document a 429 for these endpoints; Spindle treats 429 like any
   A redemption that arrives already FULFILLED (a reward that skips the queue) is treated the same.
 * **Eligibility.** Not Affiliate/Partner, a missing permission, a missing reward, a refused
   subscription or a revocation of the redemption subscription each turn Channel Points off with a
-  sentence (`ChannelPoints.availability()`); the chat connection is never stopped for them.
-* **Apple Music only.** With Spotify active nothing is subscribed, and a redemption that still
-  arrives is refused before any search (and refunded if the reward is Spindle's). The ledger's
-  admission hook also refuses to tie a non-Apple request to a redemption.
+  sentence (`ChannelPoints.availability()`); the chat connection is never stopped for them. Off lasts
+  until the next connection, or until another reward is chosen when the refusal was about the reward.
+* **Apple Music only.** With Spotify active nothing new is subscribed, and a redemption that still
+  arrives (the subscription made with Apple Music is left as it is) is refused before any search (and
+  refunded if the reward is Spindle's). The ledger's admission hook also refuses to tie a non-Apple
+  request to a redemption. Back on Apple Music while connected, the subscription is made if it is
+  missing.
 * **Pasted commands.** One whole `!sr`, `!request` or `!songrequest` in front of what the viewer typed
   (any case, any whitespace after it) is left out of the search (`commands.request_words`).
   `!srlive`, a command further on, links and "(clean)" stay as typed, and the ledger keeps the text as
@@ -55,6 +59,18 @@ transaction that moves the row from `received` to `admitted` (`QueueStore.admiss
 unique index lets one request belong to one redemption only. A crash between recording and
 admitting leaves a `received` row with no request, which is admitted at the next connection of the
 same account (`resume` / `admit_recorded`; another account's rows wait, and count no attempt). Each attempt is counted before it starts, so after three that never finished (even ones that crashed Spindle) the redemption is refused.
+
+Recorded redemptions are put in line once on each new connection, after everything (also the live
+state) is set up on it, before anything that arrives then; one still in line from the connection
+before is not added again.
+
+**'Only while live' and an unknown live state.** While Spindle may still hear whether the stream is
+live, a paid request stays `received`, counts no attempt, and a status line says it waits. If Twitch
+was busy, it is asked again after 30, 60 and 120 s (or the time Twitch names, up to 15 minutes); with
+the answer the waiting ones are taken or refused in order. If Twitch refuses, still says nothing after
+four attempts, or ends the live subscription, the connection has no answer to give: paid requests are
+then refused with the sentence chat requests get, and Spindle's own reward returns the points. Chat
+requests are always answered at once.
 
 ## Points state (kept apart from delivery status)
 
@@ -94,11 +110,12 @@ twice in a run.
 
 | Event | Session |
 |---|---|
-| welcome on a new connection (`_subscribe_rewards`) | starts, under a new number; earlier dialogs are stale |
+| welcome on a new connection (`_subscribe_rewards`) | starts, under a new number; earlier dialogs are stale, an earlier refusal is forgotten and Twitch is asked again |
 | Twitch moves the connection (`session_reconnect`) | stays; if the new server never says welcome it ends, and everything is subscribed again |
 | closed by Twitch, network lost, keepalive missed | ends; the client keeps trying |
 | Disconnect, Reconnect, another Client ID, closing Spindle (`stop`), login revoked | ends at once |
-| redemption subscription revoked, or a write refused with 401 | stays, but nothing is written until the next connection; chat goes on |
+| redemption subscription of the chosen reward revoked, or a write refused with 401 | stays, but nothing is written until the next connection; chat goes on |
+| redemption subscription of a reward chosen earlier revoked | nothing changes |
 
 * Ending is idempotent and only the owner can end it, report a refusal or turn Channel Points off, so
   whatever an old client still does late (its `finally`, a slow subscribe, a refused call) cannot
@@ -118,6 +135,31 @@ twice in a run.
   `PointsFeed` turns that into a queued signal. Refund and Complete leave the screen with it.
 * Choosing another reward makes an open dialog stale. Redemptions of the earlier reward are still
   settled, under their own reward id.
+
+## The subscription follows the chosen reward
+
+`TwitchClient._follow_reward` ends with exactly one redemption subscription on the session, for the
+chosen reward. It runs at the welcome, and while connected when a reward is chosen or created, Channel
+Points are switched on, or the music service changes (`ChannelPoints.follow_reward`); one thread at a
+time, never on the interface's.
+
+* The new reward is subscribed first, then the earlier one is deleted (`DELETE
+  /helix/eventsub/subscriptions?id=`; 404 counts as gone). A redemption already recorded for the
+  earlier reward is still taken and settled.
+* A reward that is subscribed on the session is not subscribed again; a 409 means it exists. After an
+  answer that was lost, or a 5xx, the subscriptions are listed before another is made.
+* **Ready means confirmed.** `availability()` says "Spindle takes song requests from ..." only for the
+  reward Twitch confirmed on this session (`followed`). Until then it is `setting_up` ("Spindle is
+  setting up ..."), and without a connection it says so. `eligibility()` is the check of settings,
+  service, channel and permission alone.
+* **Busy is not refused.** A 429, a 5xx or no answer leaves Channel Points on: the sentence says when
+  Twitch is asked again. The wait is `Retry-After`, else for a 429 `Ratelimit-Reset`, else 30 s for a
+  429 and 15 s doubling to 5 minutes for the rest. A wait Twitch asked for is kept across a
+  reconnect and another choice.
+* **Refused is said.** Any other refusal turns Channel Points off with its sentence; Settings then shows
+  Reconnect Twitch (or Allow, when the permission is what is missing).
+* While Twitch moves the connection nothing is subscribed on the one being left; a choice made then is
+  carried out after the new server's welcome.
 
 ## Schema, backup and rollback
 
@@ -222,8 +264,8 @@ says so.
 
 ### Remaining gaps
 
-* A redemption still in the client's memory when Spindle leaves chat (or when the line is full) is not
-  recorded; it stays open in Twitch's reward queue.
+* A redemption still in the client's memory when Spindle leaves chat (or when the line is full), or when
+  another reward is chosen, is not recorded; it stays open in Twitch's reward queue.
 * With Channel Points switched off, or while Twitch is not connected, Refund and Complete are
   not offered (Spindle could not check the account); those redemptions wait, or the streamer uses
   Twitch's reward queue.
@@ -234,4 +276,5 @@ says so.
 ## Not verified
 
 No call was made to Twitch. Behaviour against the live API (exact error bodies, 429 headers on these
-endpoints, EventSub revocation reasons, `scope` in refresh responses) is per the documentation only.
+endpoints, a 409 for a subscription that exists, EventSub revocation reasons, `scope` in refresh
+responses) is per the documentation only.
