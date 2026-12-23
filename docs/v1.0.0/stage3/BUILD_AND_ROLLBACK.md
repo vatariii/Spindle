@@ -5,8 +5,10 @@ branch's preview and the Stage 3 check in CI. This page is the runbook for it.
 
 **State of this page:** the zip has been built, inspected and started on a development PC. The installer
 has been compiled and tried only by the CI job described below, on its throwaway machine: Inno Setup
-is not installed on the development PC. No package has been signed or published. The results for one
-exact package belong in its evidence, not here.
+is not installed on the development PC. The script and its check changed on 23 December 2026 (the file
+list is installed last, and an interrupted upgrade is tried); that version has not been compiled
+anywhere yet, so the next CI run is its first test. No package has been signed or published. The
+results for one exact package belong in its evidence, not here.
 
 ## Build
 
@@ -73,6 +75,40 @@ python tools\package_check.py "$env:LOCALAPPDATA\Programs\Spindle" --manifest Sp
 The second works on the zip, an extracted folder or an installed Spindle, and lists every file that
 is changed, missing or extra.
 
+## Try the packaged program
+
+```powershell
+python tools\package_smoke.py <folder>\Spindle-v1.0.0-Windows-x64.zip <new folder>
+```
+
+This starts the packaged `Spindle.exe` on a Windows desktop of its own, with throwaway profiles, and
+writes `smoke.json`: the zip's SHA-256, the commit the program names, every check and the verdict.
+
+- **Quit every Spindle first.** All copies of a signed-in user share one pipe for "come forward", so
+  the smoke refuses to start while any version is open. Do not open one while it runs.
+- It fails for any window but Spindle's own (the crash dialog, a message box, Windows' error box), for
+  a non-zero exit code, and when a second start does not bring the first window, minimised before, back.
+- Spindle has no log file. The smoke catches the program's error output instead, and first shows, with
+  a blocklist that cannot be read, that a logged line does arrive there.
+- `PASS` and exit code 0 mean that it finished and every check held. A run that broke off says
+  `INCOMPLETE`.
+
+## The long runs and the upgrade check
+
+`tools\stage3_soak.py`, `tools\spotify_soak.py` and `tools\stage3_migration.py` run the source tree, not the
+package. Each result names the commit and lists changed files. With a changed, new or ignored file
+under `spindle/` or in `app.py`, at the start or at the end, the best verdict is `CHANGED TREE` (exit code
+4), never a pass. Run them from a clean checkout of the candidate.
+
+- **Interface lateness** is timed with `time.perf_counter`. Runs before 23 December 2026 used
+  `time.monotonic`, which steps by about 15.6 ms on Windows with Python 3.12: a 99th percentile near
+  30 ms or a maximum near 100 ms from such a run settles nothing. Its memory, handle, CPU and
+  correctness results are not affected.
+- **`stage3_soak.py` writes as it goes:** raw tick times every 5 seconds, samples every 30, everything else
+  every minute and after each problem. `summary.json` says `INCOMPLETE` until the run has finished, so a
+  crash, a kill or a power cut leaves what was collected, marked as such.
+- A check that had nothing to look at makes a soak `INCOMPLETE` and is named under `not_exercised`.
+
 ## The installer
 
 `packaging/spindle.iss`, compiled by the build script. For one Windows user, without administrator
@@ -93,8 +129,9 @@ rights:
   have, only when they are still exactly the recorded ones. No wildcard is used, and nothing
   outside the folder or behind a link is touched. Setup and the uninstaller stop if a folder they
   would use is a junction or a symbolic link.
-- **Setup is interrupted:** the app folder may hold files of both versions. Run Setup again. The
-  profile is not involved.
+- **Setup is interrupted:** the app folder may hold files of both versions. Run the same Setup again.
+  The new `packaged-files.txt` is the last file it installs, so until then the older list is still
+  there and the next run removes the older version's files. The profile is not involved.
 - **Uninstall:** removes the files Setup installed, the shortcut and the entry in Windows' app list.
   Files added to the folder by hand stay.
 
@@ -110,8 +147,9 @@ python tools\check_installer.py <folder>\Spindle-v1.0.0-Setup-x64.exe `
   --manifest <folder>\Spindle-v1.0.0-build-manifest.json --disposable-machine
 ```
 
-This installs, compares, repairs, upgrades, tries an open Spindle and a linked folder, uninstalls,
-and checks that an invented profile is untouched. It never starts Spindle. It refuses a machine
+This installs, compares, repairs, upgrades, stops an upgrade part way (by holding one file open) and
+runs Setup again, tries an open Spindle and a linked folder, uninstalls, and checks that an
+invented profile is untouched. It never starts Spindle. It refuses a machine
 that has a Spindle profile or an installed Spindle. Use a disposable VM or a new Windows account,
 never the owner's PC.
 
