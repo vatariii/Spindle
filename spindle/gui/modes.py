@@ -22,12 +22,11 @@ from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QKeySequence, Q
 from PySide6.QtWidgets import (QAbstractButton, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMenu, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
-from . import anim, brand, fonts, icons
+from . import anim, brand, fonts, icons, theme
 from .anim import MOTION
 from .atmosphere import Field, qcolor
 from .covers import CoverView, placeholder, rounded
 from .now import TitleLabel
-from .theme import TEXT
 from .widgets import Badge, IconButton, Progress, SignalLine, Dot, button, hbox, text, vbox
 
 
@@ -138,7 +137,9 @@ class ProviderCredit(QAbstractButton):
         tk = self.ctx.tokens()
         ring = self.hasFocus() and self._keyboard_focus
         hot = self.link and (self.underMouse() or ring)
-        color = qcolor(TEXT, 0.96) if hot else qcolor(tk.muted)
+        color = qcolor(theme.ink(0.96, tk)) if hot else qcolor(tk.muted)
+        if tk.high_contrast and self.link:
+            color, hot = qcolor(tk.link), True       # a link in the system's link colour, always underlined
         p.setFont(self.font_())
         fm = p.fontMetrics()
         words = fm.elidedText(self.words, Qt.TextElideMode.ElideRight, max(0, self.width() - 2
@@ -157,7 +158,7 @@ class ProviderCredit(QAbstractButton):
                 p.setPen(QPen(color, 1))
                 p.drawLine(QPointF(x, y), QPointF(x + fm.horizontalAdvance(words), y))
         if ring:
-            p.setPen(QPen(qcolor(tk.focus), 1.2))
+            p.setPen(QPen(qcolor(tk.focus), 2 if tk.high_contrast else 1.2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(x - 4, 1, width + 8, self.height() - 2), 4, 4)
         p.end()
@@ -265,18 +266,17 @@ def fill_recovery_menu(menu, ctx) -> list:
     # A plain disabled line, not addSection: the styled menu draws a section as a bare rule.
     heading = menu.addAction(unresolved_summary(items))
     heading.setEnabled(False)
-    color = qcolor(TEXT, 0.86)
     for v in items[:RECOVERY_LIMIT]:
         title = QFontMetrics(menu.font()).elidedText(v.title, Qt.TextElideMode.ElideRight, 220)
-        sub = menu.addMenu(icons.icon('diamond' if v.key == 'look' else 'search', color, 16),
-                           _menu_text(f'{title} · {v.short}'))
+        sub = menu.addMenu(_menu_text(f'{title} · {v.short}'))
+        icons.give(sub.menuAction(), 'diamond' if v.key == 'look' else 'search', role='menu')
         sub.setToolTipsVisible(True)
         who = f', {v.who}' if v.who else ''
         sub.menuAction().setToolTip(f'{v.title} by {v.artist}{who}. {v.label}')
         sub.menuAction().setStatusTip(v.label)
         sub.setAccessibleName(f'{v.title}: {v.short}')
         for name, icon, label, tip, enabled in ctx.recovery_actions(v):
-            act = sub.addAction(icons.icon(icon, color, 16), _menu_text(label))
+            act = icons.give(sub.addAction(_menu_text(label)), icon, role='menu')
             act.setToolTip(tip)
             act.setStatusTip(tip)
             act.setEnabled(enabled)
@@ -284,7 +284,7 @@ def fill_recovery_menu(menu, ctx) -> list:
             act.triggered.connect(lambda _=False, rid=v.id, n=name, shown=tuple(v.expect):
                                   ctx._request_action(rid, n, shown))
         sub.addSeparator()
-        studio = sub.addAction(icons.icon('studio', color, 16), 'Open in Studio')
+        studio = icons.give(sub.addAction('Open in Studio'), 'studio', role='menu')
         studio.setToolTip('Show this request with its full details in the Studio')
         studio.setData('studio')
         studio.triggered.connect(lambda _=False, rid=v.id: ctx.open_request_in_studio(rid))
@@ -303,7 +303,7 @@ def recovery_menu(ctx, parent, window=None):
     menu.setAccessibleName('Spindle player menu')
     listed = fill_recovery_menu(menu, ctx)
     if listed:
-        look = menu.addAction(icons.icon('studio', qcolor(TEXT, 0.86), 16), 'Open Needs a look in the Studio')
+        look = icons.give(menu.addAction('Open Needs a look in the Studio'), 'studio', role='menu')
         look.triggered.connect(lambda: ctx.show_studio_tab('look'))
     if window is not None:
         menu.addSeparator()
@@ -319,7 +319,7 @@ def add_song_link(menu, ctx):
     link = song_link(ctx, track)
     if not link:
         return None
-    action = menu.addAction(icons.icon('open', qcolor(TEXT, 0.86), 16), f'Open this song in {provider_name(track)}')
+    action = icons.give(menu.addAction(f'Open this song in {provider_name(track)}'), 'open', role='menu')
     action.setData('song_link')
     action.triggered.connect(lambda _=False, url=link: ctx.open_url(url))
     return action
@@ -365,17 +365,18 @@ class AttentionButton(QAbstractButton):
         from .widgets import tone_color
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        color = tone_color(self.ctx.tokens(), self.tone)
+        tk = self.ctx.tokens()
+        color = tone_color(tk, self.tone)
         r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
         fill = QColor(color)
         fill.setAlphaF(0.20 if (self.underMouse() or self.isDown()) else 0.12)
-        p.setPen(QPen(QColor(color.red(), color.green(), color.blue(), 110), 1))
-        p.setBrush(fill)
+        p.setPen(QPen(color if tk.high_contrast else QColor(color.red(), color.green(), color.blue(), 110), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush if tk.high_contrast else fill)
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         side = self.height() - 10
         icons.paint(p, 'diamond', QRectF(6, 5, side, side), color, 1.5)
         p.setFont(fonts.font('number_small', 11))
-        p.setPen(qcolor(TEXT, 0.92))
+        p.setPen(qcolor(theme.ink(0.92, tk)))
         p.drawText(QRectF(6 + side + 3, 0, self.width() - side - 9, self.height()),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, str(min(self.count, 99)))
         p.end()
@@ -407,11 +408,24 @@ class RailButton(QAbstractButton):
         active = self.isChecked()
         hover = self.underMouse()
         alpha = 0.96 if active else (0.86 if hover else 0.72)
-        icons.paint(p, self.icon_name, QRectF(22, 8, 20, 20), qcolor(TEXT, alpha), 1.5)
+        tk = self.tokens()
+        color = qcolor(theme.ink(alpha, tk))
+        box = QRectF(6, 2, self.width() - 12, self.height() - 4)
+        if tk.high_contrast and (active or hover):
+            # The page shown is the system's selection; pointing at one outlines it.
+            p.setPen(QPen(qcolor(tk.select_edge if active else tk.text), 1))
+            p.setBrush(qcolor(tk.select) if active else Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(box, 8, 8)
+            color = qcolor(tk.select_text) if active else color
+        icons.paint(p, self.icon_name, QRectF(22, 8, 20, 20), color, 1.5)
         p.setFont(fonts.font('rail'))
-        p.setPen(qcolor(TEXT, alpha))
+        p.setPen(color)
         p.drawText(QRectF(0, 31, self.width(), 16), Qt.AlignmentFlag.AlignCenter, self.label)
-        if self.hasFocus():
+        if self.hasFocus() and tk.high_contrast:
+            p.setPen(QPen(qcolor(tk.select_text if active else tk.focus), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(box.adjusted(3, 3, -3, -3) if active else box.adjusted(1, 1, -1, -1), 6, 6)
+        elif self.hasFocus():
             p.setPen(QPen(qcolor(self.tokens().focus), 1.2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(6, 2, self.width() - 12, self.height() - 4), 8, 8)
@@ -429,7 +443,12 @@ class MarkButton(QAbstractButton):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        brand.paint_mark(p, QRectF(18, 14, 28, 28), 'gradient', pixels=28)
+        brand.paint_mark(p, QRectF(18, 14, 28, 28), 'gradient', pixels=28, colours=brand.on_window())
+        hc = theme.contrast_tokens()
+        if hc is not None and self.hasFocus():
+            p.setPen(QPen(qcolor(hc.focus), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(9, 5, self.width() - 18, self.height() - 10), 8, 8)
         p.end()
 
 
@@ -495,7 +514,7 @@ class Rail(QWidget):
         p = QPainter(self)
         tk = self.tokens()
         p.fillRect(self.rect(), qcolor(tk.base, 0.42))
-        p.setPen(QPen(qcolor(TEXT, 0.07), 1))
+        p.setPen(QPen(qcolor(theme.line(0.07, tk)), 1))
         p.drawLine(self.width() - 1, 0, self.width() - 1, self.height())
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
@@ -561,7 +580,7 @@ class Wordmark(QWidget):
         p.translate(0, (self.height() - box.height() * scale) / 2)
         p.scale(scale, scale)
         p.translate(-box.left(), -box.top())
-        p.fillPath(word, brand.IVORY)
+        p.fillPath(word, brand.on_window()[0])
         p.end()
 
 
@@ -988,12 +1007,12 @@ class Compact(QWidget):
         return menu
 
     def add_menu_actions(self, menu):
-        top = menu.addAction(icons.icon('pin', qcolor(TEXT, 0.86), 16), 'Keep on top')
+        top = icons.give(menu.addAction('Keep on top'), 'pin', role='menu')
         top.setData('on_top')
         top.setCheckable(True)
         top.setChecked(self.on_top)
         top.toggled.connect(self.pin.setChecked)
-        menu.addAction(icons.icon('expand', qcolor(TEXT, 0.86), 16), 'Open the dashboard', self.expand.emit)
+        icons.give(menu.addAction('Open the dashboard', self.expand.emit), 'expand', role='menu')
 
     def _place_attention(self, items):
         self.attention.set_items(items)
@@ -1046,7 +1065,7 @@ class StatusStrip(QWidget):
         return super().event(e)
 
     def paintEvent(self, event):
-        from .widgets import tone_color
+        from .widgets import state_shape, tone_color
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.ctx.tokens()
@@ -1057,6 +1076,13 @@ class StatusStrip(QWidget):
             if state == 'bad' and key == 'twitch':
                 p.setPen(QPen(color, 1.6))
                 p.drawLine(icon_rect.bottomLeft() + QPointF(1, -1), icon_rect.topRight() + QPointF(-1, 1))
+            if tk.high_contrast and state in ('wait', 'bad'):
+                # The states share a colour here: waiting and needs-you add their own small shape.
+                corner = icon_rect.bottomRight() + QPointF(-2.5, -2.5)
+                p.setPen(QPen(qcolor(tk.base), 2))
+                p.setBrush(qcolor(tk.base))
+                p.drawEllipse(corner, 4.5, 4.5)
+                state_shape(p, corner, 2.6, state, color)
             if count and self.counts:
                 p.setFont(fonts.font('number_small', 11))
                 p.setPen(color)
@@ -1077,7 +1103,8 @@ class BrandLine(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         height = self.height() * 0.92
-        brand.paint_lockup(p, QRectF(0, (self.height() - height) / 2, brand.lockup_width(height), height))
+        brand.paint_lockup(p, QRectF(0, (self.height() - height) / 2, brand.lockup_width(height), height),
+                           word=brand.on_window()[0], colours=brand.on_window())
         p.end()
 
 
@@ -1175,7 +1202,7 @@ class MiniWindow(Compact):
 
     def add_menu_actions(self, menu):
         super().add_menu_actions(menu)
-        menu.addAction(icons.icon('micro', qcolor(TEXT, 0.86), 16), 'Micro player', self.smaller.emit)
+        icons.give(menu.addAction('Micro player', self.smaller.emit), 'micro', role='menu')
 
 
 def nothing_next(ctx) -> str:
@@ -1209,7 +1236,7 @@ class NextLine(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.ctx.tokens()
-        p.setPen(QPen(qcolor(TEXT, 0.09), 1))
+        p.setPen(QPen(qcolor(theme.line(0.09, tk)), 1))
         p.drawLine(QPointF(8, 0.5), QPointF(self.width() - 8, 0.5))
         v = self.view
         right = self.width() - self.reserved - 14
@@ -1237,7 +1264,7 @@ class NextLine(QWidget):
         p.drawText(QRectF(x, 5, right - x, 15), Qt.AlignmentFlag.AlignLeft,
                    p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, int(right - x)))
         p.setFont(fonts.compact('song_small'))
-        p.setPen(qcolor(TEXT))
+        p.setPen(qcolor(theme.ink(1.0, tk)))
         p.drawText(QRectF(x, 19, right - x, 18), Qt.AlignmentFlag.AlignLeft,
                    p.fontMetrics().elidedText(v.title, Qt.TextElideMode.ElideRight, int(right - x)))
         p.end()
@@ -1363,4 +1390,4 @@ class MicroWindow(Compact):
     def add_menu_actions(self, menu):
         super().add_menu_actions(menu)
         if hasattr(self.ctx, 'open_mini'):
-            menu.addAction(icons.icon('mini', qcolor(TEXT, 0.86), 16), 'Mini player', self.ctx.open_mini)
+            icons.give(menu.addAction('Mini player', self.ctx.open_mini), 'mini', role='menu')

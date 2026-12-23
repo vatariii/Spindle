@@ -1,12 +1,12 @@
 """Activity and Stats pages."""
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QListView, QSizePolicy, QStyledItemDelegate,
                                QWidget)
 
-from . import data as requests_data, fonts, icons
+from . import data as requests_data, fonts, icons, theme
 from .atmosphere import qcolor
 from .now import ACTIVITY_ICONS, friendly
 from .theme import TEXT
@@ -124,11 +124,12 @@ class ActivityDelegate(QStyledItemDelegate):
                    p.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, self.KIND_WIDTH - 8))
         left = r.left() + self._text_left()
         p.setFont(fonts.font('body'))
-        p.setPen(qcolor(TEXT, 0.94))
+        p.setPen(qcolor(theme.ink(0.94, tk)))
         p.drawText(QRectF(left, r.top() + 8, r.width() - self._text_left() - 6, r.height() - 10),
                    int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), message)
-        p.setPen(QPen(qcolor(TEXT, 0.06), 1))
-        p.drawLine(r.bottomLeft(), r.bottomRight())
+        p.setPen(QPen(qcolor(theme.line(0.06, tk)), 1))
+        lift = QPointF(0, theme.rule_lift(tk))
+        p.drawLine(r.bottomLeft() - lift, r.bottomRight() - lift)
         p.restore()
 
 
@@ -281,7 +282,7 @@ class Bars(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.tokens()
         p.setFont(fonts.font('body_strong'))
-        p.setPen(qcolor(TEXT))
+        p.setPen(qcolor(theme.ink(1.0, tk)))
         title_h = p.fontMetrics().height()
         p.drawText(QRectF(0, 0, self.width(), title_h), Qt.AlignmentFlag.AlignLeft, self.title)
         if not self.items:
@@ -296,14 +297,21 @@ class Bars(QWidget):
         for name, n in self.items:
             # Name and count share one baseline; the bar sits under both.
             p.setFont(fonts.font('body'))
-            p.setPen(qcolor(TEXT, 0.94))
+            p.setPen(qcolor(theme.ink(0.94, tk)))
             p.drawText(QRectF(0, y, self.width() - 56, line), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
                        p.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, self.width() - 56))
             p.setFont(fonts.font('number', 17, 500))
-            p.setPen(qcolor(TEXT, 0.94))
+            p.setPen(qcolor(theme.ink(0.94, tk)))
             p.drawText(QRectF(self.width() - 52, y, 52, line), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
                        str(n))
             p.setPen(Qt.PenStyle.NoPen)
+            if tk.high_contrast:        # a thick bar on a thin line: the length is a shape, not a shade
+                p.setBrush(qcolor(tk.hair))
+                p.drawRect(QRectF(0, y + line + 6, self.width(), 1))
+                p.setBrush(qcolor(tk.accent))
+                p.drawRect(QRectF(0, y + line + 4, max(4, self.width() * n / top), 5))
+                y += line + 20
+                continue
             p.setBrush(qcolor(TEXT, 0.10))
             p.drawRoundedRect(QRectF(0, y + line + 4, self.width(), 3), 1.5, 1.5)
             p.setBrush(qcolor(tk.accent, 0.85))

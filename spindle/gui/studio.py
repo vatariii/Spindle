@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QPoint, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QIcon, QPainter, QPen
 from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QMenu, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
 
-from . import data as requests_data, fonts, icons
+from . import data as requests_data, fonts, icons, theme
 from .atmosphere import qcolor
 from .covers import CoverView, placeholder, rounded
 from .data import action_text, duration_text, player_of
@@ -106,12 +106,13 @@ class TableHeader(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setFont(fonts.font('caption', 13))
-        p.setPen(qcolor(self.tokens().muted))
+        tk = self.tokens()
+        p.setPen(qcolor(tk.muted))
         for name, x, w in _columns(self.width()):
             if w <= 0 or name == 'More':
                 continue
             p.drawText(QRectF(x, 0, w, self.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
-        p.setPen(QPen(qcolor(TEXT, 0.08), 1))
+        p.setPen(QPen(qcolor(theme.line(0.08, tk)), 1))
         p.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
         p.end()
 
@@ -132,17 +133,30 @@ class RowDelegate(QStyledItemDelegate):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        if selected:
+        focused = option.state & QStyle.StateFlag.State_HasFocus and self.view.hasFocus()
+        if tk.high_contrast:
+            if selected or hovered:
+                p.setPen(QPen(qcolor(tk.select_edge if selected else tk.text), 1))
+                p.setBrush(qcolor(tk.select) if selected else Qt.BrushStyle.NoBrush)
+                p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+            if selected:
+                tk = theme.on_selection(tk)     # the whole row in the selection's own text colour
+            if focused:
+                p.setPen(QPen(qcolor(tk.focus), 2))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRect(r.adjusted(4, 4, -4, -4))
+        elif selected:
             p.fillRect(r, qcolor(TEXT, 0.06))
             p.fillRect(QRectF(r.left(), r.top(), 2, r.height()), qcolor(tk.accent))
         elif hovered:
-            p.fillRect(r, qcolor(TEXT, 0.035))
-        if option.state & QStyle.StateFlag.State_HasFocus and self.view.hasFocus():
+            p.fillRect(r, qcolor(theme.wash(0.035, tk)))
+        if focused and not tk.high_contrast:
             p.setPen(QPen(qcolor(tk.focus), 1.2))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(r.adjusted(1, 1, -1, -1))
-        p.setPen(QPen(qcolor(TEXT, 0.06), 1))
-        p.drawLine(r.bottomLeft(), r.bottomRight())
+        p.setPen(QPen(qcolor(theme.line(0.06, tk)), 1))
+        lift = QPointF(0, theme.rule_lift(tk))
+        p.drawLine(r.bottomLeft() - lift, r.bottomRight() - lift)
         cols = {name: (x, w) for name, x, w in _columns(int(r.width()))}
         mid = r.top() + r.height() / 2
         p.setFont(fonts.font('number_small'))
@@ -162,7 +176,7 @@ class RowDelegate(QStyledItemDelegate):
             placeholder(p, thumb, tk, v.title, 5)
         tx = x + 54
         p.setFont(fonts.font('song'))
-        p.setPen(qcolor(TEXT))
+        p.setPen(qcolor(theme.ink(1.0, tk)))
         fm = p.fontMetrics()
         title_h = fm.height()
         top = mid - (title_h + 2 + QFontMetrics(fonts.font('small')).height()) / 2
@@ -201,7 +215,7 @@ class RowDelegate(QStyledItemDelegate):
         if w > 0 and (selected or hovered):
             # The row's actions, also on right-click, the Menu key and Shift+F10.
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(qcolor(TEXT, 0.72 if selected else 0.5))
+            p.setBrush(qcolor(theme.ink(0.72 if selected else 0.5, tk)))
             cx = x + w / 2
             for dx in (-6, 0, 6):
                 p.drawEllipse(QRectF(cx + dx - 1.6, mid - 1.6, 3.2, 3.2))
@@ -512,7 +526,7 @@ class ChatDelegate(QStyledItemDelegate):
         hw = p.fontMetrics().horizontalAdvance(handle + ' ')
         p.drawText(QRectF(x, r.top() + 8, hw, line), Qt.AlignmentFlag.AlignLeft, handle)
         p.setFont(fonts.font('body'))
-        p.setPen(qcolor(TEXT, 0.94))
+        p.setPen(qcolor(theme.ink(0.94, tk)))
         p.drawText(QRectF(x + hw, r.top() + 8, r.width() - hw - 60, line), Qt.AlignmentFlag.AlignLeft,
                    p.fontMetrics().elidedText(e['message'], Qt.TextElideMode.ElideRight, int(r.width() - hw - 60)))
         if e.get('reply'):
@@ -520,8 +534,9 @@ class ChatDelegate(QStyledItemDelegate):
             p.setPen(qcolor(tk.muted))
             p.drawText(QRectF(x, r.top() + 8 + line + 2, r.width() - 60, p.fontMetrics().height()), Qt.AlignmentFlag.AlignLeft,
                        p.fontMetrics().elidedText(e['reply'], Qt.TextElideMode.ElideRight, int(r.width() - 60)))
-        p.setPen(QPen(qcolor(TEXT, 0.06), 1))
-        p.drawLine(r.bottomLeft(), r.bottomRight())
+        p.setPen(QPen(qcolor(theme.line(0.06, tk)), 1))
+        lift = QPointF(0, theme.rule_lift(tk))
+        p.drawLine(r.bottomLeft() - lift, r.bottomRight() - lift)
         p.restore()
 
 
@@ -579,14 +594,15 @@ class Journey(QWidget):
         line, detail_h = self._metrics()
         for state, title, detail, when in self.steps:
             cy = y + line / 2 + 1
-            color = {'done': qcolor(tk.ok), 'current': qcolor(TEXT, 0.85), 'bad': qcolor(tk.bad)}.get(state, qcolor(TEXT, 0.35))
+            color = {'done': qcolor(tk.ok), 'current': qcolor(theme.ink(0.85, tk)),
+                     'bad': qcolor(tk.bad)}.get(state, qcolor(theme.ink(0.35, tk)))
             if state == 'done':
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(color)
                 p.drawEllipse(QRectF(2, cy - 6, 12, 12))
             elif state == 'bad':
                 p.setPen(QPen(color, 1.4))
-                p.setBrush(qcolor(tk.bad, 0.2))
+                p.setBrush(qcolor(tk.bad, 1.0 if tk.high_contrast else 0.2))
                 p.save()
                 p.translate(8, cy)
                 p.rotate(45)
@@ -596,8 +612,12 @@ class Journey(QWidget):
                 p.setPen(QPen(color, 1.5))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(QRectF(2.5, cy - 5.5, 11, 11))
+                if state == 'current' and tk.high_contrast:     # now, against still to come: a dot, not a shade
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(color)
+                    p.drawEllipse(QRectF(5.5, cy - 2.5, 5, 5))
             p.setFont(fonts.font('body_strong' if state in ('current', 'bad') else 'body'))
-            p.setPen(qcolor(TEXT) if state != 'todo' else qcolor(tk.faint))
+            p.setPen(qcolor(theme.ink(1.0, tk)) if state != 'todo' else qcolor(tk.faint))
             lines = self._title_lines(title, state)
             p.drawText(QRectF(26, y + 1, self.width() - 100, line * lines + 2),
                        int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap), title)
@@ -1077,7 +1097,8 @@ class StudioPage(QWidget):
         self.search.setMinimumWidth(230)
         self.search.setMaximumWidth(300)
         self.search.textChanged.connect(lambda _t: self.refresh())
-        self.search.addAction(icons.icon('search', qcolor(TEXT, 0.55), 16), QLineEdit.ActionPosition.LeadingPosition)
+        glass = self.search.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
+        icons.give(glass, 'search', 0.55, role='plain')
         tabs.addWidget(self.search)
         left.addWidget(self.tab_row)
         # History filter (Played and Removed): narrows the rows already loaded; nothing is re-read.

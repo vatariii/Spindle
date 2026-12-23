@@ -11,7 +11,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QKeySeque
 from PySide6.QtWidgets import (QApplication, QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QScrollArea, QSizePolicy, QSpacerItem, QVBoxLayout, QWidget)
 
-from . import anim, fonts, icons
+from . import anim, fonts, icons, theme
 from .anim import MOTION
 from .atmosphere import qcolor
 from .covers import CoverView, rounded
@@ -108,7 +108,7 @@ class ActivityLine(QWidget):
         icons.paint(p, ACTIVITY_ICONS.get(self.kind, 'activity'), QRectF(54, 1 + (line - 15) / 2, 15, 15), color, 1.4)
         body = fonts.font('body')
         p.setFont(body)
-        p.setPen(qcolor(TEXT, 0.94))
+        p.setPen(qcolor(theme.ink(0.94, tk)))
         # Whole lines only: when the panel is short of room, the last line that fits ends with an
         # ellipsis instead of being cut through (the full sentence is the accessible name).
         room = max(1, min(self.MAX_LINES, (self.height() - 8 + 2) // line))
@@ -473,9 +473,15 @@ class StatePill(QPushButton):
         tk = self.tokens()
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         hover = self.underMouse()
-        p.setPen(QPen(qcolor(tk.focus) if self.hasFocus() else qcolor(TEXT, 0.26 if hover else 0.16),
-                      1.4 if self.hasFocus() else 1))
-        p.setBrush(qcolor(TEXT, 0.07 if hover else 0.035))
+        if tk.high_contrast:
+            p.setPen(QPen(qcolor(tk.focus if self.hasFocus() or hover else tk.text), 2 if self.hasFocus() else 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            if self.hasFocus():
+                r = r.adjusted(0.5, 0.5, -0.5, -0.5)
+        else:
+            p.setPen(QPen(qcolor(tk.focus) if self.hasFocus() else qcolor(TEXT, 0.26 if hover else 0.16),
+                          1.4 if self.hasFocus() else 1))
+            p.setBrush(qcolor(TEXT, 0.07 if hover else 0.035))
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         color = tone_color(tk, self.tone)
         cx, cy = 16, r.center().y()
@@ -485,11 +491,13 @@ class StatePill(QPushButton):
             p.drawRoundedRect(QRectF(cx - 4.5, cy - 5, 3.2, 10), 1, 1)
             p.drawRoundedRect(QRectF(cx + 1.3, cy - 5, 3.2, 10), 1, 1)
         else:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(color)
+            # Open is a full light, closed an empty one, in a contrast theme (one colour for both).
+            hollow = tk.high_contrast and self.tone != 'ok'
+            p.setPen(QPen(color, 1.5) if hollow else Qt.PenStyle.NoPen)
+            p.setBrush(Qt.BrushStyle.NoBrush if hollow else color)
             p.drawEllipse(QPointF(cx, cy), 4, 4)
         p.setFont(fonts.font('small'))
-        p.setPen(qcolor(TEXT, 0.92))
+        p.setPen(qcolor(theme.ink(0.92, tk)))
         p.drawText(QRectF(28, 0, self.width() - 36, self.height()), Qt.AlignmentFlag.AlignVCenter, self.word)
         p.end()
 
@@ -541,6 +549,7 @@ class CommandField(QLineEdit):
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.popup().setFont(fonts.font('body'))
+        completer.popup().setProperty('popup', True)    # a window of its own: a contrast theme gives it a ground
         self.setCompleter(completer)
         completer.activated.connect(self._run_action)
 
@@ -576,17 +585,17 @@ class CommandField(QLineEdit):
     def paintEvent(self, event):
         super().paintEvent(event)
         p = QPainter(self)
-        icons.paint(p, 'search', QRectF(11, (self.height() - 16) / 2, 16, 16), qcolor(TEXT, 0.55), 1.5)
+        icons.paint(p, 'search', QRectF(11, (self.height() - 16) / 2, 16, 16), qcolor(theme.ink(0.55)), 1.5)
         if not self.text() and not self.hasFocus():
             p.setFont(fonts.font('caption'))
             hint = 'Ctrl K'
             fm = p.fontMetrics()
             w = fm.horizontalAdvance(hint) + 12
             r = QRectF(self.width() - w - 10, (self.height() - 20) / 2, w, 20)
-            p.setPen(qcolor(TEXT, 0.18))
+            p.setPen(qcolor(theme.line(0.18)))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(r, 4, 4)
-            p.setPen(qcolor(TEXT, 0.5))
+            p.setPen(qcolor(theme.ink(0.5)))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, hint)
         p.end()
 
@@ -601,7 +610,7 @@ class Notice(Panel):
         row = hbox(self, (16, 14, 16, 14), 14)
         shield = QLabel()
         shield.setFixedSize(20, 20)
-        shield.setPixmap(icons.icon('shield', qcolor(TEXT, 0.8), 20).pixmap(20, 20))
+        icons.give(shield, 'shield', 0.8, 20, role='label')
         row.addWidget(shield, 0, Qt.AlignmentFlag.AlignTop)
         col = vbox(spacing=8)
         col.addWidget(text('Animated covers', 'body_strong'))
@@ -645,14 +654,22 @@ class GuideEdge(QWidget):
         if self.more_below():
             width = self.area.viewport().width()
             r = QRectF(1, self.height() - self.FADE, width - 2, self.FADE)
-            fade = QLinearGradient(r.topLeft(), r.bottomLeft())
-            fade.setColorAt(0.0, qcolor(tk.base, 0.0))
-            fade.setColorAt(0.55, qcolor(tk.base, 0.88))
-            fade.setColorAt(1.0, qcolor(tk.base, 0.98))
-            p.fillRect(r, fade)
-            icons.paint(p, 'chevron', QRectF(r.center().x() - 9, r.bottom() - 21, 18, 18), qcolor(TEXT, 0.86), 1.7)
+            if tk.high_contrast:
+                # No fade: words half gone are the one thing a contrast theme must not show. A plain
+                # band under a line says the same.
+                r = QRectF(1, self.height() - 26, width - 2, 25)
+                p.fillRect(r, qcolor(tk.base))
+                p.fillRect(QRectF(r.left(), r.top(), r.width(), 1), qcolor(tk.text))
+            else:
+                fade = QLinearGradient(r.topLeft(), r.bottomLeft())
+                fade.setColorAt(0.0, qcolor(tk.base, 0.0))
+                fade.setColorAt(0.55, qcolor(tk.base, 0.88))
+                fade.setColorAt(1.0, qcolor(tk.base, 0.98))
+                p.fillRect(r, fade)
+            icons.paint(p, 'chevron', QRectF(r.center().x() - 9, r.bottom() - 21, 18, 18),
+                        qcolor(theme.ink(0.86, tk)), 1.7)
         if self.area.hasFocus():
-            p.setPen(QPen(qcolor(tk.focus), 1.4))
+            p.setPen(QPen(qcolor(tk.focus), 2 if tk.high_contrast else 1.4))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 12, 12)
         p.end()

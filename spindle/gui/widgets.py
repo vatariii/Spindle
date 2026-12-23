@@ -17,25 +17,34 @@ TEXT = theme.TEXT
 
 def tone_color(tk, tone: str) -> QColor:
     return {
-        'text': qcolor(TEXT), 'muted': qcolor(tk.muted), 'faint': qcolor(tk.faint), 'accent': qcolor(tk.accent),
+        'text': qcolor(theme.ink(1.0, tk)), 'muted': qcolor(tk.muted), 'faint': qcolor(tk.faint),
+        'accent': qcolor(tk.accent),
         'ok': qcolor(tk.ok), 'wait': qcolor(tk.wait), 'bad': qcolor(tk.bad), 'hair': qcolor(tk.hair),
-    }.get(tone, qcolor(TEXT))
+    }.get(tone, qcolor(theme.ink(1.0, tk)))
 
 
 def stylesheet(tk) -> str:
     """Application stylesheet for one album's tokens. Fonts are set in code, never here."""
-    text = theme.css(TEXT)
+    def ink(alpha):
+        return theme.css(theme.ink(alpha, tk))
+
+    def line(alpha):
+        return theme.css(theme.line(alpha, tk))
+
+    def wash(alpha):
+        return theme.css(theme.wash(alpha, tk))
+    text = theme.css(tk.text)
     muted = theme.css(tk.muted)
     faint = theme.css(tk.faint)
     accent = theme.css(tk.accent)
     accent_soft = theme.css(tk.accent, 0.16)
     accent_line = theme.css(tk.accent, 0.55)
-    hair = theme.css(TEXT, 0.10)
-    hair_strong = theme.css(TEXT, 0.18)
-    panel = theme.css(TEXT, 0.035)
-    panel_hover = theme.css(TEXT, 0.07)
+    hair = line(0.10)
+    hair_strong = line(0.18)
+    panel = wash(0.035)
+    panel_hover = wash(0.07)
     base = theme.css(tk.base)
-    menu = theme.css(theme.over(TEXT + (0.06,), tk.base))
+    menu = theme.css(theme.over(theme.wash(0.06, tk), tk.base))
     return f'''
 QWidget {{ color: {text}; }}
 QLabel {{ background: transparent; }}
@@ -47,8 +56,8 @@ QLabel[tone="wait"] {{ color: {theme.css(tk.wait)}; }}
 QLabel[tone="bad"] {{ color: {theme.css(tk.bad)}; }}
 QToolTip {{ background: {menu}; color: {text}; border: 1px solid {hair_strong}; padding: 6px 8px; border-radius: 6px; }}
 QPushButton {{ background: {panel}; border: 1px solid {hair_strong}; border-radius: 8px; padding: 7px 13px; color: {text}; }}
-QPushButton:hover {{ background: {panel_hover}; border-color: {theme.css(TEXT, 0.28)}; }}
-QPushButton:pressed {{ background: {theme.css(TEXT, 0.10)}; }}
+QPushButton:hover {{ background: {panel_hover}; border-color: {line(0.28)}; }}
+QPushButton:pressed {{ background: {wash(0.10)}; }}
 QPushButton:focus {{ border: 1px solid {accent}; }}
 QPushButton:disabled {{ color: {faint}; border-color: {hair}; background: transparent; }}
 QPushButton[kind="primary"] {{ background: {accent}; color: {base}; border: 1px solid {accent}; font-weight: 600; }}
@@ -71,18 +80,20 @@ QPushButton[nav="true"]:hover {{ color: {text}; background: {panel}; }}
 QPushButton[nav="true"]:checked {{ color: {text}; background: {panel_hover}; border-color: {hair}; }}
 QLineEdit, QSpinBox {{ background: {theme.css(tk.base, 0.55)}; border: 1px solid {hair_strong}; border-radius: 8px; padding: 7px 10px; color: {text};
     selection-background-color: {theme.css(tk.accent, 0.45)}; selection-color: {text}; }}
-QLineEdit:hover, QSpinBox:hover {{ border-color: {theme.css(TEXT, 0.26)}; }}
+QLineEdit:hover, QSpinBox:hover {{ border-color: {line(0.26)}; }}
 QLineEdit:focus, QSpinBox:focus {{ border: 1px solid {accent}; }}
 QLineEdit[search="true"] {{ padding-left: 34px; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
 QScrollArea, QAbstractScrollArea {{ background: transparent; border: none; }}
 QAbstractScrollArea > QWidget {{ background: transparent; }}
+QPlainTextEdit {{ border: 1px solid {ink(0.4)}; border-radius: 8px; padding: 6px; }}
+QPlainTextEdit:focus {{ border: 1px solid {ink(0.85)}; }}
 QListView {{ background: transparent; border: none; outline: none; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
-QScrollBar::handle:vertical {{ background: {theme.css(TEXT, 0.16)}; border-radius: 3px; min-height: 36px; margin: 0 2px; }}
-QScrollBar::handle:vertical:hover {{ background: {theme.css(TEXT, 0.28)}; }}
-QScrollArea[guide="true"] > QWidget > QScrollBar::handle:vertical {{ background: {theme.css(TEXT, 0.42)}; }}
-QScrollArea[guide="true"] > QWidget > QScrollBar::handle:vertical:hover {{ background: {theme.css(TEXT, 0.60)}; }}
+QScrollBar::handle:vertical {{ background: {ink(0.16)}; border-radius: 3px; min-height: 36px; margin: 0 2px; }}
+QScrollBar::handle:vertical:hover {{ background: {ink(0.28)}; }}
+QScrollArea[guide="true"] > QWidget > QScrollBar::handle:vertical {{ background: {ink(0.42)}; }}
+QScrollArea[guide="true"] > QWidget > QScrollBar::handle:vertical:hover {{ background: {ink(0.60)}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QScrollBar:horizontal {{ height: 0; }}
@@ -95,7 +106,7 @@ QDialog {{ background: {base}; }}
 QFrame[panel="true"] {{ background: {panel}; border: 1px solid {hair}; border-radius: 12px; }}
 QFrame[rule="true"] {{ background: {hair}; border: none; max-height: 1px; min-height: 1px; }}
 QCheckBox {{ spacing: 9px; color: {text}; }}
-''' + theme.focus_rules(tk)   # last: a visible focus ring on every kind
+''' + (theme.contrast_rules(tk) if tk.high_contrast else '') + theme.focus_rules(tk)   # last: a ring on every kind
 
 
 def text(value: str = '', role: str = 'body', tone: str | None = None, wrap: bool = False,
@@ -224,14 +235,12 @@ def rule() -> QFrame:
 
 def button(label: str, kind: str = 'ghost', icon: str | None = None, tip: str = '') -> QPushButton:
     b = QPushButton(label)
-    if kind != 'ghost':
-        b.setProperty('kind', kind)
+    b.setProperty('kind', kind)
     b.setFont(fonts.font('body_strong' if kind == 'primary' else 'body'))
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon:
         b.setText(' ' + label)   # a little air between the icon and the words
-        color = QColor(18, 14, 22) if kind == 'primary' else qcolor(TEXT, 0.86)
-        b.setIcon(icons.icon(icon, color, 16))
+        icons.give(b, icon, 0.86, 16, {'primary': 'primary', 'quiet': 'plain'}.get(kind, 'button'))
         b.setIconSize(QSize(16, 16))
     if tip:
         b.setToolTip(tip)
@@ -246,6 +255,7 @@ class IconButton(QPushButton):
         super().__init__(parent)
         self.icon_name = icon_name
         self.setProperty('kind', 'quiet')
+        self.setProperty('toggle', bool(checkable))     # a contrast theme fills it while it is on
         self.setFixedSize(size, size)
         self.setToolTip(tip)
         self.setAccessibleName(tip)
@@ -256,11 +266,15 @@ class IconButton(QPushButton):
     def paintEvent(self, event):
         super().paintEvent(event)
         p = QPainter(self)
+        hc = theme.contrast_tokens()
         color = qcolor(TEXT, 0.92 if (self.underMouse() or self.isChecked()) else 0.70)
         if self.isChecked() and self.accent is not None:
             color = self.accent
         if not self.isEnabled():
             color = qcolor(TEXT, 0.3)
+        if hc is not None:
+            color = qcolor(hc.disabled if not self.isEnabled() else hc.select_text if self.isChecked()
+                           else hc.text)
         side = min(self.width(), self.height()) * 0.56
         icons.paint(p, self.icon_name, QRectF((self.width() - side) / 2, (self.height() - side) / 2, side, side),
                     color, 1.5)
@@ -349,6 +363,11 @@ class Switch(QCheckBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         track = QRectF(1, (self.height() - 22) / 2, 42, 22)
+        hc = theme.contrast_tokens()
+        if hc is not None:
+            self._paint_contrast(p, hc, track)
+            p.end()
+            return
         on_color = QColor(self.accent)
         off_color = qcolor(TEXT, 0.14)
         t = self._pos
@@ -374,6 +393,32 @@ class Switch(QCheckBox):
             p.drawText(QRectF(track.right() + 10, 0, self.width() - track.right() - 10, self.height()),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
         p.end()
+
+
+    def _paint_contrast(self, p, tk, track):
+        """On is the selection's fill with the knob at the right; off is an empty outline with the knob
+        at the left; one that cannot be used is dashed. The ring is outside, on the window."""
+        on, usable = self._pos > 0.5, self.isEnabled()
+        words = qcolor(tk.text if usable else tk.disabled)
+        ring = track.adjusted(3, 3, -3, -3)
+        p.setPen(QPen(qcolor(tk.select_edge) if on and usable else words, 1.4,
+                      Qt.PenStyle.SolidLine if usable else Qt.PenStyle.DashLine))
+        p.setBrush(qcolor(tk.select) if on and usable else Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(ring, ring.height() / 2, ring.height() / 2)
+        knob = 9
+        x = ring.left() + 4 + (ring.width() - knob - 8) * self._pos
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(qcolor(tk.select_text) if on and usable else words)
+        p.drawEllipse(QRectF(x, ring.center().y() - knob / 2, knob, knob))
+        if self.hasFocus():
+            p.setPen(QPen(qcolor(tk.focus), 2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(track, 11, 11)
+        if self.text():
+            p.setPen(words)
+            p.setFont(self.font())
+            p.drawText(QRectF(track.right() + 10, 0, self.width() - track.right() - 10, self.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
 
 
 class Dot(QWidget):
@@ -432,10 +477,33 @@ class Dot(QWidget):
             p.setBrush(halo)
             p.drawEllipse(center, r + 3 * k, r + 3 * k)
             color.setAlphaF(0.55 + 0.45 * k)
+        if theme.contrast_tokens(self.tokens()) is not None:
+            state_shape(p, center, r, self.state, color)
+            p.end()
+            return
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(color)
         p.drawEllipse(center, r, r)
         p.end()
+
+
+def state_shape(p, center: QPointF, r: float, state: str, color: QColor):
+    """A status light in a contrast theme, where the states share one colour: each has its own shape.
+    Fine is a full disc, waiting a half-full one, needs you a diamond, off an empty ring."""
+    p.setPen(QPen(color, 1.5))
+    if state == 'bad':
+        diamond = QPainterPath(center + QPointF(0, -r - 1))
+        for x, y in ((r + 1, 0), (0, r + 1), (-r - 1, 0)):
+            diamond.lineTo(center + QPointF(x, y))
+        diamond.closeSubpath()
+        p.setBrush(color)
+        p.drawPath(diamond)
+        return
+    p.setBrush(color if state in ('ok', 'accent') else Qt.BrushStyle.NoBrush)
+    p.drawEllipse(center, r - 0.25, r - 0.25)
+    if state == 'wait':
+        p.setBrush(color)
+        p.drawPie(QRectF(center.x() - r, center.y() - r, 2 * r, 2 * r), 90 * 16, 180 * 16)
 
 
 class Signal_(QWidget):
@@ -694,12 +762,15 @@ class Progress(QWidget):
         y = 4 if not self.compact else self.height() / 2
         w = self.width()
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(qcolor(TEXT, 0.16))
-        p.drawRoundedRect(QRectF(0, y - 1.5, w, 3), 1.5, 1.5)
+        # In a contrast theme what is left is a thin line and what has played a thick one, so the
+        # position is a shape: the two colours may be the same, or differ only a little.
+        left, played = (1, 5) if tk.high_contrast else (3, 3)
+        p.setBrush(qcolor(theme.ink(0.16, tk)))
+        p.drawRoundedRect(QRectF(0, y - left / 2, w, left), left / 2, left / 2)
         if self.duration_ms:
             done = self.current() / self.duration_ms
             p.setBrush(qcolor(tk.accent))
-            p.drawRoundedRect(QRectF(0, y - 1.5, max(3.0, w * done), 3), 1.5, 1.5)
+            p.drawRoundedRect(QRectF(0, y - played / 2, max(3.0, w * done), played), played / 2, played / 2)
             if not self.compact:
                 p.setFont(fonts.font('number_small'))
                 p.setPen(qcolor(tk.muted))
@@ -738,10 +809,10 @@ class Avatar(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.tokens()
         r = QRectF(1, 1, self.width() - 2, self.height() - 2)
-        p.setPen(QPen(qcolor(tk.accent, 0.7), 1.2))
-        p.setBrush(qcolor(tk.base, 0.85))
+        p.setPen(QPen(qcolor(tk.accent, 1.0 if tk.high_contrast else 0.7), 1.2))
+        p.setBrush(qcolor(tk.base, 1.0 if tk.high_contrast else 0.85))
         p.drawEllipse(r)
-        p.setPen(qcolor(TEXT))
+        p.setPen(qcolor(theme.ink(1.0, tk)))
         p.setFont(fonts.font('body_strong', self.height() * 0.38))
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.letter)
         p.end()
@@ -897,8 +968,8 @@ class Badge(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         tk = self.tokens()
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(qcolor(TEXT, 0.18), 1))
-        p.setBrush(qcolor(tk.base, 0.72))
+        p.setPen(QPen(qcolor(theme.line(0.18, tk)), 1))
+        p.setBrush(qcolor(tk.base, 1.0 if tk.high_contrast else 0.72))
         p.drawPath(rounded_path(r, r.height() / 2))
         # A hollow diamond in the waiting tone: "not the real thing", without alarm.
         c = QPointF(12, r.center().y())
@@ -912,6 +983,6 @@ class Badge(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(diamond)
         p.setFont(fonts.font('caption'))
-        p.setPen(qcolor(TEXT, 0.86))
+        p.setPen(qcolor(theme.ink(0.86, tk)))
         p.drawText(QRectF(21, 0, self.width() - 26, self.height()), Qt.AlignmentFlag.AlignVCenter, self.shown)
         p.end()

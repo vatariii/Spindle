@@ -7,14 +7,12 @@ did. Appearance and artwork settings apply at once and live in ui.json.
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QPainter
+from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
                                QWidget)
 
 from . import fonts, icons
-from .atmosphere import qcolor
 from .settings_form import CoreSettingsForm
-from .theme import TEXT
 from .widgets import Panel, Segmented, Switch, button, clear_scroll, hbox, text, vbox
 
 # (key, title, icon, description), in the order shown. Other sections add their own groups here and
@@ -209,7 +207,8 @@ class SettingsPage(QWidget):
         self.search.setAccessibleName('Search settings')
         self.search.setFont(fonts.font('body'))
         self.search.setClearButtonEnabled(True)
-        self.search.addAction(icons.icon('search', qcolor(TEXT, 0.55), 16), QLineEdit.ActionPosition.LeadingPosition)
+        glass = self.search.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
+        icons.give(glass, 'search', 0.55, role='plain')
         self.search.textChanged.connect(self._filter)
         nav.addWidget(self.search)
         nav.addSpacing(10)
@@ -220,7 +219,7 @@ class SettingsPage(QWidget):
             b.setProperty('nav', True)
             b.setCheckable(True)
             b.setFont(fonts.font('body'))
-            b.setIcon(icons.icon(icon, qcolor(TEXT, 0.75), 16))
+            icons.give(b, icon, 0.75, role='plain')
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False, k=key: self.scroll_to(k))
             self.nav_group.addButton(b)
@@ -340,7 +339,7 @@ class SettingsPage(QWidget):
         privacy = Panel()
         pcol = hbox(privacy, (18, 16, 18, 16), 14)
         shield = QLabel()
-        shield.setPixmap(icons.icon('shield', qcolor(TEXT, 0.75), 18).pixmap(18, 18))
+        icons.give(shield, 'shield', 0.75, 18, role='label')
         pcol.addWidget(shield, 0, Qt.AlignmentFlag.AlignTop)
         pinner = vbox(spacing=10)
         pinner.addWidget(text(

@@ -38,16 +38,26 @@ def reduce_motion(preference: str) -> bool:
     return system_reduces_motion()
 
 
+CAPTION = 'spindleCaption'            # the property that remembers a window whose caption is ours
+DWMWA_COLOR_DEFAULT = 0xFFFFFFFF
+
+
 def dark_title_bar(widget, caption_rgb=None):
-    """Ask Windows for a dark caption on one of Spindle's own top-level windows."""
+    """Ask Windows for a dark caption on one of Spindle's own top-level windows. In a contrast theme
+    the caption goes back to Windows: it draws the theme's own, light or dark."""
+    from . import theme
+    widget.setProperty(CAPTION, list(caption_rgb[:3]) if caption_rgb is not None else [])
     if sys.platform != 'win32':
         return
     try:
         hwnd = int(widget.winId())
         dwm = ctypes.windll.dwmapi
-        on = ctypes.c_int(1)
+        on = ctypes.c_int(0 if theme.CONTRAST.high else 1)
         dwm.DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(on), ctypes.sizeof(on))
-        if caption_rgb is not None:
+        if theme.CONTRAST.high:
+            colour = ctypes.c_uint(DWMWA_COLOR_DEFAULT)
+            dwm.DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ctypes.byref(colour), ctypes.sizeof(colour))
+        elif caption_rgb is not None:
             r, g, b = caption_rgb[:3]
             colour = ctypes.c_uint(r | (g << 8) | (b << 16))   # COLORREF is 0x00BBGGRR
             dwm.DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ctypes.byref(colour), ctypes.sizeof(colour))
@@ -75,6 +85,7 @@ HCF_HIGHCONTRASTON = 0x00000001
 # GetSysColor indices: the colours a Windows contrast theme defines.
 COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT = 5, 8, 13, 14
 COLOR_GRAYTEXT, COLOR_HOTLIGHT = 17, 26
+COLOR_BTNFACE, COLOR_BTNTEXT = 15, 18
 
 
 class _HighContrast(ctypes.Structure):
@@ -130,13 +141,15 @@ def _rgb(colorref: int):
 
 def system_colors() -> dict:
     """The system colours a contrast theme sets (window, text, highlight, highlight_text, hotlight,
-    gray), from GetSysColor on Windows, otherwise from Qt's system palette. Missing ones are left out."""
+    gray, button, button_text), from GetSysColor on Windows, otherwise from Qt's system palette.
+    Missing ones are left out."""
     if sys.platform == 'win32':
         try:
             get = ctypes.windll.user32.GetSysColor
             return {'window': _rgb(get(COLOR_WINDOW)), 'text': _rgb(get(COLOR_WINDOWTEXT)),
                     'highlight': _rgb(get(COLOR_HIGHLIGHT)), 'highlight_text': _rgb(get(COLOR_HIGHLIGHTTEXT)),
-                    'hotlight': _rgb(get(COLOR_HOTLIGHT)), 'gray': _rgb(get(COLOR_GRAYTEXT))}
+                    'hotlight': _rgb(get(COLOR_HOTLIGHT)), 'gray': _rgb(get(COLOR_GRAYTEXT)),
+                    'button': _rgb(get(COLOR_BTNFACE)), 'button_text': _rgb(get(COLOR_BTNTEXT))}
         except (AttributeError, OSError, ValueError):
             pass
     try:
@@ -151,7 +164,7 @@ def system_colors() -> dict:
             return (c.red(), c.green(), c.blue())
         return {'window': rgb(role.Window), 'text': rgb(role.WindowText), 'highlight': rgb(role.Highlight),
                 'highlight_text': rgb(role.HighlightedText), 'hotlight': rgb(role.Link),
-                'gray': rgb(role.PlaceholderText)}
+                'gray': rgb(role.PlaceholderText), 'button': rgb(role.Button), 'button_text': rgb(role.ButtonText)}
     except (AttributeError, RuntimeError, ImportError):
         return {}
 
@@ -191,6 +204,15 @@ class _AppearanceWatcher(QObject):
         if event.type() in self.KINDS:
             self.timer.start()
         return False
+
+
+def follow_caption(widget, base):
+    """Give a window its caption again, after a contrast theme came, changed or went. One that asked for
+    a colour gets ``base``, the album's now: a window opened under a contrast theme asked for that
+    theme's colour, and white would stay behind Windows' white title words."""
+    asked = widget.property(CAPTION)
+    if asked is not None:
+        dark_title_bar(widget, base if asked else None)
 
 
 def watch_appearance(window, on_change):

@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
-from . import anim, brand, fonts
+from . import anim, brand, fonts, theme
 from .anim import MOTION
 from .atmosphere import qcolor
 from .theme import TEXT
@@ -22,6 +22,19 @@ def rounded(rect: QRectF, radius: float) -> QPainterPath:
 
 def placeholder(p: QPainter, rect: QRectF, tk, label: str = '', radius: float = 8):
     """A tile for songs without a cover: album-tinted, with the Spindle mark."""
+    if tk.high_contrast:
+        # The window's own colour with an outline: no tint, and the letter or mark at full strength.
+        p.setPen(QPen(qcolor(tk.text), 1))
+        p.setBrush(qcolor(tk.base))
+        p.drawPath(rounded(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius))
+        if label:
+            p.setFont(fonts.font('song', rect.height() * 0.42))
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label[:1].upper())
+        else:
+            side = rect.width() * 0.34
+            brand.paint_mark(p, QRectF(rect.center().x() - side / 2, rect.center().y() - side / 2, side, side),
+                             pixels=side, colours=(qcolor(tk.text), qcolor(tk.accent)))
+        return
     g = QLinearGradient(rect.topLeft(), rect.bottomRight())
     g.setColorAt(0, qcolor(tk.field, 0.55))
     g.setColorAt(1, qcolor(tk.base, 0.95))
@@ -230,7 +243,7 @@ class CoverView(QWidget):
         rect = self._cover_rect()
         radius = max(4.0, rect.width() * self.radius_ratio)
         tk = self.atmosphere.tokens
-        if self.shadow and rect.width() > 60:
+        if self.shadow and rect.width() > 60 and not tk.high_contrast:
             p.drawImage(0, 0, self._shadow(rect))
         clip = rounded(rect, radius)
         p.save()
@@ -245,7 +258,9 @@ class CoverView(QWidget):
         else:
             placeholder(p, rect, tk, radius=radius)
         p.setOpacity(1.0)
-        if not self.session.still_is_current() and not (self._primed and self._primed[0] == self.session.song_key()):
+        veiled = current is not None or not tk.high_contrast    # a contrast theme's own tile is never faded
+        if (veiled and not self.session.still_is_current()
+                and not (self._primed and self._primed[0] == self.session.song_key())):
             p.fillRect(rect, qcolor(tk.base, 0.35))        # the old cover is not passed off as this song's
         if self.motion:
             frame = self.session.frame()
@@ -259,10 +274,10 @@ class CoverView(QWidget):
                 p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not exact)
                 p.drawImage(rect, frame, source)
                 p.setOpacity(1.0)
-        if self.dim_when_paused and self.session.track is not None and not self.session.playing:
+        if veiled and self.dim_when_paused and self.session.track is not None and not self.session.playing:
             p.fillRect(rect, qcolor(tk.base, 0.18))
         p.restore()
-        p.setPen(QPen(qcolor(TEXT, 0.09), 1))
+        p.setPen(QPen(qcolor(theme.line(0.09, tk)), 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(rounded(rect.adjusted(0.5, 0.5, -0.5, -0.5), radius))
         p.end()

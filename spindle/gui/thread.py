@@ -11,10 +11,10 @@ import math
 import time
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QAbstractItemView, QListView, QMenu, QStyle, QStyledItemDelegate
 
-from . import anim, fonts, icons
+from . import anim, fonts, icons, theme
 from .anim import MOTION
 from .atmosphere import qcolor
 from .covers import placeholder, rounded
@@ -42,7 +42,7 @@ def request_menu(parent, v, emit):
     for name in ACTION_ORDER:
         if name in v.actions:
             icon, label, tip = action_text(v, name)
-            act = menu.addAction(icons.icon(icon, qcolor(TEXT, 0.86), 16), label)
+            act = icons.give(menu.addAction(label), icon, role='menu')
             act.setToolTip(tip)
             act.setStatusTip(tip)
             # The state shown is bound now, so an action compares against what the menu showed,
@@ -242,22 +242,33 @@ class ThreadDelegate(QStyledItemDelegate):
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         focused = bool(option.state & QStyle.StateFlag.State_HasFocus) and self.view.hasFocus()
+        on_card = tk            # what is drawn on the row's card, which a contrast theme fills
+        if tk.high_contrast and selected and not self.past:
+            on_card = theme.on_selection(tk)
         appear = self.view.effect_progress(v.id, 'appear')
         if appear < 1.0:
             p.setOpacity(appear)
             p.translate(0, (1 - appear) * 10)
         row_left = 0 if self.past else 28
         card = rect.adjusted(row_left - 6 if not self.past else 0, 3, -2, -3)
+        if tk.high_contrast:
+            card = card.adjusted(24 if not self.past else 0, 0, 0, 0)      # beside the thread, not under it
         if (hovered or selected) and not self.past:
-            p.setPen(QPen(qcolor(TEXT, 0.10), 1))
-            p.setBrush(qcolor(TEXT, 0.05 if hovered else 0.04))
+            if tk.high_contrast:
+                p.setPen(QPen(qcolor(tk.select_edge if selected else tk.text), 1))
+                p.setBrush(qcolor(tk.select) if selected else Qt.BrushStyle.NoBrush)
+            else:
+                p.setPen(QPen(qcolor(TEXT, 0.10), 1))
+                p.setBrush(qcolor(TEXT, 0.05 if hovered else 0.04))
             p.drawPath(rounded(card, 10))
         if focused:
-            p.setPen(QPen(qcolor(tk.focus), 1.4))
+            p.setPen(QPen(qcolor(on_card.focus), 2 if tk.high_contrast else 1.4))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPath(rounded(card.adjusted(1, 1, -1, -1), 10))
+            inset = 3 if tk.high_contrast else 1
+            p.drawPath(rounded(card.adjusted(inset, inset, -inset, -inset), 10))
         if not self.past:
             self._paint_thread(p, rect, index, v, tk)
+        tk = on_card
         side = self._thumb_side()
         thumb = QRectF(rect.left() + row_left + (6 if not self.past else 0), rect.top() + 12, side, side)
         image = self.thumbs.image(v.art_key) if self.thumbs else None
@@ -266,7 +277,7 @@ class ThreadDelegate(QStyledItemDelegate):
             p.setClipPath(rounded(thumb, 6))
             p.drawImage(thumb, image)
             p.restore()
-            p.setPen(QPen(qcolor(TEXT, 0.08), 1))
+            p.setPen(QPen(qcolor(theme.line(0.08, tk)), 1))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(rounded(thumb, 6))
         else:
@@ -286,7 +297,7 @@ class ThreadDelegate(QStyledItemDelegate):
         width = right - left
         y = rect.top() + 10
         p.setFont(fonts.font('song_small' if self.past else 'song'))
-        p.setPen(qcolor(TEXT))
+        p.setPen(qcolor(theme.ink(1.0, tk)))
         fm = p.fontMetrics()
         p.drawText(QRectF(left, y, width, fm.height()), Qt.AlignmentFlag.AlignLeft,
                    fm.elidedText(v.title, Qt.TextElideMode.ElideRight, int(width)))
@@ -321,10 +332,10 @@ class ThreadDelegate(QStyledItemDelegate):
                            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), part)
         p.setOpacity(1.0)
         for name, r in actions:
-            p.setPen(QPen(qcolor(TEXT, 0.16), 1))
-            p.setBrush(qcolor(tk.base, 0.6))
+            p.setPen(QPen(qcolor(theme.line(0.16, tk)), 1))
+            p.setBrush(qcolor(tk.base, 1.0 if tk.high_contrast else 0.6))
             p.drawPath(rounded(r, 7))
-            icons.paint(p, action_text(v, name)[0], r.adjusted(7, 7, -7, -7), qcolor(TEXT, 0.86), 1.5)
+            icons.paint(p, action_text(v, name)[0], r.adjusted(7, 7, -7, -7), qcolor(theme.ink(0.86, tk)), 1.5)
         p.restore()
 
     def _paint_thread(self, p, rect, index, v, tk):
@@ -332,7 +343,7 @@ class ThreadDelegate(QStyledItemDelegate):
         node_y = rect.top() + 12 + self._thumb_side() / 2
         last = index.row() == self.view.model().rowCount() - 1
         first = index.row() == 0
-        pen = QPen(qcolor(TEXT, 0.16), 1.2)
+        pen = QPen(qcolor(theme.line(0.16, tk)), 1.2)
         p.setPen(pen)
         top = rect.top() if not first else node_y
         bottom = rect.bottom() + 1 if not last else node_y
@@ -347,10 +358,10 @@ class ThreadDelegate(QStyledItemDelegate):
         if kind in ('accepted', 'seen'):
             # Another service accepted it (or a matching song was seen): a ring of its own in the
             # neutral tone, never the filled confirmed light.
-            p.setPen(QPen(qcolor(TEXT, 0.7), 1.3))
+            p.setPen(QPen(qcolor(theme.ink(0.7, tk)), 1.3))
             p.setBrush(qcolor(tk.base))
             p.drawEllipse(center, 6.5, 6.5)
-            p.setPen(QPen(qcolor(TEXT, 0.7), 1.1))
+            p.setPen(QPen(qcolor(theme.ink(0.7, tk)), 1.1))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(center, 3.2, 3.2)
         elif kind == 'uncertain':
@@ -376,7 +387,7 @@ class ThreadDelegate(QStyledItemDelegate):
         elif key == 'look':
             size = 6.5 * (1 + 0.18 * math.sin(attention * math.pi * 4)) if attention < 1.0 else 6.5
             p.setPen(QPen(qcolor(tk.bad), 1.4))
-            p.setBrush(qcolor(tk.bad, 0.22))
+            p.setBrush(qcolor(tk.bad, 1.0 if tk.high_contrast else 0.22))
             path_rect = QRectF(center.x() - size, center.y() - size, size * 2, size * 2)
             p.save()
             p.translate(center)
@@ -398,7 +409,7 @@ class ThreadDelegate(QStyledItemDelegate):
                 p.setBrush(qcolor(tk.wait))
                 p.drawEllipse(center, 2.2, 2.2)
         else:
-            p.setPen(QPen(qcolor(TEXT, 0.55 if key == 'line' else 0.3), 1.4))
+            p.setPen(QPen(qcolor(theme.ink(0.55 if key == 'line' else 0.3, tk)), 1.4))
             p.setBrush(qcolor(tk.base))
             p.drawEllipse(center, 5.5, 5.5)
 
