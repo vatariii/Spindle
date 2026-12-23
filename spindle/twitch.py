@@ -10,9 +10,11 @@ from urllib.parse import quote
 import json
 import re
 from collections import deque
+from email.utils import parsedate_to_datetime
+import math
 import time
 import webbrowser
-from threading import Lock, RLock
+from threading import Event, Lock, RLock
 
 import keyring
 import keyring.errors
@@ -39,6 +41,12 @@ WELCOME_TIMEOUT_SECONDS = 30
 # Channel Points (spindle.channel_points): how often the redemptions waiting to be completed or
 # refunded are sent to Twitch, and unclear ones read back.
 REWARDS_SYNC_SECONDS = 5
+# With Channel Points on: when Twitch could not say whether the stream is live, how long until it is
+# asked again (doubling), and how often in all, before paid requests are answered without it.
+LIVE_RETRY_SECONDS = 30
+LIVE_TRIES = 4
+WAIT_MAX_SECONDS = 900      # a longer wait is a wrong clock, or too long to sit out
+RETRY_AFTER_MAX_SECONDS = 24 * 3600     # a Retry-After is kept to, but never for longer than this
 _TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
 _HELIX_URL = 'https://api.twitch.tv/helix/'
 _EVENTSUB_URL = 'wss://eventsub.wss.twitch.tv/ws'
@@ -110,7 +118,13 @@ def forget_saved_login(client_id: str) -> bool:
 
 
 class TwitchError(RuntimeError):
-    pass
+    status = 0                  # the HTTP status, when Twitch answered
+    wait = None                 # the seconds Twitch asked to wait, when it did
+
+    @property
+    def passing(self) -> bool:
+        """Twitch was busy or broken, or asked to slow down: worth asking again later."""
+        return self.status == 429 or self.status >= 500
 
 
 class TwitchAuthError(TwitchError):
@@ -124,6 +138,32 @@ class TwitchUnauthorized(TwitchAuthError):
 
 class TwitchLoginRevoked(TwitchAuthError):
     """The refresh token was refused: only signing in again helps."""
+
+
+def asked_wait(headers, status: int) -> float | None:
+    """The seconds an answer asks to wait: Retry-After (seconds or a date), or for a 429 the time in
+    Ratelimit-Reset. None when it names none that can be used (a reset time further away than a rate
+    limit lasts is this PC's clock, not a limit)."""
+    headers = headers or {}
+    raw = headers.get('Retry-After')
+    if raw is not None:
+        try:
+            wait = float(raw)
+        except (TypeError, ValueError):
+            try:
+                wait = parsedate_to_datetime(str(raw)).timestamp() - time.time()
+            except (TypeError, ValueError, IndexError, OverflowError):
+                wait = -1.0
+        if math.isfinite(wait) and wait >= 0:
+            return min(wait, RETRY_AFTER_MAX_SECONDS)
+    if status == 429:
+        try:
+            wait = float(headers.get('Ratelimit-Reset') or 0) - time.time()
+        except (TypeError, ValueError):
+            return None
+        if 0 < wait <= WAIT_MAX_SECONDS:
+            return wait
+    return None
 
 
 class TwitchClient:
@@ -145,6 +185,7 @@ class TwitchClient:
         self.on_device_code = on_device_code or (lambda code, url: None)
         self.running = False
         self._stopped = False           # stop() was called: this client never runs again
+        self._leaving = Event()         # the same, for a sign-in waiting on its own thread
         self._forgotten = _forgotten.get(self.client_id, 0)
         self.token = None
         self.user_id = None
@@ -163,8 +204,23 @@ class TwitchClient:
         self._commands = None
         self._fatal = None              # a revoked login found while handling a command
         self._rewards_sync = None       # the task completing and refunding Channel Points redemptions
-        self._session_id = None         # the EventSub session subscriptions are made on
-        self._stream_watched = False    # stream.online/offline are subscribed on that session
+        self._session_id = None         # the EventSub session subscriptions are made on (None: not now)
+        self._connection = 0            # one more for each session that has to be set up
+        self._set_up = False            # everything was subscribed on it (as far as Twitch let it)
+        self._stream_watched = False    # stream.online/offline are subscribed on that session, and it was read
+        self._watch_lock = Lock()       # one thread at a time sets up the live state; the next three are its own
+        self._watch_connection = 0
+        self._stream_subs = set()       # of the two, those subscribed on that session
+        self._live_tries = 0
+        self._live_at = None            # when Twitch is asked again whether the stream is live (monotonic)
+        # One thread at a time makes the redemption subscriptions fit the chosen reward. Never taken by
+        # the interface or the reading loop. The next three are its own.
+        self._reward_lock = Lock()
+        self._reward_session = None     # the Channel Points session they are for
+        self._reward_subs = {}          # reward id -> subscription id ('' when Twitch did not name it)
+        self._reward_unsure = False     # an answer was lost: read which exist before making another
+        self._following = set()         # tasks that do that, kept until they end
+        self._lined_up = set()          # recorded redemptions waiting in the line now
 
     def _save_token(self):
         with _login_lock:
@@ -204,13 +260,17 @@ class TwitchClient:
             text = f'Twitch returned HTTP {response.status_code}: {message or response.text[:100]}'
             pending = any(word in text.lower() for word in ('authorization_pending', 'slow_down'))
             if response.status_code == 401:
-                raise TwitchUnauthorized(text)
-            if response.status_code == 403 or (
+                error = TwitchUnauthorized(text)
+            elif response.status_code == 403 or (
                     response.status_code == 400 and url.startswith(_TOKEN_URL) and not pending):
                 # Revoked, expired or missing permission: only a new login helps.
-                raise TwitchAuthError(text)
-            raise TwitchError(text)
-        return response.json()
+                error = TwitchAuthError(text)
+            else:
+                error = TwitchError(text)
+            error.status = response.status_code
+            error.wait = asked_wait(getattr(response, 'headers', None), response.status_code)
+            raise error
+        return response.json() if response.status_code != 204 else {}
 
     @staticmethod
     def _with_expiry(data):
@@ -274,7 +334,7 @@ class TwitchClient:
         deadline = time.monotonic() + min(int(details.get('expires_in', 1800)), 1800)
         interval = max(5, int(details.get('interval', 5)))
         while self.running and time.monotonic() < deadline:
-            time.sleep(interval)
+            self._wait_for_answer(interval)
             self._still_wanted()            # stopped while waiting: Twitch is not asked for a login any more
             try:
                 data = self._request('POST', _TOKEN_URL, session=self._http(), data={
@@ -298,6 +358,10 @@ class TwitchClient:
             self.granted_scopes = self._token_scopes()
             return
         raise TwitchError('Twitch authorization timed out or was canceled.')
+
+    def _wait_for_answer(self, seconds):
+        """Between two looks for the streamer's answer in the browser; stop() ends it at once."""
+        self._leaving.wait(seconds)
 
     def _still_wanted(self):
         if self._stopped:
@@ -484,29 +548,153 @@ class TwitchClient:
             self.on_message(f'Replied: {text}')
 
     def _subscribe_rewards(self, session_id):
-        """Subscribe to the chosen reward's redemptions on this session. Any refusal turns Channel
-        Points off with a sentence saying why; chat is never affected (only a refused login is)."""
-        from .channel_points import subscription_body
+        """Set Channel Points up on a new session: subscribe to the chosen reward's redemptions. A
+        refusal turns them off with a sentence saying why, until the next connection or another choice;
+        chat is never affected (only a refused login is)."""
         rewards = self.rewards
         # Decisions shown before this connection are refused from here on.
         if not rewards.session_started(str(self.user_id or ''), self, client_id=self.client_id,
                                        granted_scopes=self.granted_scopes, broadcaster_type=self.broadcaster_type):
             return                          # stopped meanwhile: another connection may have its place
-        state = rewards.availability()
-        if not state.can_admit:
-            if state.state != 'off':
-                self.on_status(f'Channel Points: {state.sentence}')
+        self._session_id = session_id
+        state = rewards.eligibility()
+        if not state.can_admit and state.state != 'off':
+            self.on_status(f'Channel Points: {state.sentence}')
+        self._follow_reward(welcome=True)
+
+    def follow_reward(self) -> None:
+        """The chosen reward, or whether its redemptions can be taken, changed while connected: make the
+        subscriptions fit now rather than at the next connection. Safe from any thread; does nothing
+        when not connected (a new connection, or one being moved, does it once it is welcomed)."""
+        loop = self._loop
+        if self.rewards is None or not self.running or loop is None or not self._session_id:
             return
-        if not rewards.verify_reward(self, self.user_id):
-            return
+
+        def start():
+            task = loop.create_task(self._follow_now())
+            self._following.add(task)
+            task.add_done_callback(self._following.discard)
         try:
-            self._helix('POST', 'eventsub/subscriptions',
-                        subscription_body(self.user_id, rewards.settings.channel_points_reward_id, session_id))
+            loop.call_soon_threadsafe(start)
+        except RuntimeError:
+            pass                                # the loop has already closed
+
+    async def _follow_now(self):
+        try:
+            await asyncio.to_thread(self._follow_reward)
+        except TwitchLoginRevoked as exc:
+            self._login_gone(exc)
+        except Exception as exc:
+            self.on_status(f'Channel Points could not be set up: {str(exc)[:160]}')
+            self.rewards.follow_later(self, None, None)     # not left at 'setting up' for ever
+
+    def _follow_reward(self, welcome=False):
+        """End with exactly one redemption subscription on this session, for the chosen reward, and tell
+        ``rewards`` once Twitch confirmed it. What is there already is never subscribed again; after an
+        answer that was lost, Twitch is asked which exist first. The reward left behind is unsubscribed
+        last: its recorded redemptions are still taken and settled. When Twitch is busy, the rest waits
+        as long as it asked to and is tried again from ``_keep_up``."""
+        rewards = self.rewards
+        with self._reward_lock:
+            chosen = rewards.reward_to_follow(self)
+            if chosen is None or not self._session_id or not rewards.follow_begins():
+                return
+            session, reward_id = chosen
+            if self._reward_session != session:
+                self._reward_session, self._reward_subs, self._reward_unsure = session, {}, False
+            try:
+                if rewards.eligibility().can_admit and not self._subscribe_reward(session, reward_id, welcome):
+                    return
+                self._drop_other_rewards(session, reward_id)
+            except TwitchLoginRevoked:
+                raise
+            except (TwitchError, requests.RequestException) as exc:     # while letting go of another reward
+                if not isinstance(exc, TwitchError) or exc.status >= 500:
+                    self._reward_unsure = True      # it may be gone: never taken as subscribed without asking
+                rewards.follow_later(self, session, getattr(exc, 'wait', None),
+                                     asked=getattr(exc, 'status', 0) == 429 or getattr(exc, 'wait', None) is not None)
+                return
+            rewards.follow_done()
+
+    def _subscribe_reward(self, session, reward_id, welcome) -> bool:
+        """The chosen reward's subscription. False when it does not exist now; ``rewards`` was told why."""
+        from .channel_points import subscription_body
+        rewards, session_id = self.rewards, self._session_id
+        try:
+            if self._reward_unsure:
+                self._reward_subs, self._reward_unsure = self._listed_rewards(session_id), False
+            if reward_id not in self._reward_subs:
+                if not rewards.verify_reward(self, self.user_id):
+                    return False
+                try:
+                    answer = self._helix('POST', 'eventsub/subscriptions',
+                                         subscription_body(self.user_id, reward_id, session_id))
+                except TwitchError as exc:
+                    if exc.status != 409:
+                        raise
+                    # It exists already: on this session, or it would not bring anything here.
+                    listed = self._listed_rewards(session_id)
+                    if reward_id not in listed:
+                        raise
+                    answer = {'data': [{'id': listed[reward_id]}]}
+                data = answer.get('data') or [{}]
+                self._reward_subs[reward_id] = str(data[0].get('id') or '')
         except TwitchLoginRevoked:
             raise
-        except TwitchError as exc:
-            rewards.disable('Channel Points requests are off: Twitch refused the subscription '
-                            f'({str(exc)[:120]}). Chat requests keep working.', self)
+        except (TwitchError, requests.RequestException) as exc:
+            lost = not isinstance(exc, TwitchError)
+            self._reward_unsure = self._reward_unsure or lost or exc.status >= 500
+            if self._session_id != session_id:
+                return False                    # the session was moved or lost meanwhile: done again on the next welcome
+            if lost or exc.passing:
+                rewards.follow_later(self, session, getattr(exc, 'wait', None), reward_id=reward_id,
+                                     asked=not lost and (exc.status == 429 or exc.wait is not None))
+            else:
+                rewards.disable('Channel Points requests are off: Twitch refused the subscription '
+                                f'({str(exc)[:120]}). Chat requests keep working.', self,
+                                session=session, reward_id=reward_id)
+            return False
+        rewards.reward_followed(self, session, reward_id, announce=not welcome)
+        return True
+
+    def _drop_other_rewards(self, session, reward_id):
+        listed = None
+        for other in [r for r in list(self._reward_subs) if r != reward_id]:
+            if self.rewards.reward_to_follow(self) != (session, reward_id):
+                return                          # another choice since: its own turn comes next
+            self.rewards.reward_dropped(self, other)
+            subscription = self._reward_subs.get(other)
+            if subscription is None:
+                continue                        # Twitch ended it meanwhile
+            if not subscription:
+                listed = self._listed_rewards(self._session_id) if listed is None else listed
+                subscription = listed.get(other)
+            if subscription:
+                try:
+                    self._helix('DELETE', 'eventsub/subscriptions?id=' + quote(subscription, safe=''))
+                except TwitchError as exc:
+                    if exc.status != 404:       # 404: it is gone already
+                        raise
+            self._reward_subs.pop(other, None)
+
+    def _listed_rewards(self, session_id) -> dict:
+        """The redemption subscriptions Twitch has on this session: reward id -> subscription id."""
+        answer = self._helix('GET', 'eventsub/subscriptions?status=enabled') or {}
+        return {str((item.get('condition') or {}).get('reward_id') or ''): str(item.get('id') or '')
+                for item in answer.get('data') or () if isinstance(item, dict)
+                and item.get('type') == _REDEMPTION_ADD
+                and (item.get('transport') or {}).get('session_id') == session_id}
+
+    def _reward_revoked(self, payload):
+        """Twitch ended a redemption subscription. The one of a reward left behind changes nothing."""
+        condition = ((payload.get('payload') or {}).get('subscription') or {}).get('condition') or {}
+        reward_id = str(condition.get('reward_id') or '')
+        self._reward_subs.pop(reward_id, None)
+        if reward_id and reward_id != self.rewards.settings.channel_points_reward_id:
+            return
+        self.rewards.permission_lost(
+            'Twitch ended the Channel Points subscription (the permission or the reward '
+            'changed). Chat requests keep working.', self)
 
     def _end_rewards(self):
         """This connection is gone (dropped, stopped or refused): Channel Points write nothing for it
@@ -514,16 +702,18 @@ class TwitchClient:
         if self.rewards is not None:
             self.rewards.session_ended(self)
 
-    def _set_live(self, live):
-        """Tell the engine whether the stream is live (None: not known, so 'Only while live' waits).
+    def _set_live(self, live, given_up=False):
+        """Tell the engine whether the stream is live (None: not known, so 'Only while live' waits;
+        ``given_up``: and Twitch will not say on this connection, so a paid request does not wait).
         A connection that was stopped cannot change what a newer one found out."""
         if not hasattr(self.engine, 'stream_live'):
             return
         with _live_lock:
             said_by = getattr(self.engine, 'stream_live_from', None)
-            if (live is not None and self._stopped) or (live is None and said_by not in (None, self)):
+            if ((live is not None or given_up) and self._stopped) or (live is None and said_by not in (None, self)):
                 return
             self.engine.stream_live_from = None if live is None else self
+            self.engine.live_given_up = bool(given_up)
             if self.engine.stream_live is not live:
                 self.engine.stream_live = live
 
@@ -534,29 +724,63 @@ class TwitchClient:
         """Follow the stream going live and offline on this session, then read once whether it is
         live now. Subscribing first leaves no gap. Twitch is read once per connection, never polled,
         and only while 'Only while live' is on. A refusal leaves chat working; only 'Only while
-        live' then waits, and says why."""
-        if self._stream_watched or not session_id:
-            return
-        try:
-            for kind in (_STREAM_ONLINE, _STREAM_OFFLINE):
-                self._helix('POST', 'eventsub/subscriptions', {
-                    'type': kind, 'version': '1',
-                    'condition': {'broadcaster_user_id': self.user_id},
-                    'transport': {'method': 'websocket', 'session_id': session_id},
-                })
+        live' then waits, and says why. With Channel Points on, a busy Twitch is asked a few times
+        more (``_keep_up``), because paid requests wait for the answer."""
+        with self._watch_lock:
+            if self._watch_connection != self._connection:
+                self._watch_connection, self._stream_watched = self._connection, False
+                self._stream_subs, self._live_tries = set(), 0
+            if self._stream_watched or not session_id:
+                return
+            self._live_at = None
+            try:
+                for kind in (_STREAM_ONLINE, _STREAM_OFFLINE):
+                    if kind in self._stream_subs:
+                        continue
+                    try:
+                        self._helix('POST', 'eventsub/subscriptions', {
+                            'type': kind, 'version': '1',
+                            'condition': {'broadcaster_user_id': self.user_id},
+                            'transport': {'method': 'websocket', 'session_id': session_id},
+                        })
+                    except TwitchError as exc:
+                        if exc.status != 409:   # 409: it exists on this session already
+                            raise
+                    self._stream_subs.add(kind)
+                answer = self._helix('GET', 'streams?user_id=' + quote(str(self.user_id), safe='')) or {}
+            except TwitchLoginRevoked:
+                raise
+            except TwitchError as exc:
+                self._live_unanswered(exc)
+                return
+            if self._session_id is None:
+                return                          # the connection was lost meanwhile: read again on the next
             self._stream_watched = True
-            answer = self._helix('GET', 'streams?user_id=' + quote(str(self.user_id), safe='')) or {}
-        except TwitchLoginRevoked:
-            raise
-        except TwitchError as exc:
-            self._set_live(None)
-            if getattr(getattr(self.engine, 'settings', None), 'live_only', False):
-                self.on_status('Spindle cannot tell whether the stream is live '
-                               f'({str(exc)[:120]}), so viewers\' requests are refused until it can. Chat keeps working.')
+            streams = answer.get('data') if isinstance(answer, dict) else None
+            self._set_live(bool(streams) and any(
+                isinstance(item, dict) and item.get('type') == 'live' for item in streams))
+
+    def _live_unanswered(self, exc):
+        """Twitch did not say whether the stream is live. Asked again only for paid requests, a few times;
+        after that they are answered as chat requests are, and Spindle's own reward returns the points."""
+        if self._session_id is None:
+            return                              # the connection was lost or is being moved: asked again on the next
+        self._live_tries += 1
+        wait = getattr(exc, 'wait', None)
+        if wait is None:
+            wait = LIVE_RETRY_SECONDS * 2 ** (self._live_tries - 1)
+        again = (self.rewards is not None and getattr(exc, 'passing', True) and self._live_tries < LIVE_TRIES
+                 and wait <= WAIT_MAX_SECONDS)
+        self._live_at = time.monotonic() + wait if again else None
+        self._set_live(None, given_up=not again)
+        if not self._wants_stream():
             return
-        streams = answer.get('data') if isinstance(answer, dict) else None
-        self._set_live(bool(streams) and any(
-            isinstance(item, dict) and item.get('type') == 'live' for item in streams))
+        if self._live_tries == 1:
+            self.on_status('Spindle cannot tell whether the stream is live '
+                           f'({str(exc)[:120]}), so viewers\' requests are refused until it can. Chat keeps working.')
+        elif not again:
+            self.on_status('Twitch still does not say whether the stream is live, so Channel Points requests are '
+                           'refused too.')
 
     def watch_stream(self) -> None:
         """'Only while live' was turned on while connected: start following the stream now rather
@@ -565,25 +789,57 @@ class TwitchClient:
         if not self.running or loop is None or not session_id or self._stream_watched:
             return
 
-        def work():
-            try:
-                self._watch_stream(session_id)
-            except Exception as exc:            # a revoked login shows on the next chat call too
-                self._set_live(None)
-                self.on_status(f'Spindle cannot tell whether the stream is live: {str(exc)[:160]}')
         try:
-            loop.call_soon_threadsafe(lambda: loop.create_task(asyncio.to_thread(work)))
+            loop.call_soon_threadsafe(lambda: loop.create_task(asyncio.to_thread(self._look_whether_live)))
         except RuntimeError:
             pass                                # the loop has already closed
+
+    def _look_whether_live(self):
+        """``_watch_stream`` outside a welcome, where a failure must not end the connection."""
+        try:
+            self._watch_stream(self._session_id)
+        except TwitchLoginRevoked as exc:       # shows on the next chat call too
+            self._set_live(None)
+            self.on_status(f'Spindle cannot tell whether the stream is live: {str(exc)[:160]}')
+        except Exception as exc:                # the network: it may work the next time
+            self._live_unanswered(exc)
 
     async def _sync_rewards(self):
         """Complete or refund redemptions as their songs are confirmed or removed, until stopped."""
         while True:
             try:
                 await asyncio.to_thread(self.rewards.sync_once, self)
+                await self._keep_up()
             except Exception as exc:
                 self.on_status(f'Channel Points could not be updated: {str(exc)[:160]}')
             await asyncio.sleep(REWARDS_SYNC_SECONDS)
+
+    async def _keep_up(self):
+        """What this connection still owes Channel Points: an answer Twitch could not give yet, once it
+        is time to ask again, and the paid requests that waited for one."""
+        if not self._set_up:
+            return
+        if self._live_at is not None and time.monotonic() >= self._live_at and self._wants_stream():
+            await asyncio.to_thread(self._look_whether_live)
+        if self.rewards.follow_due():
+            await self._follow_now()
+        self._line_up(self.rewards.released())
+
+    async def _resume_recorded(self):
+        """Redemptions recorded earlier (before Spindle stopped, the connection dropped or an admission
+        failed) but neither admitted nor refused yet: once each, before anything that arrives now."""
+        items = await asyncio.to_thread(self.rewards.resume, str(self.user_id or ''))
+        self._line_up([item.key for item in items])
+
+    def _line_up(self, keys):
+        for key in keys:
+            if key in self._lined_up:
+                continue                        # still in the line since the last connection
+            try:
+                self._commands.put_nowait(('resume', '', key))
+            except asyncio.QueueFull:
+                return                          # the rest wait for the next connection
+            self._lined_up.add(key)
 
     async def _work(self):
         """Handle queued chat commands one at a time, oldest first. Survives reconnects; ends
@@ -592,19 +848,25 @@ class TwitchClient:
             event = await self._commands.get()
             try:
                 if isinstance(event, tuple):
+                    if event[0] == 'resume':
+                        self._lined_up.discard(event[2])
                     await self._process_redemption(*event)
                 else:
                     await self._process_chat_event(event)
             except TwitchLoginRevoked as exc:
-                self._fatal = exc
-                self.running = False
-                if self._receiver is not None:
-                    self._receiver.cancel()
+                self._login_gone(exc)
                 return
             except Exception as exc:
                 self.on_status(f'Could not process a chat command: {str(exc)[:160]}')
             finally:
                 self._commands.task_done()
+
+    def _login_gone(self, exc):
+        """A refused login found outside the reading loop: nothing else can work, so the client ends."""
+        self._fatal = exc
+        self.running = False
+        if self._receiver is not None:
+            self._receiver.cancel()
 
     def _report_revoked(self):
         # Retrying cannot fix a revoked or invalid login: stop and ask for a new one. The
@@ -619,12 +881,6 @@ class TwitchClient:
         self._commands = asyncio.Queue(maxsize=COMMAND_QUEUE_SIZE)
         worker = self._worker = asyncio.create_task(self._work(), name='Twitch commands')
         if self.rewards is not None:
-            # Redemptions recorded before Spindle stopped, but not yet admitted or refused.
-            for item in await asyncio.to_thread(self.rewards.resume, str(self.user_id or '')):
-                try:
-                    self._commands.put_nowait(('resume', '', item.key))
-                except asyncio.QueueFull:
-                    break                           # the rest wait for the next start
             self._rewards_sync = asyncio.create_task(self._sync_rewards(), name='Twitch Channel Points')
         receiver = self._receiver = asyncio.create_task(self._receive(), name='Twitch EventSub')
         if not self.running:
@@ -681,7 +937,9 @@ class TwitchClient:
                             timeout = self._keepalive_timeout(session)
                             self._session_id = session.get('id')
                             if not reuse_subscription:
+                                self._connection += 1
                                 self._stream_watched = False
+                                self._live_at = None
                                 await asyncio.to_thread(self._helix, 'POST', 'eventsub/subscriptions', {
                                     'type': 'channel.chat.message', 'version': '1',
                                     'condition': {'broadcaster_user_id': self.user_id,
@@ -692,6 +950,12 @@ class TwitchClient:
                                     await asyncio.to_thread(self._watch_stream, session['id'])
                                 if self.rewards is not None:
                                     await asyncio.to_thread(self._subscribe_rewards, session['id'])
+                                    await self._resume_recorded()
+                                self._set_up = True
+                            else:                   # what was chosen while Twitch moved the session
+                                if self._wants_stream():
+                                    self.watch_stream()
+                                self.follow_reward()
                             reuse_subscription = False
                             delay = RECONNECT_FIRST_SECONDS
                             self.on_status(f'Connected to Twitch chat as @{self.user_name}')
@@ -719,18 +983,17 @@ class TwitchClient:
                                 connection_url = new_url
                                 reuse_subscription = True
                                 reconnecting = True
+                                self._session_id = None     # nothing new is subscribed on the one being left
                                 break
                             raise TwitchError('Twitch sent an invalid reconnect URL.')
                         elif msg_type == 'revocation':
                             revoked = (metadata.get('subscription_type')
                                        or payload.get('payload', {}).get('subscription', {}).get('type'))
                             if revoked in (_STREAM_ONLINE, _STREAM_OFFLINE):
-                                self._set_live(None)    # not known until the next connection
+                                self._set_live(None, given_up=True)     # not known until the next connection
                                 continue
                             if self.rewards is not None and revoked == _REDEMPTION_ADD:
-                                self.rewards.permission_lost(
-                                    'Twitch ended the Channel Points subscription (the permission or the reward '
-                                    'changed). Chat requests keep working.', self)
+                                self._reward_revoked(payload)
                                 continue
                             raise TwitchAuthError('Twitch chat permission was revoked.')
                     if reconnecting:
@@ -741,6 +1004,7 @@ class TwitchClient:
                 self._report_revoked()
                 return
             except Exception as exc:
+                self._session_id, self._set_up = None, False
                 self._end_rewards()
                 self.on_status(f'Twitch disconnected: {str(exc)[:160]} Reconnecting in {delay} s.')
                 connection_url = _EVENTSUB_URL
@@ -794,6 +1058,7 @@ class TwitchClient:
         is cancelled, and run() returns and closes the HTTP session."""
         self._stopped = True
         self.running = False
+        self._leaving.set()
         self._end_rewards()
         loop, receiver = self._loop, self._receiver
         if loop is not None and receiver is not None:

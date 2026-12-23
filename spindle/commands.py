@@ -49,8 +49,10 @@ def request_words(text: str) -> str:
 
 class Reply(str):
     """A chat reply that also says, without parsing its text, whether a request was saved
-    (``request_id``). Behaves as the plain text everywhere else."""
+    (``request_id``) or turned away only because nobody knows whether the stream is live
+    (``live_unknown``). Behaves as the plain text everywhere else."""
     request_id = None
+    live_unknown = False
 
     def __new__(cls, text: str, request_id=None):
         reply = super().__new__(cls, text)
@@ -95,6 +97,7 @@ class CommandEngine:
         self.policy: Blocklist | None = None
         # Whether Twitch says the stream is live: True, False, or None when not known.
         self.stream_live: bool | None = None
+        self.live_given_up = False          # ... and not known because Twitch will not say on this connection
         self._names = {}                    # casefolded display name -> Twitch user ids seen with it
         self.broadcaster_ids = set()        # the channel's own Twitch user id, once known
         self.closed = False                 # Spindle is closing: see close()
@@ -205,7 +208,10 @@ class CommandEngine:
             if self.settings.live_only and not is_broadcaster and self.stream_live is not True:
                 if self.stream_live is False:
                     return 'Song requests open when the stream is live.'
-                return 'Spindle cannot tell yet whether the stream is live, so requests are not being taken. Try again once it is live.'
+                reply = Reply('Spindle cannot tell yet whether the stream is live, so requests are not being taken. '
+                              'Try again once it is live.')
+                reply.live_unknown = True
+                return reply
             if not arg:
                 return f'Usage: !sr AMEN Beyoncé (or paste a direct {player} song link).'
             try:

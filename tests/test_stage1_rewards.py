@@ -233,7 +233,7 @@ def test_chat_scopes_are_unchanged_and_the_extra_scope_is_the_least_one():
 def _auth_client(monkeypatch, validate_scopes, ask_extra):
     keys = FakeKeyring()
     monkeypatch.setattr(twitch, 'keyring', keys)
-    monkeypatch.setattr(twitch.time, 'sleep', lambda s: None)
+    monkeypatch.setattr(TwitchClient, '_wait_for_answer', lambda self, seconds: None)
     monkeypatch.setattr(twitch.webbrowser, 'open', lambda url: None)
     asked = []
 
