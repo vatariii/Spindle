@@ -430,6 +430,76 @@ def test_an_open_spindle_is_noticed_by_its_pipe_without_calling_it(qapp):
     assert running_mutex.hold(name) and tool.mutex_exists(name)
 
 
+# -------------------------------------------------------------- an upgrade that was interrupted (BQ-4)
+
+class FakeSetup:
+    """What Setup does with files, in the order the script gives: a file in use stops it, and files it
+    already replaced stay replaced."""
+
+    def __init__(self, app, package, order):
+        self.app, self.package, self.order, self.log = app, package, order, []
+
+    def __call__(self):
+        from tools import package_check
+        old = self.read_list()
+        for name in self.order:
+            path = self.app / name
+            try:
+                path.unlink(missing_ok=True)
+            except PermissionError:
+                return 5
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.package[name])
+        new = self.read_list()
+        for name in old.keys() - new.keys():
+            path = self.app / name
+            if path.is_file() and package_check._sha256(path) == old[name]:
+                path.unlink()
+                if not any(path.parent.iterdir()):
+                    path.parent.rmdir()
+        return 0
+
+    def read_list(self):
+        lines = (self.app / 'packaged-files.txt').read_text(encoding='ascii').splitlines()
+        return {line[66:]: line[:64] for line in lines}
+
+
+@pytest.fixture
+def installed(tmp_path):
+    from tools import package_check
+    app = tmp_path / 'app'
+    for name in ('Spindle.exe', 'NOTICE.md', '_internal/a.dll', '_internal/python312.dll', 'licenses/x.txt'):
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_bytes(name.encode())
+    package_check.write_file_list(app)
+    return app, {name: (app / name).read_bytes() for name in package_check.relative_files(app)}
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='a file in use can be deleted elsewhere')
+def test_the_interrupted_upgrade_case_tells_the_two_orders_apart(installed):
+    from tools import check_installer, package_check
+    app, package = installed
+    manifest = {'files': package_check.hash_tree(app)}
+    names = [n for n in package if n != 'packaged-files.txt']
+
+    def differences():
+        return package_check.compare(package_check.hash_tree(app), manifest)
+    check_installer.interrupted_upgrade(app, FakeSetup(app, package, [*names, 'packaged-files.txt']), differences)
+    assert differences() == []
+    with pytest.raises(SystemExit, match='older version'):
+        check_installer.interrupted_upgrade(app, FakeSetup(app, package, ['packaged-files.txt', *names]), differences)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='a file in use can be deleted elsewhere')
+def test_an_upgrade_that_was_not_interrupted_does_not_count_as_one(installed):
+    from tools import check_installer
+    app, package = installed
+    with pytest.raises(SystemExit, match='stops'):
+        check_installer.interrupted_upgrade(app, lambda: 0, lambda: [])
+    with pytest.raises(SystemExit, match='part of'):           # refused before it copied anything
+        check_installer.interrupted_upgrade(app, lambda: 5, lambda: [])
+
+
 def test_an_error_that_spindle_only_logged_counts_as_one(monkeypatch, capsys):
     import logging
     import soak_ui

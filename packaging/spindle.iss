@@ -60,7 +60,10 @@ UninstallAppRunningError=%1 is open.%n%nRight-click the Spindle icon near the cl
 ConfirmUninstall=Remove %1 from this computer?%n%nYour settings, request history, backups, exported files and saved sign-ins are kept.
 
 [Files]
-Source: "{#AppTree}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+; The list of packaged files comes last, on its own. If Setup is stopped while it copies, the older
+; version's list is then still there, and the next Setup knows which files to remove.
+Source: "{#AppTree}\*"; Excludes: "\packaged-files.txt"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+Source: "{#AppTree}\packaged-files.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\Spindle"; Filename: "{app}\Spindle.exe"; WorkingDir: "{app}"; AppUserModelID: "Vatari.Spindle"
