@@ -409,16 +409,14 @@ def run(args, out: Path, data: Path) -> int:
     s.channel_points_enabled = s.channel_points_reward_managed = True
     s.channel_points_reward_id, s.channel_points_reward_title = 'soak-reward', 'Request a song'
     points = window.points
-    end_points_session = getattr(points, 'session_ended', None)
-    session_owner = [None]
 
     def start_points():
         points.granted_scopes, points.broadcaster_type = {'channel:manage:redemptions'}, 'affiliate'
-        session_owner[0] = points.session_started('b-1')
+        points.session_started('b-1')
 
     def stop_points():
-        if end_points_session is not None:
-            end_points_session(session_owner[0])
+        if not points.session_ended():
+            problem('the Twitch session was already over when it was ended')
     start_points()
 
     # ---- counts and checks ---------------------------------------------------------------------
@@ -440,9 +438,10 @@ def run(args, out: Path, data: Path) -> int:
     apple_now.set()
     quiet = threading.Event()
     baseline = {}                           # adds that landed before the last deletion
+    counting = threading.RLock()            # the rows go and the baseline moves as one, for the check below
 
     def check_no_double_add():
-        with store.lock:
+        with counting, store.lock:
             # A send that is still under way may have landed before its outcome is recorded: it counts.
             tried = {}
             for provider, tid, n in store.conn.execute(
@@ -767,11 +766,14 @@ def run(args, out: Path, data: Path) -> int:
 
     def start_delete():
         check_no_double_add()
-        said = music.disconnect_and_delete(on_done=deleted)
-        if said.startswith('Signed out') or 'account' in said and music.active == 'apple_music':
-            with api.lock:
-                baseline.clear()
-                baseline.update(api.landed)
+        with counting:
+            said = music.disconnect_and_delete(on_done=deleted)
+            going = said.startswith('Signed out') or 'account' in said and music.active == 'apple_music'
+            if going:
+                with api.lock:
+                    baseline.clear()
+                    baseline.update(api.landed)
+        if going:
             plan['deleting'] = True
             plan['delete_due'] -= 1
             apple_now.set()

@@ -172,7 +172,8 @@ def credits(w) -> dict:
     """The words that say who asked for the playing song, on each surface."""
     hero = w.now_page.hero.attribution
     said = {'window': w.current_attribution().who, 'now': hero.who if not hero.isHidden() else '',
-            'studio': w.studio_page.song_sub.text()}
+            # Shortened to the line while the page has no width; the whole of it is the accessible name.
+            'studio': w.studio_page.song_sub.accessibleName()}
     if w.listen_window is not None:
         # A long name is shortened to the line; its tooltip then has all of it.
         said['listen'] = w.listen_window.attribution.text() + w.listen_window.attribution.toolTip()

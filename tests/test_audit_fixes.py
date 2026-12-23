@@ -375,8 +375,9 @@ def test_listen_titles_fit_their_box_in_smaller_windows(qapp, window, layout):
             if shown != title:      # shortened only as a last resort, and never silently
                 assert shown.endswith('…') and lw.title.toolTip() == title
                 assert lw.title.font().pixelSize() == lw.title.HEIGHT_FLOOR
-    # A short title at full HD keeps the full display size.
-    lw.title.setText('LIFETIMES')
+    # A short title at full HD keeps the full display size. (The test font is as wide as it is tall: a
+    # nine-letter word is wider than the box at that size, and shrinks instead of being cut off.)
+    lw.title.setText('LIFE')
     lw.resize(1920, 1080)
     lw.relayout()
     if layout == 'editorial':
