@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QLayout,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
@@ -81,6 +81,8 @@ QListView {{ background: transparent; border: none; outline: none; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {theme.css(TEXT, 0.16)}; border-radius: 3px; min-height: 36px; margin: 0 2px; }}
 QScrollBar::handle:vertical:hover {{ background: {theme.css(TEXT, 0.28)}; }}
+QScrollArea[guide="true"] > QWidget > QScrollBar::handle:vertical {{ background: {theme.css(TEXT, 0.42)}; }}
+QScrollArea[guide="true"] > QWidget > QScrollBar::handle:vertical:hover {{ background: {theme.css(TEXT, 0.60)}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QScrollBar:horizontal {{ height: 0; }}
@@ -108,6 +110,101 @@ def text(value: str = '', role: str = 'body', tone: str | None = None, wrap: boo
     if selectable:
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     return label
+
+
+def wrapped_lines(text, font, width, max_lines):
+    """`text` wrapped at `width` into at most `max_lines` lines; the last one ends with an ellipsis
+    when the text goes on."""
+    layout = QTextLayout(text, font)
+    option = QTextOption()
+    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+    layout.setTextOption(option)
+    layout.beginLayout()
+    spans = []
+    while True:
+        line = layout.createLine()
+        if not line.isValid():
+            break
+        line.setLineWidth(width)
+        spans.append((line.textStart(), line.textLength()))
+    layout.endLayout()
+    parts = [text[start:start + length].rstrip() for start, length in spans]
+    if len(parts) > max_lines:
+        start = spans[max_lines - 1][0]
+        tail = QFontMetrics(font).elidedText(text[start:].strip(), Qt.TextElideMode.ElideRight, int(width))
+        parts = parts[:max_lines - 1] + [tail]
+    return parts
+
+
+class ElidedLabel(QLabel):
+    """A song's words in the room they are given: at most ``lines`` lines, the last one ending with
+    an ellipsis when the text goes on, never cut mid-letter. The label asks for the whole text's
+    width but gives way to its neighbours, however long one unbroken word is. The full text is
+    always the accessible name, and the tooltip while some of it is not shown. ``lines=0`` is for
+    a sentence rather than a name: it wraps, whole, however many lines that takes."""
+
+    def __init__(self, role: str = 'body', tone: str | None = None, lines: int = 1, parent=None):
+        super().__init__(parent)
+        self.full = ''              # the whole text, whatever is shown
+        self.keep = ''              # an ending that is always shown whole (one line only)
+        self.lines = lines
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(lines != 1)
+        self.setFont(fonts.font(role))
+        if tone:
+            self.setProperty('tone', tone)
+
+    def setText(self, value: str, keep: str = '', lines: int | None = None):
+        self.full, self.keep = ' '.join((value or '').split()), keep
+        if lines is not None:
+            self.lines = lines
+            self.setWordWrap(lines != 1)
+        self.setAccessibleName(self.full + self.keep)
+        self._fit()
+        self.updateGeometry()
+
+    def _wide(self, words: str) -> int:
+        fm = self.fontMetrics()
+        return max(fm.horizontalAdvance(words), fm.boundingRect(words).width()) + 2      # italics lean out
+
+    def _shown_at(self, width: int) -> str:
+        if not self.lines:
+            return self.full
+        if self.lines > 1:
+            return '\n'.join(wrapped_lines(self.full, self.font(), max(1, width - 2), self.lines))
+        if self._wide(self.full + self.keep) <= width:
+            return self.full + self.keep
+        room = width - (self._wide(self.keep) if self.keep else 2)
+        return self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, max(0, room)) + self.keep
+
+    def _fit(self):
+        shown = self._shown_at(self.width())
+        if shown != self.text():
+            super().setText(shown)
+        # Lines broken inside a word have no space between them, so spaces are left out to compare.
+        whole = ''.join(shown.split()) == ''.join((self.full + self.keep).split())
+        self.setToolTip('' if whole else self.full + self.keep)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit()
+
+    def hasHeightForWidth(self):
+        return self.lines != 1
+
+    def heightForWidth(self, width):
+        if self.lines == 1:
+            return -1
+        if not self.lines:
+            return super().heightForWidth(width)
+        fm = self.fontMetrics()
+        return fm.height() + self._shown_at(width).count('\n') * fm.lineSpacing()
+
+    def sizeHint(self):
+        return QSize(self._wide(self.full + self.keep), self.fontMetrics().height())
+
+    def minimumSizeHint(self):
+        return QSize(self._wide('…' + self.keep), self.fontMetrics().height())
 
 
 def clear_scroll(scroll):
@@ -430,6 +527,7 @@ class SignalLine(QWidget):
         row.setSpacing(self.SPACING)
         row.addStretch(1)
         self.items = {}
+        self._elsewhere = set()     # signals another control on the same page already says in words
         for key in keys:
             item = Signal_(tokens)
             item.setVisible(False)
@@ -445,8 +543,16 @@ class SignalLine(QWidget):
             self.updateGeometry()
             self._fit()
 
+    def said_elsewhere(self, key, on: bool):
+        """Leave a signal out while another control on the page says the same thing (Now's Sending
+        paused pill), so one state is never shown twice side by side."""
+        if key in self.items and (key in self._elsewhere) != on:
+            (self._elsewhere.add if on else self._elsewhere.discard)(key)
+            self.updateGeometry()
+            self._fit()
+
     def _shown(self):
-        return [item for item in self.items.values() if item.message]
+        return [item for key, item in self.items.items() if item.message and key not in self._elsewhere]
 
     def _width(self, compact, dropped=()):
         shown = [item for item in self._shown() if item not in dropped]
@@ -457,6 +563,12 @@ class SignalLine(QWidget):
 
     def sizeHint(self):
         return QSize(self._width(()), super().sizeHint().height())
+
+    def reserved_widths(self):
+        """(every sentence whole, sentences only where something needs you, short names only): the
+        widths a page chooses from when it shares a row between this line and something longer."""
+        fine = [item for item in self._shrinkable() if self.KEEP.get(item.state, 1) <= 1]
+        return self._width(()), self._width(fine), self._width(self._shrinkable())
 
     def _shrinkable(self):
         """Signals that have a shorter form to give way to (a signal without one keeps its words)."""
@@ -486,9 +598,9 @@ class SignalLine(QWidget):
                 break
             if self.KEEP.get(item.state, 1) <= 1:
                 dropped.append(item)
-        for item in self.items.values():
+        for key, item in self.items.items():
             item.set_compact(item in compact)
-            item.set_dropped(item in dropped)
+            item.set_dropped(item in dropped or key in self._elsewhere)
         summary = '; '.join(item.message for item in shown)
         self.setToolTip(summary if dropped else '')
         self.setAccessibleName(summary)
