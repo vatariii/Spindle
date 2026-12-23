@@ -132,6 +132,7 @@ class SpotifyClient:
             self._check_pause()
             # AuthRequired / Unreachable: nothing sent. A write is tied to the sign-in it was taken for.
             token = self.auth.access_token() if sign_in_id is None else self.auth.access_token(sign_in_id)
+            self._check_pause()         # again: fetching the token takes time, and another call may have been told to wait
             started = self.clock()
             try:
                 r = self.transport.request(method, API + path, {'Authorization': f'Bearer {token}',

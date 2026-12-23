@@ -150,7 +150,8 @@ def test_large_lists_match_as_the_linear_matcher_did(tmp_path, count):
 def test_the_index_follows_every_change_and_a_reload(tmp_path, seed, monkeypatch):
     rnd = random.Random(f'changes {seed}')
     blocklist = load(tmp_path, [random_rule(rnd, n) for n in range(30)])
-    monkeypatch.setattr(policy, 'write_atomically', lambda path, text: path.write_text(text, encoding='utf-8'))
+    monkeypatch.setattr(policy, 'write_atomically', lambda path, text: path.write_text(''.join(text),
+                                                                                      encoding='utf-8'))
     linear = LinearMatcher(blocklist.rules())
     for step in range(60):
         have = blocklist.rules()

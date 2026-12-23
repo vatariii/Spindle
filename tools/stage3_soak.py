@@ -1,8 +1,12 @@
 """The Stage 3 qualification run (Q6): four hours, one process, both services, offscreen and offline.
 Developers only; never part of a packaged build.
 
-    python tools/stage3_soak.py OUT_DIR [--minutes 240] [--seed 20261223] [--rules 5000]
+    python -m tools.stage3_soak OUT_DIR [--minutes 240] [--seed 20261223] [--rules 5000]
                                         [--fast 1] [--trace] [--stop FILE]
+
+Start it like that, from the folder above tools. Started by its path it runs the same plan, but Python then
+keeps the parsed text of this file until the end: 3 MB that are the tool's and not Spindle's, and are counted
+as Spindle's. "started_as" in summary.json says which it was. Nothing is ever subtracted from a figure.
 
 Runs Spindle's real window, request engine, delivery worker, Spotify playback monitor, Channel
 Points ledger and local export from this source tree. Apple Music is a fake bridge and a scripted
@@ -66,15 +70,22 @@ The verdict and exit code (the targets are reported separately and do not change
 - CHANGED TREE, 4: as CORRECT, but the app's files were not those of the commit, so it proves nothing
   about one.
 
-Changed on 23 December 2026, after a trial run. No limit and no check was relaxed, and the messages, bursts,
-pages, spells and faults of the plan are as many as before:
+Changed on 23 December 2026, after a trial run. No limit was relaxed, and the messages, bursts, pages, spells
+and faults of the plan are as many as before. One check counts differently, the first below:
+- a Spotify call of another thread within 50 ms of a 429 was already under way when the answer came. It used to
+  fail the run and is now reported apart ("calls_already_under_way_at_a_429"). A call sent later in the wait, or
+  sent again by the thread that was told to wait, still fails it;
 - a sign-in, the switch after it, a page change and the look at open requests used to share one pass;
 - the plain switch to Apple Music and back is new, and a run without one does not count as finished;
 - the bursts were at minutes 45, 105 and 195, inside the quiet spell with the window hidden;
 - Spotify songs played three times as fast in the quiet spells too, and --fast multiplied that;
 - the 5,000 rules are written to blocklist.json once, by the app's own code, and loaded by the window as at
   any start. They used to be 5,000 saves of the whole file, which no start of the app does;
-- all ticks used to stay in memory: about 7 MB in a run of four hours, counted as Spindle's.
+- all ticks used to stay in memory: about 7 MB in a run of four hours, counted as Spindle's;
+- it used to be started by its path (see the top). That is the tool's memory;
+- the text of every imported source file (11 MB) used to stay in memory. That was neither the tool's nor
+  Spindle's: it comes from running the source tree, and Spindle.exe has no such files. spindle/ui.py drops
+  it after its imports, so this tool measures without it and does nothing about it itself.
 """
 from __future__ import annotations
 
@@ -373,6 +384,7 @@ def main(argv=None) -> int:
         'source_only': 'Runs this source tree, not the packaged Spindle.exe.', 'source': source_state(ROOT),
         'python': platform.python_version(), 'windows': platform.version(), 'cpu': platform.processor(),
         'logical_processors': os.cpu_count(), 'heap': heap, 'heap_as_in_spindle_exe': heap == 'segment heap',
+        'started_as': 'module' if __spec__ else 'script: 3 MB of its own parsed text are counted',
         'seed': args.seed, 'fast': args.fast, 'planned_minutes': args.minutes,
         'tick_clock': {'name': 'time.perf_counter_ns', 'implementation': clock.implementation,
                        'resolution_s': clock.resolution, 'monotonic': clock.monotonic, 'adjustable': clock.adjustable}},
@@ -1215,7 +1227,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             'workload': workload, 'refusals': told,
             'apple_bridge': {'calls': bridge.calls, 'verified': bridge.verified, 'uncertain': bridge.unclear,
                              'refused': bridge.refused},
-            'spotify': {'adds_landed': api.adds, 'calls': dict(api.calls)},
+            'spotify': {'adds_landed': api.adds, 'calls': dict(api.calls),
+                        'calls_already_under_way_at_a_429': api.crossed_calls},
             'twitch_rewards': {'writes': twitch.writes, 'reads': twitch.reads, 'changed': len(twitch.applied),
                                'changed_twice': sum(len(v) > 1 for v in list(twitch.applied.values()))},
             'status_lines': dict(statuses),

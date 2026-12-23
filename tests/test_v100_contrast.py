@@ -312,6 +312,7 @@ def colours_of(icon, mode=QIcon.Mode.Normal, state=QIcon.State.Off):
 def test_what_keeps_a_colour_follows_the_system(qapp, stage):
     from spindle.gui import theme
     from spindle.gui.modes import recovery_menu
+    from spindle.gui.widgets import compact
     win = stage.win
     dialog = stage.show('dialog-confirm')
     menu = win.style_dialog(recovery_menu(win, win))
@@ -324,7 +325,7 @@ def test_what_keeps_a_colour_follows_the_system(qapp, stage):
         assert win.atmosphere.tokens.base == colors['window']
         for sheet in (qapp.styleSheet(), dialog.styleSheet(), menu.styleSheet(), win.rail.styleSheet(),
                       win.stats_page.styleSheet()):
-            assert f'background: {window}' in sheet
+            assert compact(f'background: {window}') in sheet
         assert colours_of(button.icon()) == {colors['button_text']}
         assert colours_of(button.icon(), QIcon.Mode.Disabled) == {colors['gray']}
     stage.theme(None)
@@ -382,11 +383,12 @@ def test_what_is_being_typed_in_settings_survives_a_change(qapp, stage):
 
 def test_a_change_reaches_a_dashboard_in_the_tray(qapp, stage):
     from spindle.gui import theme
+    from spindle.gui.widgets import compact
     win = stage.win
     win.hide()
     stage.theme('light')
     assert not win.isVisible()                                   # and nothing brings it forward
-    ground = f"background: {theme.css(check.PALETTES['light']['window'])}"
+    ground = compact(f"background: {theme.css(check.PALETTES['light']['window'])}")
     assert ground in win.stats_page.styleSheet() and ground in win.rail.styleSheet()
 
 

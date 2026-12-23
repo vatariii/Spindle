@@ -691,8 +691,9 @@ def mix(a: Tokens, b: Tokens, t: float) -> Tokens:
 
 
 def css(rgb, alpha: float | None = None) -> str:
+    """A colour for a stylesheet, as #rrggbb or #aarrggbb: Qt keeps every part of rgba(...) as a word of its own."""
     if alpha is None and len(rgb) == 4:
         alpha = rgb[3]
     if alpha is None:
-        return f'rgb({rgb[0]}, {rgb[1]}, {rgb[2]})'
-    return f'rgba({rgb[0]}, {rgb[1]}, {rgb[2]}, {alpha:.3f})'
+        return f'#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}'
+    return f'#{int(round(alpha, 3) * 255):02x}{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}'    # rounded as Qt does in rgba()

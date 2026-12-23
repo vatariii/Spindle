@@ -157,6 +157,19 @@ class _Index:
         return None if place is None else self.rules[place]
 
 
+def _file_pieces(rules):
+    """blocklist.json rule by rule, exactly as json.dumps(..., indent=2, ensure_ascii=False) writes it. Made
+    whole, the text of 5,000 rules took 10 MB for a moment at every !block."""
+    quoted = json.JSONEncoder(ensure_ascii=False).encode
+    yield '{\n  "version": 1,\n  "rules": ['
+    before = '\n'
+    for rule in rules:
+        fields = ',\n'.join([f'      "{name}": {quoted(getattr(rule, name))}' for name in Rule.__dataclass_fields__])
+        yield f'{before}    {{\n{fields}\n    }}'
+        before = ',\n'
+    yield '\n  ]\n}' if rules else ']\n}'
+
+
 class Blocklist:
     """Thread-safe: chat, the interface and the delivery worker use it at the same time."""
 
@@ -205,8 +218,7 @@ class Blocklist:
         self._index = _Index(self._rules)
 
     def _save(self):
-        data = {'version': 1, 'rules': [asdict(rule) for rule in self._rules]}
-        write_atomically(self.path, json.dumps(data, indent=2, ensure_ascii=False))
+        write_atomically(self.path, _file_pieces(self._rules))
 
     def _changed(self):
         for listener in list(self.listeners):

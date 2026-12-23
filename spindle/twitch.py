@@ -12,14 +12,22 @@ import re
 from collections import deque
 from email.utils import parsedate_to_datetime
 import math
+import sys
 import time
+import warnings
 import webbrowser
 from threading import Event, Lock, RLock
 
 import keyring
 import keyring.errors
-import requests
 import websockets
+
+# requests also loads a library that guesses the encoding of an answer that names none: 3 to 5 MB, kept as
+# long as Spindle runs. Twitch and Spotify answer in UTF-8, and that is what requests takes without it.
+sys.modules.setdefault('charset_normalizer', None)
+with warnings.catch_warnings():
+    warnings.filterwarnings('ignore', 'Unable to find acceptable character detection')
+    import requests
 
 from .models import Said
 

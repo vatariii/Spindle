@@ -709,8 +709,9 @@ def test_text_and_controls_keep_their_contrast_over_every_reachable_background(q
 
 def test_every_button_shows_a_focus_ring_in_the_stylesheet(qapp, window):
     from spindle.gui import theme
+    from spindle.gui.widgets import compact
     css = window._css
     rules = theme.focus_rules(window.atmosphere.tokens)
-    assert rules.strip() in css
-    assert css.rstrip().endswith(rules.strip())          # last, so no button kind can hide it
+    assert compact(rules) in css
+    assert css.endswith(compact(rules))          # last, so no button kind can hide it
     assert 'QPushButton[nav="true"]:focus' in rules and 'QLineEdit:focus' in rules

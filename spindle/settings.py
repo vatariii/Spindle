@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -15,16 +16,17 @@ _SAVE_LOCK = threading.Lock()
 _REPLACE_TRIES = 5
 
 
-def write_atomically(path: Path, text: str) -> None:
+def write_atomically(path: Path, text: str | Iterable[str]) -> None:
     """Write a small file so that it is either the old version or the new one, never half of
     either: a temporary file beside it, flushed to disk, then swapped in. Windows may hold the
-    target for a moment (a virus scanner, a backup tool): the swap is tried a few times."""
+    target for a moment (a virus scanner, a backup tool): the swap is tried a few times. ``text`` may
+    come in pieces, so that a long one is never in memory whole."""
     path = Path(path)
     with _SAVE_LOCK:
         fd, tmp = create_temp(path.parent, path.stem + '.', '.tmp')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                handle.write(text)
+                handle.writelines((text,) if isinstance(text, str) else text)
                 handle.flush()
                 os.fsync(handle.fileno())
             for attempt in range(_REPLACE_TRIES):
