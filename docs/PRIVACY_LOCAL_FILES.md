@@ -18,7 +18,7 @@ every value it holds, choose where it goes, and may add a comment. Spindle never
 **What it holds.** Only values from a fixed, typed list (`spindle/support_bundle.py`,
 `PAYLOAD_SPEC`):
 
-- Spindle's version and build identifier (the build reads `unknown` in development builds);
+- Spindle's version and build identifier (the build reads `development` when Spindle runs from source);
 - Windows, Python and Qt versions, the number of screens and their scale factors;
 - appearance choices from an explicit list (switches and fixed words such as the theme);
 - which music service is active and whether each one is connected (yes/no words, never accounts);

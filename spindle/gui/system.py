@@ -52,7 +52,10 @@ def dark_title_bar(widget, caption_rgb=None):
         pass
 
 
-def set_app_user_model_id(app_id: str = 'Vatari.Spindle'):
+APP_USER_MODEL_ID = 'Vatari.Spindle'     # the installer's Start Menu shortcut carries the same one
+
+
+def set_app_user_model_id(app_id: str = APP_USER_MODEL_ID):
     """Group Spindle's windows under its own taskbar icon."""
     if sys.platform != 'win32':
         return
