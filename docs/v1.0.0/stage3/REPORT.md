@@ -260,7 +260,22 @@ next change.
 
 ## Measurements
 
-**Interface delay under a burst of chat.** 1,000 commands at 20 a second, three rounds of old and
+**Stage 2 against Stage 3.** The same stress run as in the Stage 2 report: 3,000 commands at 20 a
+second, 2,000 rules, the same seed. Two runs each, in the order 2, 3, 3, 2, offscreen, with fakes, on
+the same PC with nothing else started. Both were measured with the Stage 3 copy of
+`tools/stage1_stress.py`, which counts more. Stage 3 is the source at `52ce49e`.
+
+| Delay, ms | Stage 2, two runs | Stage 3, two runs |
+| :-- | :-- | :-- |
+| 95 in 100 below | 20.5 / 19.1 | 11.7 / 12.2 |
+| 99 in 100 below | 31.2 / 28.5 | 18.6 / 19.6 |
+| longest | 103.8 / 89.6 | 74.6 / 85.8 |
+| ticks more than 30 ms late | 85 / 58 | 7 / 3 |
+
+Looking a song up in the blocklist took 110 and 119 microseconds in Stage 2, and 10.7 in Stage 3. No
+run sent a blocked song, cleared a request that was being sent, or raised an error.
+
+**An earlier comparison under a burst of chat.** 1,000 commands at 20 a second, three rounds of old and
 new in turns. Offscreen, with fakes, on a PC that was doing other work at the time. New is the
 source at `a9c3c05`. This is not the four-hour workload.
 
