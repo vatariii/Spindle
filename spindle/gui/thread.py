@@ -554,7 +554,9 @@ class ThreadView(QListView):
             self._timer.start()
         else:
             self._timer.stop()
-            self.pulse_phase = 0.0
+            if self.pulse_phase:
+                self.pulse_phase = 0.0          # and no half-grown ring stays where a row was pulsing
+                self._redraw_rows({v.id for v in self.model_.views if v.key == 'placing'})
 
     def _tick(self):
         self._expire_effects()

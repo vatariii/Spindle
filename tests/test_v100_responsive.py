@@ -509,6 +509,25 @@ def test_a_row_is_drawn_once_more_when_its_effect_ends_between_two_frames(thread
     thread.viewport().removeEventFilter(painted)
 
 
+def test_a_pulse_leaves_no_ring_behind_when_motion_is_reduced(thread, monkeypatch):
+    from dataclasses import replace
+    from spindle.gui.anim import MOTION
+    reduced = [False]
+    monkeypatch.setattr(type(MOTION), 'reduced', property(lambda self: reduced[0]))
+    rows = [replace(v, key='placing') if v.id == 1 else v for v in lines_of(3)]
+    painted = RowsPainted(thread)
+    thread.set_views(rows)
+    assert drain(lambda: thread.pulse_phase > 0 and 1 in painted.rows)
+    reduced[0] = True
+    thread._timer.stop()
+    thread.viewport().repaint()                             # the frame already asked for
+    painted.rows.clear()
+    thread.set_views(list(rows))                            # the queue was read again: the same requests
+    assert not thread._timer.isActive() and thread.pulse_phase == 0
+    assert drain(lambda: 1 in painted.rows, 2)
+    thread.viewport().removeEventFilter(painted)
+
+
 def test_forgotten_covers_leave_rows_that_read_the_same(qapp, tmp_path):
     """After a new Spotify sign-in the requests read as before, but the earlier sign-in's covers go."""
     from dataclasses import replace
