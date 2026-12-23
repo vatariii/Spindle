@@ -21,7 +21,7 @@ EXPLAIN = ('Viewers redeem a reward and type a song; it joins the same queue as 
            'Spindle did not create is read only: Spindle takes the request, and you complete or refund it in '
            'Twitch. Needs a Twitch Affiliate or Partner channel and one more Twitch permission.')
 REFUND_NOTE = ('Return the points when Spindle provably did not place the song: refused, or removed before it was '
-               'sent. Off: those redemptions wait for you in your Twitch reward queue.')
+               "sent. Off: those redemptions wait for you in Studio's Channel Points list.")
 
 
 def points_scope(settings) -> str:
@@ -96,7 +96,7 @@ def reward_facts(settings, *, provider: str, broadcaster_type=None, granted_scop
     elif settings.channel_points_auto_refund:
         facts['refund'] = 'Returned automatically when Spindle provably did not place the song.'
     else:
-        facts['refund'] = 'Left in your Twitch reward queue for you to complete or refund.'
+        facts['refund'] = "Left for you to return or complete, in Studio's Channel Points list."
     return facts
 
 
@@ -147,6 +147,8 @@ class ChannelPointsSection:
             self.facts[key] = (name, value)
         col.addLayout(grid)
         self._rewards = {}              # reward id -> what Twitch listed this session (memory only)
+        self._listed_for = None         # the account and Client ID they were listed for (None: not known)
+        self._asked_as = None           # the same, for the answer being waited for
         actions_box, actions = flow_row(10)       # wraps at the minimum window size
         self.allow_button = button('Allow on Twitch…', 'primary', icon='twitch')
         self.allow_button.setToolTip('Sign in to Twitch again to give Spindle the Channel Points permission')
@@ -199,8 +201,18 @@ class ChannelPointsSection:
             return None
         return client
 
+    def _account(self):
+        """The connected Twitch account and Client ID, or None: rewards belong to both."""
+        client = self._client()
+        return (str(client.user_id), getattr(client, 'client_id', '')) if client is not None else None
+
     def refresh(self):
         s = self.settings
+        account = self._account()
+        if account is not None and self._listed_for is not None and account != self._listed_for:
+            self._rewards, self._listed_for = {}, None      # another account's (or app's) rewards
+            self.list.clear()
+            self.list.hide()
         # Not blockSignals: a Switch draws its knob from its own toggled signal.
         self._loading = True
         try:
@@ -219,7 +231,7 @@ class ChannelPointsSection:
             sentence += ' Reconnect Twitch to start taking them.'
         elif not on and applied:
             sentence += ' Reconnect Twitch to stop taking them now.'
-        if on and self._client() is None:
+        if on and account is None and not self.list.count():
             sentence += ' Connect Twitch to see your rewards.'
         self.state.setText(sentence)
         from ..channel_points import has_scope
@@ -228,10 +240,11 @@ class ChannelPointsSection:
             granted = points.granted_scopes
         # Unknown (not connected yet) shows the button too: with the permission already given,
         # signing in again is skipped and the saved login is used.
-        self.allow_button.setVisible(on and (granted is None or not has_scope(granted, points_scope(s))))
+        refused = points is not None and points.permission_refused      # taken back since it connected
+        self.allow_button.setVisible(on and (granted is None or refused or not has_scope(granted, points_scope(s))))
         self.reconnect_button.setVisible(client is not None and getattr(client, 'running', False)
                                          and on != applied)
-        connected = self._client() is not None
+        connected = account is not None
         for widget in (self.load_button, self.create_button, self.cost):
             widget.setVisible(on)
             widget.setEnabled(connected and not self._busy)
@@ -303,6 +316,7 @@ class ChannelPointsSection:
         if self._busy:
             return
         self._busy = True
+        self._asked_as = self._account()
         self.refresh()
 
         def body():
@@ -343,12 +357,25 @@ class ChannelPointsSection:
 
     def _finished(self, what, result):
         self._busy = False
+        asked_as, self._asked_as = self._asked_as, None
+        moved = asked_as is not None and asked_as != self._account()      # Twitch was left or changed meanwhile
+        if moved and what == 'create' and isinstance(result, dict):
+            self.refresh()
+            sentence = (f'"{result.get("title")}" was created on the channel that was connected then. The Twitch '
+                        'connection changed meanwhile, so it was not chosen here.')
+            self.state.setText(sentence)
+            self.ctx.log(sentence)
+            return
+        if moved and what == 'list':
+            self.refresh()
+            return
         if isinstance(result, Exception):
             self.refresh()
             self.state.setText(str(result)[:300] or 'Twitch could not do that right now. Nothing was changed.')
             return
         if what == 'list':
             self.list.clear()
+            self._listed_for = asked_as or self._account()
             self._rewards = {str(r.get('id') or ''): r for r in result if isinstance(r, dict)}
             for reward in result:
                 item = QListWidgetItem(reward_line(reward))
@@ -372,12 +399,13 @@ class ChannelPointsSection:
             self._use(reward)
 
     def _use(self, reward: dict):
-        s = self.settings
-        s.channel_points_reward_id = str(reward.get('id') or '')
-        s.channel_points_reward_title = str(reward.get('title') or '')
-        s.channel_points_reward_managed = bool(reward.get('managed'))
         points = self._points()
         if points is not None:
-            points.problem = ''          # a new reward: an earlier refusal no longer applies
+            points.choose_reward(reward)
+        else:
+            s = self.settings
+            s.channel_points_reward_id = str(reward.get('id') or '')
+            s.channel_points_reward_title = str(reward.get('title') or '')
+            s.channel_points_reward_managed = bool(reward.get('managed'))
         self._save()
         self.refresh()

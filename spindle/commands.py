@@ -35,6 +35,18 @@ BLOCK_USAGE = 'Usage: !block artist NAME | !block song (the song playing now) | 
 UNBLOCK_USAGE = 'Usage: !unblock artist NAME | !unblock song TITLE - ARTIST | !unblock user @name'
 
 
+# What someone may paste in front of a request where no command is needed (a Channel Points reward).
+REQUEST_COMMANDS = frozenset({'!sr', '!request', '!songrequest'})
+
+
+def request_words(text: str) -> str:
+    """The song or link in ``text``, without one request command in front of it. Only a whole first
+    word counts, so "!srlive" and a command further on stay part of what was asked for."""
+    text = (text or '').strip()
+    first, *rest = re.split(r'\s+', text, maxsplit=1)
+    return ''.join(rest) if first.casefold() in REQUEST_COMMANDS else text
+
+
 class Reply(str):
     """A chat reply that also says, without parsing its text, whether a request was saved
     (``request_id``). Behaves as the plain text everywhere else."""

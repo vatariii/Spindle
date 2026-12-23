@@ -49,6 +49,10 @@ from .gui.widgets import stylesheet
 
 DELIVERY_WORDS = ('playing next', 'play next', 'apple music', 'request #', 'queue', 'delivery', 'search')
 
+# Lines about the Twitch connection itself (on_status follows them).
+TWITCH_CONNECTION_WORDS = ('connected to twitch chat', 'connecting to twitch', 'authorize twitch in your browser',
+                           'twitch disconnected', 'connection failed')
+
 
 class Bus(QObject):
     # Updates that cross threads carry what they were read from or told about, and are checked where
@@ -61,7 +65,8 @@ class Bus(QObject):
     health = Signal(object)                 # the delivery worker's diagnostics changed (session concerned)
     queue_changed = Signal()
     chat = Signal(str)
-    device_code = Signal(str, str)
+    twitch_status = Signal(object, str)     # (the Twitch client it is from, its line)
+    device_code = Signal(object, str, str)  # (the Twitch client that asks, code, address)
     local_result = Signal(object, str)     # (the engine's reply, the text that was submitted)
     diagnostics_finished = Signal(str)
 
@@ -290,7 +295,8 @@ class SpindleWindow(QMainWindow):
         self.bus.chat.connect(self.log)
         self.bus.local_result.connect(self.local_done)
         self.bus.diagnostics_finished.connect(self.diagnostics_done)
-        self.bus.device_code.connect(self.show_code)
+        self.bus.twitch_status.connect(self._twitch_status)
+        self.bus.device_code.connect(self._twitch_code)
         self.session.paletteChanged.connect(self._palette_changed)
         self.session.noticeNeeded.connect(self._show_notice)
         self.session.statusChanged.connect(lambda _s: self.settings_page.refresh() if self.stack.currentWidget() is self.settings_page else None)
@@ -1189,6 +1195,17 @@ class SpindleWindow(QMainWindow):
             self._queue_redraw.start()      # status lines come in bursts: one redraw per pass
         self._status_soon()                 # the strip, numbers and panels: once per pass, not per line
 
+    def _twitch_status(self, client, message: str):
+        """A line from a Twitch client. One that was left (Disconnect, Reconnect, another Client ID)
+        may still be sending: what it says about its own connection no longer applies here."""
+        if client is not self.twitch and any(words in message.lower() for words in TWITCH_CONNECTION_WORDS):
+            return
+        self.on_status(message)
+
+    def _twitch_code(self, client, code: str, url: str):
+        if client is self.twitch:           # else nobody waits for this code any more
+            self.show_code(code, url)
+
     def log(self, message: str):
         entry = datetime.now().strftime('%H:%M') + '   ' + message
         self.activity.insert(0, entry)
@@ -1948,8 +1965,9 @@ class SpindleWindow(QMainWindow):
         allow, self._allow_points = self._allow_points, False
         managed = (self.settings.channel_points_reward_managed
                    or not self.settings.channel_points_reward_id)   # managing until a read-only reward is chosen
-        client = TwitchClient(self.settings.twitch_client_id, self.engine, self.bus.status.emit,
-                              self.bus.chat.emit, self.bus.device_code.emit, rewards=points,
+        client = TwitchClient(self.settings.twitch_client_id, self.engine,
+                              lambda message: self.bus.twitch_status.emit(client, message), self.bus.chat.emit,
+                              lambda code, url: self.bus.device_code.emit(client, code, url), rewards=points,
                               extra_scopes=scope_for(managed) if (points is not None or allow) else '',
                               ask_extra_scopes=allow)
         self.twitch = client

@@ -1,7 +1,8 @@
-# Channel Points song requests (Stage 1 B5, Stage 2 B4)
+# Channel Points song requests (Stage 1 B5, Stage 2 B4, Stage 3 D-06 and D-13)
 
 Code: `spindle/channel_points.py`; hooks in `spindle/twitch.py`, `spindle/queue_store.py`
-(`admission_hook`) and `spindle/settings.py`. Tests: `tests/test_stage1_rewards.py` (all mocked).
+(`admission_hook`) and `spindle/settings.py`. Tests: `tests/test_stage1_rewards.py`,
+`tests/test_stage2_points.py`, `tests/test_v100_twitch_lifecycle.py` (all mocked).
 
 ## What Twitch documents (read 2026-12-16)
 
@@ -37,6 +38,13 @@ The pages do not document a 429 for these endpoints; Spindle treats 429 like any
 * **Apple Music only.** With Spotify active nothing is subscribed, and a redemption that still
   arrives is refused before any search (and refunded if the reward is Spindle's). The ledger's
   admission hook also refuses to tie a non-Apple request to a redemption.
+* **Pasted commands.** One whole `!sr`, `!request` or `!songrequest` in front of what the viewer typed
+  (any case, any whitespace after it) is left out of the search (`commands.request_words`).
+  `!srlive`, a command further on, links and "(clean)" stay as typed, and the ledger keeps the text as
+  it came. Nothing left after it is refused like an empty redemption. The text always goes in as
+  the words of a request, never as a moderator's, so no other command can be run from a reward.
+* **Everyone's limits.** Subscriber and VIP limits follow the badges on a chat message; a redemption
+  event has none, so redemptions follow the values for everyone.
 
 ## Identity and exactly-once
 
@@ -45,8 +53,8 @@ message id it first came in. The row is written before the search, so duplicates
 reconnect and a second window find it and stop. The request is admitted in the same SQLite
 transaction that moves the row from `received` to `admitted` (`QueueStore.admission_hook`); a
 unique index lets one request belong to one redemption only. A crash between recording and
-admitting leaves a `received` row with no request, which is admitted at the next connection
-(`resume` / `admit_recorded`). Each attempt is counted before it starts, so after three that never finished (even ones that crashed Spindle) the redemption is refused.
+admitting leaves a `received` row with no request, which is admitted at the next connection of the
+same account (`resume` / `admit_recorded`; another account's rows wait, and count no attempt). Each attempt is counted before it starts, so after three that never finished (even ones that crashed Spindle) the redemption is refused.
 
 ## Points state (kept apart from delivery status)
 
@@ -55,7 +63,8 @@ awaiting --(delivery_outcome 'confirmed': Apple Music Playing Next)--> fulfil_pe
    |--(refused, or removed while pending with nothing sent / every send answered "not added")--> refund_pending -> refund_sending -> refunded
    |        (automatic refunds off: refund_held, the streamer decides)
    '--(marked played without confirmation, uncertain add resolved, request gone)--> manual_review
-external: never written to.   left_to_streamer: the streamer chose to handle it in Twitch.
+external: never written to.   left_to_streamer: the streamer chose to handle it in Twitch
+                              (or, for a refused external redemption, dismissed it here).
 ```
 
 * Queue acceptance is not placement: only `delivery_outcome='confirmed'` fulfils. A confirmed song
@@ -68,12 +77,47 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
   that is no longer UNFULFILLED, so a points change can never be applied twice.
 * 401: the token is renewed once (shared single flight) and the call repeated (Twitch refused before
   acting). A second 401 means the permission was removed: the row goes back to the outbox untouched,
-  Channel Points turn off with a sentence, and nothing else is sent. 429 waits for the reset time.
+  Channel Points turn off with a sentence, and nothing else is sent. A 429 on any of these calls holds
+  all of them until the reset time (30 s if Twitch names none this PC's clock can use), also after a
+  reconnect; the hold is in memory, so after a restart only the refused row still waits.
   403 and 400 go to manual review. 404 on a write is read back; 404 on a read (reward deleted) goes to
   manual review.
 * Rows taken under another Client ID are never written with the new one (manual review).
-* Writes run only while the Twitch client is connected; the outbox is durable across disconnects
-  and restarts.
+* Writes run only for the Twitch connection that set Channel Points up, while it lasts (next section);
+  the outbox is durable across disconnects and restarts.
+
+## The session: who may write (Stage 3 D-06)
+
+A session is one Twitch connection that set Channel Points up, with its account, Client ID and
+granted scopes. `ChannelPoints` holds its owner (the `TwitchClient`) and a number that is never used
+twice in a run.
+
+| Event | Session |
+|---|---|
+| welcome on a new connection (`_subscribe_rewards`) | starts, under a new number; earlier dialogs are stale |
+| Twitch moves the connection (`session_reconnect`) | stays; if the new server never says welcome it ends, and everything is subscribed again |
+| closed by Twitch, network lost, keepalive missed | ends; the client keeps trying |
+| Disconnect, Reconnect, another Client ID, closing Spindle (`stop`), login revoked | ends at once |
+| redemption subscription revoked, or a write refused with 401 | stays, but nothing is written until the next connection; chat goes on |
+
+* Ending is idempotent and only the owner can end it, report a refusal or turn Channel Points off, so
+  whatever an old client still does late (its `finally`, a slow subscribe, a refused call) cannot
+  touch the new session. A client stopped before its thread ran never connects.
+* **Decision.** `streamer_decides` compares the identity shown and saves the choice under the session
+  lock: it is saved before the session ended, or refused.
+* **Dispatch.** `sync_once(client)` only reconciles unless that client owns the session. For each row
+  it checks, under the lock, the session number, account, Client ID, permission and the row's state and
+  version, and commits `*_sending`. The lock is released before Twitch is called, and the
+  session is checked again right before each request (renewing the login can take a while) and before
+  the repeat after a 401. If it ended by then nothing is sent and the row returns to `*_pending`
+  without counting a write. A request already on its way is not called off: its answer is still
+  recorded, and if it is lost the row stays `*_sending` and is read first, under the same account and
+  Client ID.
+* A notification handled after its connection ended is recorded under the Client ID it came in on.
+* Listeners are told once, outside the lock, on the thread that ended the session; the window's
+  `PointsFeed` turns that into a queued signal. Refund and Complete leave the screen with it.
+* Choosing another reward makes an open dialog stale. Redemptions of the earlier reward are still
+  settled, under their own reward id.
 
 ## Schema, backup and rollback
 
@@ -82,6 +126,9 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
   column, `version` (bumped by every change to a row); a table made by an earlier 1.0 preview gets
   it with `ALTER TABLE ... ADD COLUMN version INTEGER NOT NULL DEFAULT 0`, keeping every row. `song_requests` and `PRAGMA user_version` (schema 2) are not changed, so no
   upgrade runs and no `.pre-v*.bak` is needed or made: no existing row is rewritten.
+  Stage 3 needed no change: a dismissed redemption is `left_to_streamer` (a state every
+  build with the table knows, never in the outbox) on a row with `managed=0`, and the reason says it
+  was dismissed.
 * **Rollback.** Spindle 0.8.x/0.9.x open the file normally (same schema version) and ignore the
   extra table. If an older build removes or plays a request meanwhile, this build derives the points
   decision from the request's state when it returns, by the same rules. Spindle 0.7.0 is unaffected
@@ -108,6 +155,8 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
   after the commit, and must only schedule work (the window's `PointsFeed` emits a queued signal).
 * Decisions: `points.streamer_decides(key, 'refund'|'fulfil'|'leave', shown_points=..., shown_version=...,
   identity=...)` returns a `Decision(ok, sentence, changed)`.
+* Dismiss: `points.dismiss(key, shown_version=...)`, offered when `status.dismissable`. Kept apart from
+  the decisions: it needs no connection and cannot reach the outbox.
 
 ## In the window (Stage 2)
 
@@ -143,6 +192,7 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
 | `manual_review`, `refund_held` of Spindle's reward | Refund N points… | yes | -> `refund_pending` (or `refund_sending` if a write was made before) | outbox writes CANCELED; `*_sending` reads Twitch first |
 | `manual_review` of Spindle's reward | Complete… | yes | -> `fulfil_pending` / `fulfil_sending` | outbox writes FULFILLED, same rules |
 | `manual_review`, `refund_held` | Leave to me | no (changes nothing in Twitch) | -> `left_to_streamer` | never written to |
+| external reward, request refused | Dismiss here | no (changes nothing in Twitch) | `external` -> `left_to_streamer` | off the list; "Dismissed here. Handle the points in Twitch."; a replay of the event does not bring it back |
 | external, left to you, or no permission/identity | Open Twitch reward queue | no | none | opens `twitch.tv/popout/<login>/reward-queue` on the click |
 
 The compare-and-set requires, in SQLite, the points state and `version` the interface showed,
@@ -151,8 +201,8 @@ Before it, the engine refuses with a sentence and changes nothing when the ident
 showed (`Identity`: broadcaster id, Client ID, chosen reward and whether Spindle made it, the
 manage permission, the Twitch connection counter) differs from the current one, or when the choice
 is not valid for the row now. Nothing is offered while a write is in flight or unclear
-(`*_pending`, `*_sending`), for an external reward (only the Twitch link), or before Twitch
-connected with Channel Points on in this run (only Leave and the link). A repeated or replayed
+(`*_pending`, `*_sending`), for an external reward (only the Twitch link, and Dismiss here once it was
+refused), or while Twitch is not connected with Channel Points on (only Leave and the link). A repeated or replayed
 choice is answered "already done" and writes nothing more. The decision is saved on a worker
 thread; Twitch is written only by the outbox (`sync_once`), never from the interface. A streamer's
 Complete is not evidence of delivery: `song_requests` is never changed by it, and the interface
@@ -160,8 +210,7 @@ says so.
 
 ### Identity, provider switch and account change
 
-* `TwitchClient._subscribe_rewards` calls `points.session_started(user_id)` on each connection that
-  sets Channel Points up; a dialog shown before it is refused.
+* A dialog shown before the current session is refused (see "The session" above).
 * `sync_once` skips (leaves untouched in the outbox) a redemption taken on another Twitch account
   than the connected one; it is sent when that account connects again. Another Client ID still goes
   to manual review (Stage 1).
@@ -173,9 +222,9 @@ says so.
 
 ### Remaining gaps
 
-* External rewards stay in the list after a refusal until retention removes the row (30 days after
-  it last changed): the brief allows only the Twitch link for them, so there is no dismiss.
-* With Channel Points switched off, or before Twitch connected in this run, Refund and Complete are
+* A redemption still in the client's memory when Spindle leaves chat (or when the line is full) is not
+  recorded; it stays open in Twitch's reward queue.
+* With Channel Points switched off, or while Twitch is not connected, Refund and Complete are
   not offered (Spindle could not check the account); those redemptions wait, or the streamer uses
   Twitch's reward queue.
 * The reward queue address is Twitch's popout page; it was not opened during development (no

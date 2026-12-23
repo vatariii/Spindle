@@ -12,7 +12,7 @@ import re
 from collections import deque
 import time
 import webbrowser
-from threading import RLock
+from threading import Lock, RLock
 
 import keyring
 import keyring.errors
@@ -55,6 +55,12 @@ _RETRY_AFTER_401 = {('GET', None), ('POST', 'eventsub/subscriptions'), ('POST', 
 
 
 _CLIENT_ID = re.compile(r'[A-Za-z0-9]{20,64}')
+# How often the saved login was deleted, by Client ID: a connection made before that may still be
+# renewing its token, and must not save the login again.
+_forgotten: dict[str, int] = {}
+_login_lock = Lock()
+# Guards which connection last said whether the stream is live (the engine's is shared by all).
+_live_lock = Lock()
 
 
 def _user_agent() -> str:
@@ -89,12 +95,14 @@ def forget_saved_login(client_id: str) -> bool:
     client_id = (client_id or '').strip()
     if not client_id:
         return True
-    try:
-        keyring.delete_password(KEYRING_SERVICE, client_id)
-    except keyring.errors.PasswordDeleteError:
-        pass                                # nothing was saved
-    except Exception:
-        return False
+    with _login_lock:
+        _forgotten[client_id] = _forgotten.get(client_id, 0) + 1
+        try:
+            keyring.delete_password(KEYRING_SERVICE, client_id)
+        except keyring.errors.PasswordDeleteError:
+            pass                            # nothing was saved
+        except Exception:
+            return False
     try:
         return keyring.get_password(KEYRING_SERVICE, client_id) is None
     except Exception:
@@ -136,6 +144,8 @@ class TwitchClient:
         self.on_message = on_message
         self.on_device_code = on_device_code or (lambda code, url: None)
         self.running = False
+        self._stopped = False           # stop() was called: this client never runs again
+        self._forgotten = _forgotten.get(self.client_id, 0)
         self.token = None
         self.user_id = None
         self.user_name = None
@@ -157,7 +167,9 @@ class TwitchClient:
         self._stream_watched = False    # stream.online/offline are subscribed on that session
 
     def _save_token(self):
-        keyring.set_password(KEYRING_SERVICE, self.client_id, json.dumps(self.token))
+        with _login_lock:
+            if _forgotten.get(self.client_id, 0) == self._forgotten:    # else Disconnect deleted it meanwhile
+                keyring.set_password(KEYRING_SERVICE, self.client_id, json.dumps(self.token))
 
     def _load_token(self):
         raw = keyring.get_password(KEYRING_SERVICE, self.client_id)
@@ -447,11 +459,12 @@ class TwitchClient:
         if rewards is None:
             return
         if kind == 'resume':
-            text = await asyncio.to_thread(rewards.admit_recorded, event)
+            text = await asyncio.to_thread(rewards.admit_recorded, event, broadcaster_id=str(self.user_id or ''))
         else:
             name = event.get('user_name') or event.get('user_login') or 'viewer'
             self.on_message(f'Channel Points from @{name}: {str(event.get("user_input") or "")[:200]}')
-            text = await asyncio.to_thread(rewards.process, event, message_id, broadcaster_user_id=self.user_id)
+            text = await asyncio.to_thread(rewards.process, event, message_id, broadcaster_user_id=self.user_id,
+                                           client=self)
         if not text:
             return
         try:
@@ -468,9 +481,10 @@ class TwitchClient:
         Points off with a sentence saying why; chat is never affected (only a refused login is)."""
         from .channel_points import subscription_body
         rewards = self.rewards
-        rewards.granted_scopes, rewards.broadcaster_type = self.granted_scopes, self.broadcaster_type
-        rewards.client_id = self.client_id
-        rewards.session_started(str(self.user_id or ''))    # decisions shown before this connection are refused
+        # Decisions shown before this connection are refused from here on.
+        if not rewards.session_started(str(self.user_id or ''), self, client_id=self.client_id,
+                                       granted_scopes=self.granted_scopes, broadcaster_type=self.broadcaster_type):
+            return                          # stopped meanwhile: another connection may have its place
         state = rewards.availability()
         if not state.can_admit:
             if state.state != 'off':
@@ -485,12 +499,26 @@ class TwitchClient:
             raise
         except TwitchError as exc:
             rewards.disable('Channel Points requests are off: Twitch refused the subscription '
-                            f'({str(exc)[:120]}). Chat requests keep working.')
+                            f'({str(exc)[:120]}). Chat requests keep working.', self)
+
+    def _end_rewards(self):
+        """This connection is gone (dropped, stopped or refused): Channel Points write nothing for it
+        any more. Not called when Twitch moves the session to another server."""
+        if self.rewards is not None:
+            self.rewards.session_ended(self)
 
     def _set_live(self, live):
-        """Tell the engine whether the stream is live (None: not known, so 'Only while live' waits)."""
-        if getattr(self.engine, 'stream_live', None) is not live and hasattr(self.engine, 'stream_live'):
-            self.engine.stream_live = live
+        """Tell the engine whether the stream is live (None: not known, so 'Only while live' waits).
+        A connection that was stopped cannot change what a newer one found out."""
+        if not hasattr(self.engine, 'stream_live'):
+            return
+        with _live_lock:
+            said_by = getattr(self.engine, 'stream_live_from', None)
+            if (live is not None and self._stopped) or (live is None and said_by not in (None, self)):
+                return
+            self.engine.stream_live_from = None if live is None else self
+            if self.engine.stream_live is not live:
+                self.engine.stream_live = live
 
     def _wants_stream(self) -> bool:
         return bool(getattr(getattr(self.engine, 'settings', None), 'live_only', False))
@@ -585,7 +613,7 @@ class TwitchClient:
         worker = self._worker = asyncio.create_task(self._work(), name='Twitch commands')
         if self.rewards is not None:
             # Redemptions recorded before Spindle stopped, but not yet admitted or refused.
-            for item in await asyncio.to_thread(self.rewards.resume):
+            for item in await asyncio.to_thread(self.rewards.resume, str(self.user_id or '')):
                 try:
                     self._commands.put_nowait(('resume', '', item.key))
                 except asyncio.QueueFull:
@@ -693,18 +721,20 @@ class TwitchClient:
                                 self._set_live(None)    # not known until the next connection
                                 continue
                             if self.rewards is not None and revoked == _REDEMPTION_ADD:
-                                self.rewards.disable('Twitch ended the Channel Points subscription (the permission '
-                                                     'or the reward changed). Chat requests keep working.')
+                                self.rewards.permission_lost(
+                                    'Twitch ended the Channel Points subscription (the permission or the reward '
+                                    'changed). Chat requests keep working.', self)
                                 continue
                             raise TwitchAuthError('Twitch chat permission was revoked.')
                     if reconnecting:
                         continue
-                    connection_url = _EVENTSUB_URL
-                    self._set_live(None)            # Twitch closed it; read again on welcome
+                    raise TwitchError('Twitch closed the connection.')
             except TwitchAuthError:
+                self._end_rewards()
                 self._report_revoked()
                 return
             except Exception as exc:
+                self._end_rewards()
                 self.on_status(f'Twitch disconnected: {str(exc)[:160]} Reconnecting in {delay} s.')
                 connection_url = _EVENTSUB_URL
                 reuse_subscription = False
@@ -725,6 +755,9 @@ class TwitchClient:
 
     async def run(self):
         self.running = True
+        if self._stopped:                   # stopped before its thread got here (Reconnect clicked twice)
+            self.running = False
+            return
         self._loop = asyncio.get_running_loop()
         try:
             await asyncio.to_thread(self.authorize)
@@ -744,6 +777,7 @@ class TwitchClient:
             self.on_status(f'Twitch connection failed: {str(exc)[:180]}')
         finally:
             self.running = False
+            self._end_rewards()
             self._loop = None
             self._set_live(None)
             self._close_http()
@@ -751,7 +785,9 @@ class TwitchClient:
     def stop(self):
         """Leave chat. Safe from any thread: the reader is woken at once, the command worker
         is cancelled, and run() returns and closes the HTTP session."""
+        self._stopped = True
         self.running = False
+        self._end_rewards()
         loop, receiver = self._loop, self._receiver
         if loop is not None and receiver is not None:
             try:

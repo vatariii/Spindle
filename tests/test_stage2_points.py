@@ -522,7 +522,7 @@ def test_an_external_case_only_links_to_twitch_on_a_click(qapp, window, monkeypa
     monkeypatch.setattr(points_attention, 'open_url', opened.append)
     section = studio(window, qapp)
     (case,) = section.rows
-    assert set(case.buttons) == {'twitch'} and opened == []
+    assert set(case.buttons) == {'dismiss', 'twitch'} and opened == []
     case.buttons['twitch'].click()
     assert opened == ['https://www.twitch.tv/popout/streamer/reward-queue']
 
