@@ -461,6 +461,7 @@ class ThreadView(QListView):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if not past else Qt.FocusPolicy.NoFocus)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
         self.setAccessibleName('Past requests' if past else 'Up next')
+        self.setProperty('past', past)      # never focused, so a contrast theme leaves it no room for a ring
         self.effects = {}             # (request id, kind) -> start time
         self.pulse_phase = 0.0
         self._timer = QTimer(self, interval=16)

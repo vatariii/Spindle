@@ -594,7 +594,7 @@ def _contrast_focus_rules(tk: Tokens) -> str:
     of colour. On a filled (chosen or primary) control the ring is an inner line in the fill's own
     text colour: the outer line alone could be the same colour as the window. Padding gives back what
     the border takes, so nothing moves. A scroll area keeps two clear pixels for its ring; the setup
-    guide draws its own (now.GuideEdge)."""
+    guide draws its own (now.GuideEdge), and Earlier tonight, exactly as tall as its rows, takes no focus."""
     ring = f'2px solid {css(tk.focus)}'
     inner = f'3px double {css(tk.select_text)}'
     return f'''
@@ -609,7 +609,7 @@ QPushButton[segment="true"]:checked:focus {{ border: {inner}; padding: 4px 9px; 
 QPushButton[tab="true"]:checked:focus {{ border: {inner}; padding: 5px 1px 7px 1px; }}
 QPushButton[nav="true"]:checked:focus {{ border: {inner}; padding: 6px 10px; }}
 QAbstractScrollArea:focus {{ border: {ring}; }}
-QScrollArea[guide="true"], QScrollArea[guide="true"]:focus {{ border: none; }}
+QScrollArea[guide="true"], QScrollArea[guide="true"]:focus, QListView[past="true"] {{ border: none; }}
 QLineEdit:focus, QSpinBox:focus {{ border: {ring}; padding: 6px 9px; }}
 QPlainTextEdit:focus {{ border: {ring}; padding: 5px; }}
 QLineEdit[search="true"]:focus {{ padding-left: 33px; }}

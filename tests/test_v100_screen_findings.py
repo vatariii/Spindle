@@ -216,3 +216,18 @@ def test_a_credit_that_comes_while_the_song_plays_gets_its_room(window, qapp):  
     hero.fit_text()
     settle(qapp)
     assert shown == (hero.title.room, hero.block.geometry(), hero.title.font().pixelSize())
+
+
+# ------------------------------------------------------------------ screen-4: Earlier tonight in a contrast theme
+
+def test_earlier_tonight_has_no_scroll_bar_in_a_contrast_theme(stage):  # noqa: F811
+    win = stage.win
+    stage.show('now')
+    earlier = win.now_page.earlier
+    rows = earlier.model_.rowCount()
+    assert rows and earlier.isVisible()
+    for palette in ('dark', 'light', None):                 # the theme comes on, changes and goes, live
+        stage.theme(palette)
+        bar = earlier.verticalScrollBar()
+        assert bar.maximum() == 0 and not bar.isVisible(), palette
+        assert earlier.viewport().height() == earlier.delegate.past_row_height() * rows
