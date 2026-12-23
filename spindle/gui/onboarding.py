@@ -418,11 +418,43 @@ class GuideCard(Panel):
         if shown == self._shown:
             return
         self._shown = shown
+        held = self._held_focus()
         for step in steps:
             opened = step.key == self.opened and not finished
             if opened:
                 self._fill(step.key, step)
             self.bodies[step.key].setVisible(opened)
+        self._order_tabs()
+        if held is not None:
+            self._return_focus(*held)
+
+    def _controls(self, key):
+        """A step's own buttons, in the order they are read."""
+        return self.bodies[key].findChildren(QPushButton)
+
+    def _held_focus(self):
+        """(step, which button) while the keyboard is in a step's body, which is about to be rebuilt."""
+        now = self.window().focusWidget()
+        for key in self.bodies:
+            if now in self._controls(key):
+                return key, now.property('guide_key')
+        return None
+
+    def _return_focus(self, key, guide_key):
+        """Focus goes to the same button in the rebuilt body, or to the step's own row if it is gone."""
+        match = next((b for b in self._controls(key) if b.property('guide_key') == guide_key), None)
+        (match if match is not None and not self.bodies[key].isHidden() else self.headers[key]).setFocus(
+            Qt.FocusReason.OtherFocusReason)
+
+    def _order_tabs(self):
+        """Tab follows the page: each step, then what is open under it (a rebuilt body would otherwise
+        come after every step)."""
+        order = [self.close_button]
+        for key, header in self.headers.items():
+            order += [header, *self._controls(key)]
+        order.append(self.finish_button)
+        for first, second in zip(order, order[1:]):
+            QWidget.setTabOrder(first, second)
 
     def _fill(self, key, step: Step):
         """A new body for the open step, in place of the old one (built only when what it shows changed)."""
@@ -442,6 +474,7 @@ class GuideCard(Panel):
             why.setProperty('kind', 'quiet')
             why.setStyleSheet('QPushButton { padding: 3px 0px; text-align: left; }')
             why.setAccessibleName('Why Spindle needs your own Twitch Client ID')
+            why.setProperty('guide_key', 'why')
             why.clicked.connect(self._toggle_why)
             row = hbox(spacing=0)
             row.addWidget(why)
@@ -455,6 +488,7 @@ class GuideCard(Panel):
             value.setAccessibleName(f'Address: {step.copy}')
             copy = button('Copy', icon='copy', tip=f'Copy {step.copy}')
             copy.setAccessibleName(f'Copy the address {step.copy}')
+            copy.setProperty('guide_key', 'copy')
             copy.clicked.connect(lambda _=False, v=step.copy, b=copy: self._copy(v, b))
             row.addWidget(value)
             row.addWidget(copy)
@@ -470,6 +504,7 @@ class GuideCard(Panel):
                 b = button(label, action.kind, icon='open' if action.key == 'console' else None, tip=action.tip)
                 if action.key == 'console':
                     b.setAccessibleName('Open the Twitch developer console in your browser')
+                b.setProperty('guide_key', action.key)
                 b.clicked.connect(lambda _=False, k=action.key: self._clicked(k))
                 flow.addWidget(b)
             col.addWidget(holder)

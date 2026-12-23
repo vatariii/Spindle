@@ -6,9 +6,10 @@ import html
 from datetime import datetime
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
-                               QSizePolicy, QSpacerItem, QVBoxLayout, QWidget)
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QKeySequence, QLinearGradient, QPainter, QPen,
+                           QShortcut)
+from PySide6.QtWidgets import (QApplication, QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QScrollArea, QSizePolicy, QSpacerItem, QVBoxLayout, QWidget)
 
 from . import anim, fonts, icons
 from .anim import MOTION
@@ -16,7 +17,9 @@ from .atmosphere import qcolor
 from .covers import CoverView, rounded
 from .theme import TEXT
 from .thread import ThreadView
-from .widgets import (Avatar, Panel, Progress, SignalLine, button, clear_scroll, hbox, rule, text, tone_color, vbox)
+from .widgets import (Avatar, ElidedLabel, Panel, Progress, SignalLine, button, clear_scroll, hbox, rule, text,
+                      tone_color, vbox)
+from .widgets import wrapped_lines as _wrapped_lines
 
 ACTIVITY_ICONS = {'request': 'chat', 'confirmed': 'check', 'accepted': 'delivery', 'playing': 'now', 'attention': 'retry',
                   'twitch': 'twitch', 'settings': 'settings', 'info': 'activity'}
@@ -115,31 +118,6 @@ class ActivityLine(QWidget):
         p.end()
 
 
-def _wrapped_lines(text, font, width, max_lines):
-    """`text` wrapped at `width` into at most `max_lines` lines; the last one ends with an ellipsis
-    when the text goes on."""
-    from PySide6.QtGui import QTextLayout, QTextOption
-    layout = QTextLayout(text, font)
-    option = QTextOption()
-    option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-    layout.setTextOption(option)
-    layout.beginLayout()
-    spans = []
-    while True:
-        line = layout.createLine()
-        if not line.isValid():
-            break
-        line.setLineWidth(width)
-        spans.append((line.textStart(), line.textLength()))
-    layout.endLayout()
-    parts = [text[start:start + length].rstrip() for start, length in spans]
-    if len(parts) > max_lines:
-        start = spans[max_lines - 1][0]
-        tail = QFontMetrics(font).elidedText(text[start:].strip(), Qt.TextElideMode.ElideRight, int(width))
-        parts = parts[:max_lines - 1] + [tail]
-    return parts
-
-
 def _elide_lines(text, font, width, lines):
     """Wrap `text` at `width` and end it after `lines` lines with an ellipsis on the last one."""
     from PySide6.QtGui import QTextLayout, QTextOption
@@ -160,6 +138,11 @@ def _elide_lines(text, font, width, lines):
         return text
     last = starts[-1]
     tail = QFontMetrics(font).elidedText(text[last:].strip(), Qt.TextElideMode.ElideRight, int(width))
+    # A line broken inside one long word is broken for the label too: it wraps between words only.
+    for start in reversed(starts[1:]):
+        if not text[start - 1].isspace():
+            text = text[:start] + '\n' + text[start:]
+            last += 1
     return text[:last] + tail
 
 
@@ -190,7 +173,8 @@ class TitleLabel(QLabel):
         while size > floor:
             fm = QFontMetrics(fonts.font(self.role, size))
             rect = fm.boundingRect(QRect(0, 0, width, 2000), int(Qt.TextFlag.TextWordWrap), full)
-            if rect.height() <= fm.lineSpacing() * 2 + 2 and (room is None or rect.height() <= room):
+            if (rect.height() <= fm.lineSpacing() * 2 + 2 and rect.width() <= width
+                    and (room is None or rect.height() <= room)):
                 break
             size = max(floor, size - 2)
         font = fonts.font(self.role, size)
@@ -199,7 +183,8 @@ class TitleLabel(QLabel):
         # that fits with an ellipsis instead of clipping, and keep the full title as a tooltip.
         fm = QFontMetrics(font)
         rect = fm.boundingRect(QRect(0, 0, width, 4000), int(Qt.TextFlag.TextWordWrap), full)
-        fits = rect.height() <= fm.lineSpacing() * 2 + 2 and (room is None or rect.height() <= room)
+        fits = (rect.height() <= fm.lineSpacing() * 2 + 2 and rect.width() <= width
+                and (room is None or rect.height() <= room))
         lines = 2 if room is None or fm.height() + fm.lineSpacing() <= room else 1
         shown = full if fits else _elide_lines(full, font, width, lines)
         if shown != QLabel.text(self):
@@ -210,6 +195,13 @@ class TitleLabel(QLabel):
         self._full = value or ''
         super().setText(self._full)
         self.fit()
+
+    def least_height(self, width: int) -> int:
+        """What the whole title needs at the smallest size it is meant for, up to two lines."""
+        fm = QFontMetrics(fonts.font(self.role, self.min_px))
+        full = getattr(self, '_full', None) or self.text()
+        two = len(_wrapped_lines(full, fonts.font(self.role, self.min_px), max(100, width), 2)) > 1
+        return fm.height() + (fm.lineSpacing() if two else 0) + 2
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -285,6 +277,8 @@ class Attribution(QWidget):
 class Hero(QWidget):
     """Cover on the left, the song in editorial type on the right."""
 
+    ARTIST_LINES = 2        # a long credit ends with an ellipsis; the title keeps the room
+
     def __init__(self, ctx, parent=None):
         super().__init__(parent)
         self.ctx = ctx
@@ -294,7 +288,7 @@ class Hero(QWidget):
         col = vbox(self.block, spacing=6)
         col.addStretch(1)
         self.title = TitleLabel('hero', 56, 32)
-        self.artist = text('', 'artist', wrap=True)
+        self.artist = ElidedLabel('artist', lines=self.ARTIST_LINES)
         self.album = text('', 'album', 'muted')
         self._album_full = ''
         self.attribution = Attribution(tokens, player=getattr(ctx, 'player_name', None))
@@ -314,18 +308,26 @@ class Hero(QWidget):
         w, h = self.width(), self.height()
         side = int(min(h, w * 0.47, 470))
         self.cover.setGeometry(0, (h - side) // 2, side, side)
+        self.fit_text()
+        self.ctx.field_geometry_changed()
+
+    def fit_text(self):
+        """Place the words beside the cover for the song shown now (its lines, and who asked for it)."""
+        w, h, side = self.width(), self.height(), self.cover.width()
         gap = 40
         bx = side + gap
         block_w, block_h = max(160, w - bx), int(side * 0.92)
-        self.block.setGeometry(bx, (h - side) // 2 + int(side * 0.04), block_w, block_h)
-        self._fit_album(block_w)
         # In a small window the title gets the height the other lines leave, so it shrinks or ends
-        # with an ellipsis instead of being squeezed and clipped.
-        others = sum(x.heightForWidth(block_w) if x.hasHeightForWidth() else x.sizeHint().height()
-                     for x in (self.artist, self.album, self.attribution, self.progress))
-        self.title.room = max(self.title.HEIGHT_FLOOR, block_h - others - 8 * 6 - 24)
+        # with an ellipsis instead of being squeezed and clipped. The block is as tall as the cover,
+        # or a little taller when the title's two lines need it.
+        others = 8 * 6 + 24 + sum(
+            x.heightForWidth(block_w) if x.hasHeightForWidth() else x.sizeHint().height()
+            for x in (self.artist, self.album, self.attribution, self.progress) if not x.isHidden())
+        block_h = max(block_h, min(h, others + self.title.least_height(block_w)))
+        self.block.setGeometry(bx, (h - block_h) // 2, block_w, block_h)
+        self._fit_album(block_w)
+        self.title.room = max(self.title.HEIGHT_FLOOR, block_h - others)
         self.title.fit()
-        self.ctx.field_geometry_changed()
 
     def set_album(self, value: str):
         self._album_full = value or ''
@@ -621,9 +623,47 @@ class Notice(Panel):
         self.still.clicked.connect(lambda: self.accepted.emit(False))
 
 
+class GuideEdge(QWidget):
+    """Drawn over the setup guide's scroll area: the lower edge fades, with a chevron, while more of
+    the guide is below, and a ring shows when the area itself has the keyboard. Never takes a click."""
+
+    FADE = 52
+
+    def __init__(self, area):
+        super().__init__(area)
+        self.area = area
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def more_below(self) -> bool:
+        bar = self.area.verticalScrollBar()
+        return bar.value() < bar.maximum()
+
+    def paintEvent(self, event):
+        tk = self.area.card.tokens()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.more_below():
+            width = self.area.viewport().width()
+            r = QRectF(1, self.height() - self.FADE, width - 2, self.FADE)
+            fade = QLinearGradient(r.topLeft(), r.bottomLeft())
+            fade.setColorAt(0.0, qcolor(tk.base, 0.0))
+            fade.setColorAt(0.55, qcolor(tk.base, 0.88))
+            fade.setColorAt(1.0, qcolor(tk.base, 0.98))
+            p.fillRect(r, fade)
+            icons.paint(p, 'chevron', QRectF(r.center().x() - 9, r.bottom() - 21, 18, 18), qcolor(TEXT, 0.86), 1.7)
+        if self.area.hasFocus():
+            p.setPen(QPen(qcolor(tk.focus), 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 12, 12)
+        p.end()
+
+
 class GuideScroll(QScrollArea):
     """Holds the setup guide in Now's right column: as tall as the card wants when there is room,
-    never taller, and scrolling (not cutting) when a short window gives it less."""
+    never taller, and scrolling (not cutting) when a short window gives it less. It says so (a
+    bar that is easy to see and a faded lower edge), and all of it can be reached from the keyboard:
+    the area scrolls with the arrow, Page, Home and End keys, and a control that takes the focus is
+    brought into view."""
 
     def __init__(self, card, parent=None):
         super().__init__(parent)
@@ -632,9 +672,46 @@ class GuideScroll(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.setProperty('guide', True)         # its bar is drawn stronger (widgets.stylesheet)
+        self.setAccessibleName('Setup guide')
         self.setWidget(card)
         clear_scroll(self)
         card.installEventFilter(self)
+        self.edge = GuideEdge(self)
+        bar = self.verticalScrollBar()
+        bar.valueChanged.connect(lambda _v: self.edge.update())
+        bar.rangeChanged.connect(self._range_changed)
+        across = self.horizontalScrollBar()     # up and down only: a wide control never shifts the card
+        across.valueChanged.connect(lambda v: across.setValue(0) if v else None)
+        self._range_changed(bar.minimum(), bar.maximum())
+        QApplication.instance().focusChanged.connect(self._follow_focus)
+
+    def _range_changed(self, _low, high):
+        """A stop for the keyboard only while there is something to scroll."""
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if high > 0 else Qt.FocusPolicy.NoFocus)
+        self.edge.update()
+
+    def _follow_focus(self, _old, now):
+        """Tab inside the area already scrolls; this covers focus that comes in from outside it
+        (Shift+Tab from below, a step opened from elsewhere)."""
+        if now is not None and self.isVisible() and self.card.isAncestorOf(now):
+            self.ensureWidgetVisible(now, 0, GuideEdge.FADE)
+
+    def keyPressEvent(self, event):
+        bar = self.verticalScrollBar()
+        if event.key() in (Qt.Key.Key_Home, Qt.Key.Key_End) and bar.maximum() > 0:
+            bar.setValue(bar.minimum() if event.key() == Qt.Key.Key_Home else bar.maximum())
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.edge.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.edge.update()
 
     def _content_height(self) -> int:
         width = max(self.viewport().width(), self.width(), 200)
@@ -654,6 +731,8 @@ class GuideScroll(QScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self.edge.setGeometry(self.rect())
+        self.edge.raise_()
         self.updateGeometry()
 
 
@@ -828,6 +907,8 @@ class NowPage(QWidget):
                                         'taken unless they are paused too. Press to open Studio, where sending is '
                                         'resumed.')
         self.sending_pill.setVisible(not sending)
+        # The pill says it, and leads to where sending is resumed: the light beside it would only repeat it.
+        self.signals.said_elsewhere('delivery', not sending)
 
     # ------------------------------------------------------------- notes, guide and empty states
 
@@ -874,8 +955,9 @@ class NowPage(QWidget):
             player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'Apple Music'
             line = (f"Spindle can't read what is playing right now. {music_problem}" if music_problem
                     else f'Play something in {player} and it appears here.')
-            if self.hero.artist.text() != line:
-                self.hero.artist.setText(line)
+            if self.hero.artist.full != line:
+                self.hero.artist.setText(line, lines=0)
+                self.hero.fit_text()
 
     def _changed(self, message=None):
         observer = self.observer
@@ -896,22 +978,24 @@ class NowPage(QWidget):
         if track is None:
             self.hero.title.setText('Nothing playing')
             player = self.ctx.player_name() if hasattr(self.ctx, 'player_name') else 'Apple Music'
-            self.hero.artist.setText(f'Play something in {player} and it appears here.')
+            self.hero.artist.setText(f'Play something in {player} and it appears here.', lines=0)
             self.hero.set_album('')
             self.hero.attribution.setVisible(False)
             self.hero.progress.clear()
             self.hero.progress.setVisible(False)
+            self.hero.fit_text()
             if self._context[1]:
                 self.set_context(twitch=self._context[0], music_problem=self._context[1])
             self._changed()
             return
         self.hero.progress.setVisible(True)
         self.hero.title.setText(track.title)
-        self.hero.artist.setText(track.artist or 'Unknown artist')
+        self.hero.artist.setText(track.artist or 'Unknown artist', lines=self.hero.ARTIST_LINES)
         self.hero.set_album(track.album or '')
         # Only a request says who asked for it; the streamer's own music needs no line.
         self.hero.attribution.setVisible(attribution.kind != 'none')
         self.hero.attribution.set(attribution.kind, attribution.who, attribution.detail)
+        self.hero.fit_text()
         self._changed()
 
     def set_requests(self, views, earlier):

@@ -317,3 +317,187 @@ def test_a_chat_message_or_reason_without_spaces_stays_in_the_inspector(window, 
     for label in (panel.chat, panel.reason):
         assert panel.rect().contains(rect_in(label, panel))
     assert link in panel.chat.accessibleName() and link in panel.chat.toolTip()
+
+
+# ------------------------------------------------------------------------ D-12: Now at the smallest window
+
+def says_sending_is_paused(page):
+    """The controls in Now's top row that say sending is paused."""
+    out = [page.sending_pill] if page.sending_pill.isVisible() else []
+    return out + [item for item in page.signals.items.values() if item.isVisible() and 'paused' in item.message.lower()]
+
+
+@pytest.mark.parametrize('size', [SMALL, MEDIUM])
+def test_a_sending_pause_is_said_once_and_intake_stays_apart(window, qapp, size):
+    page = window.now_page
+    window.twitch_state = 'connected'
+    window.update_track(SHORT)
+    show(qapp, window, 'now', size)
+    assert page.signals.items['delivery'].isVisible() and says_sending_is_paused(page) == []
+    window.set_sending(False)
+    window.refresh_queue()
+    settle(qapp)
+    assert says_sending_is_paused(page) == [page.sending_pill]
+    assert page.requests_pill.text() == 'Requests open' and window.settings.requests_enabled is True
+    assert 'paused' not in page.signals.accessibleName().lower()        # nor twice for a screen reader
+    window.set_intake_open(False)
+    settle(qapp)
+    assert page.requests_pill.text() == 'Requests paused'
+    assert says_sending_is_paused(page) == [page.sending_pill]
+    window.set_sending(True)
+    settle(qapp)
+    assert says_sending_is_paused(page) == [] and page.requests_pill.text() == 'Requests paused'
+    assert page.signals.items['delivery'].isVisible()                   # the light is back with its own news
+    assert not window.studio_page.signals.items['delivery'].isHidden()
+
+
+def lines_of(label):
+    fm = QFontMetrics(label.font())
+    return round((QLabel.heightForWidth(label, label.width()) if label.wordWrap()
+                  else QLabel.sizeHint(label).height()) / fm.lineSpacing())
+
+
+@pytest.mark.parametrize('size', [SMALL, MEDIUM])
+@pytest.mark.parametrize('track', [LONG, UNBROKEN], ids=['long', 'unbroken'])
+def test_a_long_artist_takes_two_lines_and_leaves_the_title_two(window, qapp, size, track):
+    show(qapp, window, 'now', size)
+    window.update_track(replace(track, artist=f'{track.artist}, {track.artist} & {track.artist}'))
+    settle(qapp)
+    hero = window.now_page.hero
+    assert lines_of(hero.artist) == 2
+    assert lines_of(hero.title) == 2
+    for label in (hero.title, hero.artist):
+        assert label.height() + 1 >= QFontMetrics(label.font()).height() + QFontMetrics(label.font()).lineSpacing()
+        widest = max(QFontMetrics(label.font()).horizontalAdvance(line) for line in label.text().split('\n'))
+        assert label.wordWrap() and ' ' in label.text() or widest <= label.width() + 1
+        assert hero.rect().contains(rect_in(label, hero))
+    assert hero.artist.text().endswith('…') and track.artist in hero.artist.accessibleName()
+    assert track.artist in hero.artist.toolTip()
+
+
+def test_a_message_in_the_artists_place_is_not_shortened(window, qapp):
+    show(qapp, window, 'now', SMALL)
+    window.update_track(None)
+    settle(qapp)
+    window.now_page.set_context(twitch='connected', music_problem='Windows media session unavailable: the '
+                                'service did not answer.')
+    said = ' '.join(window.now_page.hero.artist.text().split())
+    assert said.endswith('the service did not answer.') and '…' not in said
+    assert lines_of(window.now_page.hero.artist) > 2    # two lines is an artist's limit, not a reason's
+
+
+@pytest.fixture
+def guide(make_window, qapp):  # noqa: F811
+    """The setup guide of a new streamer, in the smallest window, with the keyboard in the window."""
+    w = make_window(size=SMALL)
+    w.show_page('now')
+    w.show_setup_guide()
+    w.activateWindow()
+    until(lambda: w.now_page.guide.isVisible() and w.isActiveWindow())
+    settle(qapp)
+    return w
+
+
+def in_view(area, widget):
+    """All of the widget's height is in the scroll area, and nothing is shifted sideways."""
+    top = widget.mapTo(area.viewport(), QPoint(0, 0)).y()
+    return top >= 0 and top + widget.height() <= area.viewport().height() and area.horizontalScrollBar().value() == 0
+
+
+def tab_until(qapp, check, key=Qt.Key.Key_Tab, most=40):
+    """Press Tab (as many times as a person would put up with) until ``check(focused widget)``."""
+    seen = []
+    for _ in range(most):
+        now = QApplication.focusWidget()
+        seen.append(now)
+        if check(now):
+            return seen
+        QTest.keyClick(now, key)
+        settle(qapp, 2)
+    raise AssertionError([type(x).__name__ + ':' + x.accessibleName() for x in seen])
+
+
+def test_the_guide_says_there_is_more_below_and_stops_saying_so_at_the_end(guide, qapp):
+    area = guide.now_page.guide_scroll
+    bar = area.verticalScrollBar()
+    assert bar.isVisible() and bar.maximum() > 0
+
+    def margin():
+        """The card's own colour in its left margin, just above the lower edge (no words there)."""
+        image = area.grab().toImage()
+        dpr = image.devicePixelRatio()
+        return image.pixelColor(int(8 * dpr), int((area.viewport().height() - 20) * dpr))
+    faded = margin()
+    bar.setValue(bar.maximum())
+    settle(qapp)
+    plain = margin()
+    apart = abs(faded.lightness() - plain.lightness()) + abs(faded.alpha() - plain.alpha())
+    assert apart > 8, (faded.getRgb(), plain.getRgb())  # the edge fades only while there is more below
+    assert not area.edge.more_below()
+    bar.setValue(0)
+    assert area.edge.more_below()
+    assert area.property('guide') is True           # its bar is drawn stronger than other lists'
+    assert 'QScrollArea[guide="true"]' in QApplication.instance().styleSheet() + guide.styleSheet()
+
+
+def test_the_guide_scrolls_with_the_keyboard_alone(guide, qapp):
+    area = guide.now_page.guide_scroll
+    bar = area.verticalScrollBar()
+    guide.now_page.command.setFocus(Qt.FocusReason.TabFocusReason)
+    tab_until(qapp, lambda w: w is area)
+    assert area.accessibleName() == 'Setup guide'
+    QTest.keyClick(area, Qt.Key.Key_End)
+    assert bar.value() == bar.maximum() > 0
+    QTest.keyClick(area, Qt.Key.Key_Home)
+    assert bar.value() == 0
+    QTest.keyClick(area, Qt.Key.Key_Down)
+    assert 0 < bar.value()
+    QTest.keyClick(area, Qt.Key.Key_PageDown)
+    settle(qapp)
+    assert bar.value() == bar.maximum() or bar.value() >= bar.pageStep() // 2
+
+
+def test_the_last_step_is_reached_and_opened_without_a_mouse(guide, qapp):
+    page = guide.now_page
+    area, card = page.guide_scroll, page.guide
+    page.command.setFocus(Qt.FocusReason.TabFocusReason)
+    last = list(card.headers.values())[-1]
+    seen = tab_until(qapp, lambda w: w is last)
+    assert in_view(area, last)
+    inside = [w for w in seen if w is not None and card.isAncestorOf(w)]
+    assert all(b in inside for b in card.headers.values())
+    # Tab reads the card downwards: the open step's own buttons come before the next step.
+    tops = [rect_in(w, card).center().y() for w in inside]
+    assert tops == sorted(tops), [(w.accessibleName(), t) for w, t in zip(inside, tops)]
+    QTest.keyClick(last, Qt.Key.Key_Space)
+    until(lambda: card.opened == last.step.key)
+    settle(qapp)
+    buttons = [b for b in card.bodies[last.step.key].findChildren(QPushButton) if b.isVisible() and b.isEnabled()]
+    for b in buttons:
+        tab_until(qapp, lambda w, b=b: w is b)
+        assert in_view(area, b), b.accessibleName() or b.text()
+    tab_until(qapp, lambda w: w is card.close_button, Qt.Key.Key_Backtab)
+    assert in_view(area, card.close_button)
+
+
+def test_focus_that_arrives_from_elsewhere_is_brought_into_view(guide, qapp):
+    area = guide.now_page.guide_scroll
+    last = list(guide.now_page.guide.headers.values())[-1]
+    assert not in_view(area, last)
+    last.setFocus(Qt.FocusReason.OtherFocusReason)
+    settle(qapp)
+    assert in_view(area, last)
+
+
+def test_the_guide_keeps_the_keyboard_when_a_step_is_rebuilt(guide, qapp):
+    card = guide.now_page.guide
+
+    def why():
+        return next(b for b in card.bodies['twitch'].findChildren(QPushButton)
+                    if b.accessibleName().startswith('Why Spindle needs') and not b.isHidden())
+    first = why()
+    first.setFocus(Qt.FocusReason.TabFocusReason)
+    QTest.keyClick(first, Qt.Key.Key_Space)
+    settle(qapp)
+    now = QApplication.focusWidget()
+    assert now is why()                             # the same button of the new body, not the rail
