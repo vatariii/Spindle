@@ -623,12 +623,18 @@ def contrast_rules(tk: Tokens) -> str:
     text, edge = css(tk.text), css(tk.select_edge)
     chosen = f'background: {css(tk.select)}; color: {css(tk.select_text)};'
     disabled = css(tk.disabled)
+    # A button's outline. While it is pressed the outline doubles and the face stays: its icon is a
+    # picture in the face's own words' colour, which Qt has no other version of for a pressed button.
+    edge_rgb = _first_readable((tk.button_text,), tk.base, CONTROL_CONTRAST) or tk.text
     return f'''
 QPushButton {{ background: {css(tk.button)}; color: {css(tk.button_text)};
-    border: 1px solid {css(_first_readable((tk.button_text,), tk.base, CONTROL_CONTRAST) or tk.text)}; }}
+    border: 1px solid {css(edge_rgb)}; }}
 QPushButton:hover {{ background: {css(tk.button)}; border-color: {css(tk.focus)}; text-decoration: underline; }}
 QPushButton:pressed {{ {chosen} border-color: {edge}; }}
 QPushButton[kind="quiet"]:pressed {{ background: transparent; color: {text}; border-color: {text}; }}
+QPushButton[kind="ghost"]:pressed {{ background: {css(tk.button)}; color: {css(tk.button_text)};
+    border: 3px double {css(edge_rgb)}; padding: 5px 11px; }}
+QPushButton[kind="ghost"]:checked:pressed {{ {chosen} }}
 QPushButton:checked {{ {chosen} border-color: {edge}; }}
 QPushButton[kind="primary"], QPushButton[kind="primary"]:hover {{ {chosen} border-color: {edge}; }}
 QPushButton[kind="quiet"], QPushButton[kind="quiet"]:checked, QPushButton[segment="true"], QPushButton[tab="true"],

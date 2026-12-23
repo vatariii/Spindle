@@ -302,6 +302,54 @@ def test_what_keeps_a_colour_follows_the_system(qapp, stage):
     menu.deleteLater()
 
 
+def test_an_icon_is_drawn_for_the_ground_it_lies_on(qapp, stage):
+    """The player menu's ticked line under the highlight had its icon in the window's text colour on the
+    selection's fill: black on a dark violet."""
+    from spindle.gui.modes import recovery_menu
+    mini = stage.show('mini')
+    mini.pin.setChecked(True)
+    for name in check.PALETTES:
+        stage.theme(name)
+        menu = stage.win.style_dialog(recovery_menu(stage.win, stage.win, window=mini))
+        stage._menu(menu)
+        top = next(a for a in menu.actions() if a.data() == 'on_top')
+        assert top.isChecked()
+        menu.setActiveAction(top)
+        assert colours_of(top.icon(), QIcon.Mode.Active, QIcon.State.On) == {check.PALETTES[name]['highlight_text']}
+        assert stage.weak(menu) == [], name
+
+
+def test_a_button_held_down_keeps_its_icon(qapp, stage):
+    """Its icon is a picture in the face's own words' colour: on the selection's fill it was black on a
+    dark violet. Holding it down shows in the outline."""
+    stage.show('studio')
+    button = stage.win.studio_page.inspector.buttons['played']
+    assert button.isVisible() and not button.icon().isNull()
+    for name in check.PALETTES:
+        stage.theme(name)
+        rest = button.grab().toImage()
+        button.setDown(True)
+        held = button.grab().toImage()
+        button.setDown(False)
+        assert check.failures(held) == [], name
+        assert check.changed(rest, held) >= button.width(), name
+
+
+def test_what_is_being_typed_in_settings_survives_a_change(qapp, stage):
+    """A contrast theme is turned on from the keyboard, whatever is being done at that moment."""
+    from PySide6.QtTest import QTest
+    stage._settings('twitch')
+    stage.pump()
+    field = stage.win.settings_page.form.client
+    field.setFocus()
+    field.setCursorPosition(2)
+    QTest.keyClicks(field, 'zq')
+    typed = field.text()
+    for name in ('light', 'dark', None):
+        stage.theme(name)
+        assert (field.text(), field.cursorPosition(), field.hasFocus()) == (typed, 4, True), name
+
+
 def test_a_change_reaches_a_dashboard_in_the_tray(qapp, stage):
     from spindle.gui import theme
     win = stage.win
@@ -358,6 +406,7 @@ def test_the_title_bar_goes_back_to_windows_and_returns(qapp, stage, monkeypatch
     dialog = stage.show('dialog-confirm')
     calls.clear()
     stage.theme('light')
+    stage.win.open_listen()             # opened under the contrast theme: its caption was never dark
     for window in (stage.win, dialog):
         said = dict((attribute, value) for hwnd, attribute, value in calls if hwnd == int(window.winId()))
         assert said[system.DWMWA_USE_IMMERSIVE_DARK_MODE] == 0
@@ -367,5 +416,7 @@ def test_the_title_bar_goes_back_to_windows_and_returns(qapp, stage, monkeypatch
     for window in (stage.win, dialog):
         said = [(attribute, value) for hwnd, attribute, value in calls if hwnd == int(window.winId())]
         assert (system.DWMWA_USE_IMMERSIVE_DARK_MODE, 1) in said
-    assert dict((a, v) for h, a, v in calls if h == int(stage.win.winId()))[
-        system.DWMWA_CAPTION_COLOR] != system.DWMWA_COLOR_DEFAULT
+    r, g, b = stage.win.atmosphere.tokens.base[:3]
+    for window in (stage.win, stage.win.listen_window):         # Windows writes white words on it
+        assert dict((a, v) for h, a, v in calls if h == int(window.winId()))[
+            system.DWMWA_CAPTION_COLOR] == r | g << 8 | b << 16

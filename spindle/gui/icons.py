@@ -182,9 +182,9 @@ def themed(name: str, alpha: float = 0.86, size: int = 16, role: str = 'button')
     words = {'primary': hc.select_text, 'button': hc.button_text}.get(role, hc.text)
     active = hc.select_text if role == 'menu' else words
     out = QIcon()
+    chosen = hc.text if role == 'menu' else hc.select_text      # a ticked line lies on the window
     for modes, on, color in (((mode.Normal, mode.Selected), False, words), ((mode.Active,), False, active),
-                             ((mode.Normal, mode.Active, mode.Selected), True,
-                              hc.text if role == 'menu' else hc.select_text),
+                             ((mode.Normal, mode.Selected), True, chosen), ((mode.Active,), True, hc.select_text),
                              ((mode.Disabled,), False, hc.disabled), ((mode.Disabled,), True, hc.disabled)):
         picture = icon(name, qcolor(color), size)
         for ratio in (1, 2):

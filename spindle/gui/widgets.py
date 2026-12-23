@@ -235,8 +235,7 @@ def rule() -> QFrame:
 
 def button(label: str, kind: str = 'ghost', icon: str | None = None, tip: str = '') -> QPushButton:
     b = QPushButton(label)
-    if kind != 'ghost':
-        b.setProperty('kind', kind)
+    b.setProperty('kind', kind)
     b.setFont(fonts.font('body_strong' if kind == 'primary' else 'body'))
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon:

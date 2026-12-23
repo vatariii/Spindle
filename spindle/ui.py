@@ -469,7 +469,7 @@ class SpindleWindow(QMainWindow):
         for widget in app.allWidgets():
             if widget.property(STYLED):         # a dialog or a menu that is open
                 widget.setStyleSheet(css)
-            follow_caption(widget)
+            follow_caption(widget, self.atmosphere.tokens.base)
             widget.update()
         icons.follow_theme()
         for line in self.now_page.note_lines:
@@ -478,8 +478,10 @@ class SpindleWindow(QMainWindow):
         inspector = self.studio_page.inspector
         inspector.show_view(inspector.view)     # drawn once per request, not with the page
         for key, page in self.pages.items():
-            if self.stack.currentWidget() is page:
-                self._refresh_page(key)         # words and pictures made from the colours; others when shown
+            # Words and pictures made from the colours; the other pages when they are shown. Settings has
+            # none, and reading it again would undo what is being typed there.
+            if self.stack.currentWidget() is page and key != 'settings':
+                self._refresh_page(key)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

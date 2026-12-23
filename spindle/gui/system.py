@@ -206,11 +206,13 @@ class _AppearanceWatcher(QObject):
         return False
 
 
-def follow_caption(widget):
-    """Give a window the caption it asked for again, after a contrast theme came, changed or went."""
+def follow_caption(widget, base):
+    """Give a window its caption again, after a contrast theme came, changed or went. One that asked for
+    a colour gets ``base``, the album's now: a window opened under a contrast theme asked for that
+    theme's colour, and white would stay behind Windows' white title words."""
     asked = widget.property(CAPTION)
     if asked is not None:
-        dark_title_bar(widget, asked or None)
+        dark_title_bar(widget, base if asked else None)
 
 
 def watch_appearance(window, on_change):
