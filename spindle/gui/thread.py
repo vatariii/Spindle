@@ -179,7 +179,7 @@ class ThreadDelegate(QStyledItemDelegate):
         return 34 if self.past else (40 if self.compact else 46)
 
     def _text_left(self):
-        return (0 if self.past else 30) + self._thumb_side() + 14
+        return (0 if self.past else 34) + self._thumb_side() + 14        # where paint() starts the words
 
     def past_row_height(self) -> int:
         """An Earlier tonight row: the thumbnail, or the title and one line, whichever is taller."""

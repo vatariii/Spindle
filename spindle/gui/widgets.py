@@ -54,6 +54,8 @@ def stylesheet(tk) -> str:
     panel_hover = wash(0.07)
     base = theme.css(tk.base)
     menu = theme.css(theme.over(theme.wash(0.06, tk), tk.base))
+    # A chosen row of a plain list, and chosen text in a text box. Without it Qt uses its own bright blue.
+    chosen = theme.css(theme.over(tk.accent + (0.30,), tk.base))
     return compact(f'''
 QWidget {{ color: {text}; }}
 QLabel {{ background: transparent; }}
@@ -98,6 +100,7 @@ QAbstractScrollArea > QWidget {{ background: transparent; }}
 QPlainTextEdit {{ border: 1px solid {ink(0.4)}; border-radius: 8px; padding: 6px; }}
 QPlainTextEdit:focus {{ border: 1px solid {ink(0.85)}; }}
 QListView {{ background: transparent; border: none; outline: none; }}
+QListView, QPlainTextEdit {{ selection-background-color: {chosen}; selection-color: {text}; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {ink(0.16)}; border-radius: 3px; min-height: 36px; margin: 0 2px; }}
 QScrollBar::handle:vertical:hover {{ background: {ink(0.28)}; }}
@@ -115,6 +118,10 @@ QDialog {{ background: {base}; }}
 QFrame[panel="true"] {{ background: {panel}; border: 1px solid {hair}; border-radius: 12px; }}
 QFrame[rule="true"] {{ background: {hair}; border: none; max-height: 1px; min-height: 1px; }}
 QCheckBox {{ spacing: 9px; color: {text}; }}
+QCheckBox::indicator {{ width: 8px; height: 8px; padding: 3px; border: 1px solid {ink(0.6)}; border-radius: 4px; background: transparent;
+    background-clip: content; }}
+QCheckBox::indicator:hover {{ border-color: {ink(0.85)}; }}
+QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
 ''' + (theme.contrast_rules(tk) if tk.high_contrast else '') + theme.focus_rules(tk))   # last: a ring on every kind
 
 
