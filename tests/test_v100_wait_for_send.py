@@ -211,6 +211,18 @@ def test_delivery_goes_on_by_itself_if_nobody_waits_any_more(desk, monkeypatch):
     assert d.held.sent == 1
 
 
+def test_delivery_stands_aside_for_as_long_as_something_waits_and_no_longer(desk, monkeypatch):
+    d, worker = desk, desk.w.auto_queue
+    monkeypatch.setattr(music_service, 'STAND_ASIDE', 60.0)
+    d.sending()
+    d.section._disconnect()
+    worker._aside_until = float('-inf')                 # as if the first time had run out
+    assert drain(lambda: worker.clock() < worker._aside_until)      # said again while it waits
+    d.held.go.set()
+    assert drain(lambda: 'To remove Spindle' in d.note)
+    assert worker.clock() >= worker._aside_until        # and over with the wait, not 60 s later
+
+
 def test_a_send_that_does_not_end_is_given_up_on_and_nothing_was_changed(desk, monkeypatch):
     d = desk
     monkeypatch.setattr(music_service, 'WAIT_LIMIT', 0.3)
