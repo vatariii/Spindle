@@ -87,17 +87,23 @@ class ActivityDelegate(QStyledItemDelegate):
         super().__init__(view)
         self.view, self.tokens = view, tokens
         self.fm = QFontMetrics(fonts.font('body'))
+        self._lines, self._measured = {}, 0      # hash of a message -> its lines at that width (no words kept)
 
     def _text_left(self):
         return 84 + self.KIND_WIDTH
 
     def sizeHint(self, option, index):
         when, message, kind = index.data(ROLE)
-        message = friendly(message)
         width = max(200, self.view.viewport().width() - self._text_left() - 6)
-        # Measured as it is painted, wrapped between words: a row one line short drops the sentence's end.
-        wrapped = self.fm.boundingRect(QRect(0, 0, width, 4000), int(Qt.TextFlag.TextWordWrap), message)
-        lines = min(4, max(1, -(-wrapped.height() // self.fm.lineSpacing())))
+        # Qt asks for every row again whenever the album's colours change. Lines that left the list go in time.
+        if width != self._measured or len(self._lines) > 2 * index.model().rowCount() + 64:
+            self._lines, self._measured = {}, width
+        key = hash(message)
+        lines = self._lines.get(key)
+        if lines is None:
+            # Measured as it is painted, wrapped between words: a row one line short drops the sentence's end.
+            wrapped = self.fm.boundingRect(QRect(0, 0, width, 4000), int(Qt.TextFlag.TextWordWrap), friendly(message))
+            lines = self._lines[key] = min(4, max(1, -(-wrapped.height() // self.fm.lineSpacing())))
         return QSize(width, lines * self.fm.lineSpacing() + 18)
 
     def paint(self, p, option, index):
