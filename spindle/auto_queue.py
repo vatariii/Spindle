@@ -627,9 +627,9 @@ class AutoQueueService:
         if delivery.warnings and delivery.verified:
             self.on_status('Apple Music focus notifications were recorded for review: '
                            + ' '.join(delivery.warnings))
-        return request_id, track, delivery, released
+        return request_id, track, delivery, released, token
 
-    def _finish(self, request_id, track, delivery, released):
+    def _finish(self, request_id, track, delivery, released, token=''):
         if delivery.verified:
             if self.store.mark_queued(request_id):
                 self.on_status(
@@ -637,6 +637,8 @@ class AutoQueueService:
                     + track.title + ' — ' + track.artist
                 )
                 self.on_change()
+            elif self.store.record_late_answer(request_id, token, 'confirmed'):
+                self.on_change()            # settled, or seen playing, while it was being added
             self.next_retry.pop(request_id, None)
             self.failure_count.pop(request_id, None)
             self._last_error.pop(request_id, None)
@@ -1020,7 +1022,11 @@ class AutoQueueService:
                                       'have been added.', ref, detail='exception')
             self._append_finish(session, request, token, ref, before, result, generation, name)
 
-    def _changed_meanwhile(self, request, name, what):
+    def _changed_meanwhile(self, request, token, outcome, name, what):
+        """The streamer settled the request while it was being sent. Their decision stands; what became of
+        the add is still kept with it."""
+        if outcome is not Outcome.UNCERTAIN:            # what it says already
+            self.store.record_late_answer(request.id, token, outcome.value)
         state = self.store.delivery_state(request.id) or {}
         now = state.get('status', 'gone')
         self.on_status(f'Request #{request.id} ({request.title} — {request.artist}) was changed in Spindle while it '
@@ -1042,7 +1048,8 @@ class AutoQueueService:
                                         after.current is not None and after.current.ref == ref)
             if not self.store.record_acceptance(rid, token, evidence,
                                                 'confirmed' if outcome is Outcome.CONFIRMED else 'accepted'):
-                self._changed_meanwhile(request, name, 'accepted the song, so it may be in its queue')
+                self._changed_meanwhile(request, token, outcome, name,
+                                        'accepted the song, so it may be in its queue')
                 return
             if generation == self._generation:
                 for table in (self.next_retry, self.failure_count, self._last_error):
@@ -1057,7 +1064,7 @@ class AutoQueueService:
             self._set_device('none' if result.detail == 'no_active_device' else 'restricted')
         if outcome is Outcome.UNCERTAIN:
             if not self.store.mark_uncertain(rid, token, result.reason):
-                self._changed_meanwhile(request, name, 'may have taken the song')
+                self._changed_meanwhile(request, token, outcome, name, 'may have taken the song')
                 return
             if generation == self._generation:
                 self._append_backoff(rid, minimum=APPEND_CHECK_SECONDS)
@@ -1070,13 +1077,18 @@ class AutoQueueService:
             if self.store.release_refused(rid, token, result.reason, 'unavailable', set_aside=True):
                 self.on_status(f'Request #{rid} ({request.title} — {request.artist}) was set aside: {result.reason} '
                                f'Nothing was added to {name}. Remove it in Spindle.')
+            else:
+                self._changed_meanwhile(request, token, outcome, name, 'did not take the song')
             self.on_change()
             self.wake()
             return
         # NOT_SENT or REJECTED: the provider proved nothing was added.
-        self.store.release_refused(rid, token, result.reason, outcome.value)
+        released = self.store.release_refused(rid, token, result.reason, outcome.value)
         if result.retry_after:
             session.pause(result.retry_after, result.reason, self.clock)
+        if not released:
+            self._changed_meanwhile(request, token, outcome, name, 'did not take the song')
+            return
         if generation == self._generation:
             minimum = NO_DEVICE_RETRY_SECONDS if result.detail == 'no_active_device' else result.retry_after
             seconds = self._append_backoff(rid, minimum=minimum)

@@ -230,6 +230,8 @@ class MusicService(QObject):
             return str(exc)
         if old is not None:
             old.close()
+            if self.session is not None:
+                self.session.feed.forget()      # its last reads name the session: a circle that kept both
             self.account = None
             self.session = None
             self.window.alternate_session = None
