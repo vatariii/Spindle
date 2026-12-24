@@ -638,7 +638,7 @@ class AutoQueueService:
                 )
                 self.on_change()
             elif self.store.record_late_answer(request_id, token, 'confirmed'):
-                self.on_change()            # settled by the streamer while it was being added
+                self.on_change()            # settled, or seen playing, while it was being added
             self.next_retry.pop(request_id, None)
             self.failure_count.pop(request_id, None)
             self._last_error.pop(request_id, None)

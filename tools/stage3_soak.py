@@ -99,7 +99,8 @@ different, and nothing is subtracted:
   thread is let go once it has ended; one still running at the end is waited for and reported, as before;
 - threads_and_handles_by_phase is new: that trend was within the limit from checkpoint to checkpoint;
 - the look for a double add is as it was. At 20 times speed it once found an add too many: Spindle had lost the
-  outcome of a request that was marked resolved while it was being sent. That was corrected in Spindle.
+  outcome of a request that was marked resolved while it was being sent. That was corrected in Spindle, also for a
+  song that starts to play before its add is answered.
 """
 from __future__ import annotations
 

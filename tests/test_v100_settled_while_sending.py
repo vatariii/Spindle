@@ -1,11 +1,13 @@
 """The streamer settles a request (Mark played, Mark resolved) while its add is still on its way, or while
 Spindle still reads the queue after the service took it. Spindle then never sends it again, and keeps what
-became of the add. A soak found an add that no request accounted for.
+became of the add, also when no one clicked and the song was seen playing before its add was answered. A soak
+found an add that no request accounted for.
 
 Invented songs on the local simulator, everything on one thread: the streamer acts at an exact moment of the
 send. Nothing reaches the network."""
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,11 +20,13 @@ import spotify_sim  # noqa: E402
 import stage3_soak  # noqa: E402
 
 from spindle.auto_queue import AutoQueueService  # noqa: E402
+from spindle.commands import CommandEngine  # noqa: E402
 from spindle.gui import data as views  # noqa: E402
 from spindle.models import Track  # noqa: E402
 from spindle.native_queue import Delivery  # noqa: E402
 from spindle.providers.session import ProviderSession  # noqa: E402
 from spindle.queue_store import QueueStore  # noqa: E402
+from spindle.settings import Settings  # noqa: E402
 
 SONG = spotify_sim.track_id(8)
 # Where the streamer can act: before the add is on its way (Spindle reads the queue first), as it leaves, once
@@ -238,3 +242,44 @@ def test_apple_music_in_the_background_keeps_it_too(tmp_path, monkeypatch, actio
     finally:
         worker.stop()
         store.close()
+
+@pytest.mark.parametrize('answer, outcome', [
+    (Delivery(True, 'Verified (invented).'), 'confirmed'),
+    (Delivery(False, 'Playing Next could not be read (invented).', uncertain=True), 'uncertain')])
+def test_a_song_that_starts_before_its_add_is_answered_keeps_it_too(tmp_path, monkeypatch, answer, outcome):
+    """No click this time: Apple Music starts the song while Spindle still reads Playing Next, so the chat
+    engine records the request as played before the answer is in."""
+    store = QueueStore(tmp_path / 'requests.db')
+    worker = AutoQueueService(store, None, lambda: True, alpha_enabled=lambda: True)
+    engine = CommandEngine(store, None, Settings())
+    song = Track('Slow Orbit', 'Juniper', 'Satellites', 228000, '1566')
+    request, _ = store.add(song, 'ada', 'ada')
+    engine.set_current(Track('Velvet Static', 'Oro Lane', 'Coastal', 176000, '1567', playing=True))
+    at_once = []
+
+    def deliver(track, gate, position):
+        assert gate({'rows': []})
+        engine.set_current(replace(song, playing=True))
+        at_once.append(stage3_soak.adds_too_many('apple_music', {'1566': 1}, stage3_soak.adds_recorded(store.conn)))
+        return answer
+    monkeypatch.setattr(type(worker.apple), 'can_gate', property(lambda self: True))
+    monkeypatch.setattr(worker, '_apple_adapter', worker.apple)
+    monkeypatch.setattr(worker.apple, 'deliver_gated', deliver)
+    try:
+        worker.run_once()
+        after = store.delivery_state(request)
+        assert at_once == [[]]
+        assert (after['status'], after['delivery_outcome'], after['attempts']) == ('played', outcome, 1)
+    finally:
+        worker.stop()
+        store.close()
+
+
+def test_a_song_seen_playing_before_anything_was_sent_records_no_send(tmp_path):
+    store = QueueStore(tmp_path / 'requests.db')
+    request, _ = store.add(Track('Slow Orbit', 'Juniper', 'Satellites', 228000, '1566'), 'ada', 'ada')
+    token = store.claim(request, 'uia2')
+    assert store.change(request, 'played') and store.delivery_state(request)['delivery_outcome'] == ''
+    assert not store.mark_add_in_flight(request, token, None)       # and it cannot be sent any more
+    assert not store.record_late_answer(request, token, 'confirmed')
+    store.close()

@@ -724,9 +724,9 @@ class QueueStore:
         status, phase = expect
         return ' AND status=? AND delivery_phase=?', [status, phase]
 
-    # Settled while its add is still on its way (or never answered): the request may be in the player, so it
-    # says "uncertain" from then on. It keeps its attempt token, which only the answer to that add can still
-    # use (record_late_answer). Every write that could send it again needs a request that is still live.
+    # Settled (or seen playing) while its add is still on its way, or never answered: the request may be in the
+    # player, so it says "uncertain" from then on. It keeps its attempt token, which only the answer to that
+    # add can still use (record_late_answer). Every write that could send it again needs a live request.
     _SETTLED = ("delivery_outcome=CASE {} WHEN delivery_phase IN ('add_in_flight','quarantined') "
                 "AND delivery_outcome='' THEN 'uncertain' ELSE delivery_outcome END, "
                 "attempt_token=CASE WHEN delivery_phase='add_in_flight' AND delivery_outcome='' "
@@ -775,15 +775,16 @@ class QueueStore:
             return cur.rowcount > 0
 
     def record_late_answer(self, request_id: int, token: str, outcome: str) -> bool:
-        """The answer to an add that was still on its way when the streamer settled the request. Only what
-        became of the add is kept, for the history: the request stays as the streamer left it, and a
-        settled request is never sent again. ``token``: the attempt that was answered."""
+        """The answer to an add that was still on its way when the request left the live list: the streamer
+        settled it, or its song was seen playing. Only what became of the add is kept, for the history: the
+        request stays as it is, and one that left the live list is never sent again. ``token``: the attempt
+        that was answered."""
         if outcome not in ('confirmed', 'accepted', 'not_sent', 'rejected', 'unavailable'):
             raise ValueError(outcome)
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET delivery_outcome=?, attempt_token='' "
-                "WHERE id=? AND delivery_phase IN ('owner_played','owner_resolved') AND attempt_token=? "
+                "WHERE id=? AND status IN ('played','removed') AND attempt_token=? "
                 "AND attempt_token<>''", (outcome, request_id, token))
             self.conn.commit()
             return cur.rowcount > 0
@@ -1040,7 +1041,7 @@ class QueueStore:
             raise ValueError('invalid request status')
         with self.lock:
             cursor = self.conn.execute(
-                "UPDATE song_requests SET status=?, updated_at=? WHERE id=? "
+                "UPDATE song_requests SET status=?, " + self._SETTLED.format('') + "updated_at=? WHERE id=? "
                 "AND status IN ('pending','verifying','queued')",
                 (status, utcnow().isoformat(), request_id),
             )
