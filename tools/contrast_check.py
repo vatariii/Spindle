@@ -762,6 +762,7 @@ class Stage:
                 self.win.hide()
                 self.sim.shutdown(self.world)
                 self.pump(0.05)
+                self.win.history.close()    # the window's clock may have fired in that time and read it again
                 from spindle.gui import theme
                 theme.CONTRAST.set(False)
                 self.app.setStyleSheet('')  # Spindle sets it once: the next stage starts as the program does

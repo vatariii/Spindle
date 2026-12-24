@@ -303,6 +303,26 @@ def stage(qapp, tmp_path):
     qapp.setFont(font)
 
 
+def test_the_profile_can_be_deleted_whatever_timer_fires_last(qapp, tmp_path, monkeypatch):
+    """The window's clock can fire once more after the shutdown. It reads the history again, and a database
+    left open for that kept the throwaway profile from being deleted."""
+    font = qapp.font()
+    stage = check.Stage(tmp_path, None)
+    win, pump, fired = stage.win, stage.pump, []
+
+    def one_more(seconds=0.15):
+        pump(seconds)
+        if not win.isVisible():
+            win._update_numbers()
+            fired.append(win.history._conn is not None)
+    monkeypatch.setattr(stage, 'pump', one_more)
+    try:
+        stage.close()
+    finally:
+        qapp.setFont(font)
+    assert fired and fired[-1] and win.history._conn is None
+
+
 def colours_of(icon, mode=QIcon.Mode.Normal, state=QIcon.State.Off):
     image = icon.pixmap(QSize(16, 16), 1.0, mode, state).toImage()
     return {image.pixelColor(x, y).getRgb()[:3] for x in range(image.width()) for y in range(image.height())
