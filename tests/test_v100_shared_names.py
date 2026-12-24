@@ -52,7 +52,7 @@ def test_a_cover_on_disk_is_still_found(tmp_path):
     assert stills.cached('920002') is None and stills.cached('../920001') is None
 
 
-def test_writing_the_export_files_again_enters_none_of_their_names(ex, chosen, entered):  # noqa: F811
+def test_writing_the_export_files_again_enters_no_name(ex, chosen, entered):  # noqa: F811
     ex.configure(on(chosen, requesters=True))
     publish(ex, requests=[view('Copper Rain')])
     ex.run_pending()
@@ -61,6 +61,5 @@ def test_writing_the_export_files_again_enters_none_of_their_names(ex, chosen, e
     ex.run_pending()
     ex.clock.advance(le.HEARTBEAT_SECONDS)
     ex.run_pending()
-    names = {*le.OUTPUT_FILES, le.MANIFEST}
-    assert not [name for name in entered if name in names]
+    assert not entered
     assert ex.writes[le.STATE] == 3 and ex.writes[le.QUEUE] == 2 and 'Harbour Bells' in read(chosen, le.QUEUE)

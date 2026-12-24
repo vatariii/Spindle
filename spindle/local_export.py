@@ -401,10 +401,10 @@ def folder_problem(folder: str, private_dirs=()) -> str:
     for private in private_dirs:
         if private and _inside(folder, str(private)):
             return "Choose a folder outside Spindle's own data folder."
-    parts = Path(folder).parts
-    current = Path(parts[0])
-    for part in parts[1:]:
-        current = current / part
+    drive, below = os.path.splitdrive(folder)       # as text, not a Path: see LocalExport._open_folder
+    current = drive + os.sep
+    for part in filter(None, below.split(os.sep)):
+        current = os.path.join(current, part)
         try:
             st = os.lstat(current)
         except FileNotFoundError:
@@ -781,11 +781,13 @@ class LocalExport:
 
     # -------------------------------------------------------------- folder and manifest
 
-    def _open_folder(self, folder: str) -> tuple[Path, dict]:
+    def _open_folder(self, folder: str) -> tuple[str, dict]:
         problem = folder_problem(folder, self._private)
         if problem:
             raise ExportError(problem)
-        child = Path(os.path.abspath(folder)) / CHILD_FOLDER
+        # Text here and in every step of a write, which comes up to once a second all day: a Path enters each
+        # of its names in Python's table of shared strings every time, until the table doubles, for good.
+        child = os.path.join(os.path.abspath(folder), CHILD_FOLDER)
         try:
             st = os.lstat(child)
         except FileNotFoundError:
@@ -801,14 +803,14 @@ class LocalExport:
                                   'Choose another folder.')
             manifest = {'files': []}
             self._write_manifest(child, manifest)
-        key = os.path.normcase(str(child))
+        key = os.path.normcase(child)
         if key not in self._opened:
             self._clear_stale_temps(child)
             self._opened.add(key)
         return child, manifest
 
     @staticmethod
-    def _read_manifest(child: Path):
+    def _read_manifest(child: str):
         path = os.path.join(child, MANIFEST)
         try:
             st = os.lstat(path)
@@ -827,14 +829,14 @@ class LocalExport:
                               'use that folder. Choose another folder.')
         return {'files': [n for n in raw['files'] if n in OUTPUT_FILES]}
 
-    def _write_manifest(self, child: Path, manifest: dict):
+    def _write_manifest(self, child: str, manifest: dict):
         body = json.dumps({'app': 'Spindle', 'purpose': 'Local export. Spindle writes and removes only the files '
                            'listed here.', 'schema_version': SCHEMA_VERSION,
                            'files': sorted(set(manifest['files']))}, indent=2) + '\n'
         self._swap(child, MANIFEST, body.encode('utf-8'), generation=None)
 
     @staticmethod
-    def _clear_stale_temps(child: Path):
+    def _clear_stale_temps(child: str):
         """Temporary files an earlier Spindle left mid-write (only Spindle's own temporary names)."""
         try:
             entries = list(os.scandir(child))
@@ -848,19 +850,19 @@ class LocalExport:
                 except OSError:
                     pass
 
-    def _check_folder(self, child: Path):
+    def _check_folder(self, child: str):
         """``child`` is still the very folder this work began with (_open_folder looked at the whole path).
         By identity, so a folder above it swapped for a link to somewhere else shows here too, and
         the interface, which may be waiting for the commit lock, waits for one look and not for all."""
         st = os.lstat(child)
         if (st.st_dev, st.st_ino) == self._child_id and stat.S_ISDIR(st.st_mode) and not _is_link(st):
             return
-        raise _FolderRefused(folder_problem(str(child.parent), self._private)
+        raise _FolderRefused(folder_problem(os.path.dirname(child), self._private)
                              or 'The "Spindle export" folder changed or became a link while Spindle was using it, so '
                                 'Spindle left it alone.')
 
     @staticmethod
-    def _check_target(child: Path, name: str, listed: bool = True):
+    def _check_target(child: str, name: str, listed: bool = True):
         """``name`` may be replaced: nothing there, or a plain file on Spindle's list."""
         target = os.path.join(child, name)
         try:
@@ -873,13 +875,11 @@ class LocalExport:
             raise ExportError(f'{name} in the export folder was not written by Spindle; Spindle leaves it alone '
                               'and writes nothing over it.')
 
-    def _swap(self, child: Path, name: str, data: bytes, generation, listed: bool = True):
+    def _swap(self, child: str, name: str, data: bytes, generation, listed: bool = True):
         """Write ``data`` to a temporary file beside ``name``, then swap it in. With a generation,
         the swap happens only while that generation is current, checked under the commit lock. The
         folder and the target are checked there too, before every try. Not ``listed``: Spindle has
         never written this file, so one that has appeared since is the streamer's and stays."""
-        # Joined as text here and in the other steps of a write, which come all day: a Path enters each
-        # name in Python's table of shared strings every time, until the table doubles, for good.
         target = os.path.join(child, name)
         if generation is not None and generation != self._generation:
             raise _Stale()
@@ -912,21 +912,21 @@ class LocalExport:
                 if os.path.lexists(tmp):
                     os.remove(tmp)
             except OSError:
-                self._opened.discard(os.path.normcase(str(child)))      # cleared when the folder is next opened
+                self._opened.discard(os.path.normcase(child))      # cleared when the folder is next opened
 
-    def _remove_owned(self, child: Path, manifest: dict, name: str):
+    def _remove_owned(self, child: str, manifest: dict, name: str):
         """Remove one of Spindle's own files (a field the streamer turned off)."""
         if name not in manifest['files']:
             return
         self._remove_with_retries(child, name)
         self._unlist(child, manifest, name)
-        self._last_files.pop((os.path.normcase(str(child)), name), None)
+        self._last_files.pop((os.path.normcase(child), name), None)
 
-    def _unlist(self, child: Path, manifest: dict, name: str):
+    def _unlist(self, child: str, manifest: dict, name: str):
         manifest['files'].remove(name)
         self._write_manifest(child, manifest)
 
-    def _remove_with_retries(self, child: Path, name: str):
+    def _remove_with_retries(self, child: str, name: str):
         for attempt in range(REPLACE_TRIES):
             self._check_folder(child)
             target = os.path.join(child, name)
@@ -959,7 +959,7 @@ class LocalExport:
         now = self._wall()
         if self._started_at is None:
             self._started_at = now
-        key = os.path.normcase(str(child))
+        key = os.path.normcase(child)
         state_changed = (heartbeat or state != self._last_state or job.generation != self._last_state_generation
                          or (key, STATE) not in self._last_files
                          # A text file that is tried again and again must not hold up the heartbeat.
@@ -1012,7 +1012,7 @@ class LocalExport:
             elif job.kind == 'publish':
                 self._note = ''
 
-    def _write_one(self, child: Path, manifest: dict, name: str, data: bytes, generation):
+    def _write_one(self, child: str, manifest: dict, name: str, data: bytes, generation):
         listed = name in manifest['files']
         self._check_target(child, name, listed)
         if listed:
@@ -1057,7 +1057,7 @@ class LocalExport:
         """Remove Spindle's own files from a folder: export turned off, another folder chosen, or
         Remove files. Only names in Spindle's list; the "Spindle export" folder only when empty."""
         problem = folder_problem(folder, self._private)
-        child = Path(os.path.abspath(folder)) / CHILD_FOLDER
+        child = os.path.join(os.path.abspath(folder), CHILD_FOLDER)
         note = ''
         try:
             if problem:
@@ -1090,7 +1090,7 @@ class LocalExport:
                         words += ' Close it there, then choose Remove files.'
                     if words not in problems:
                         problems.append(words)
-            key = os.path.normcase(str(child))
+            key = os.path.normcase(child)
             for entry in [k for k in self._last_files if k[0] == key]:
                 del self._last_files[entry]
             if problems:
@@ -1109,7 +1109,7 @@ class LocalExport:
         self._forget_left(folder)
         with self._lock:
             self._note = note
-            self._opened.discard(os.path.normcase(str(child)))
+            self._opened.discard(os.path.normcase(child))
             if self._last_job is not None and _same(self._last_job.config.folder) == _same(folder):
                 self._last_job = None
 
