@@ -1,5 +1,5 @@
-"""1.0.0 long run, stalls: a colour change does not lay out every blocklist rule again, and counting the
-rules reads each one once.
+"""1.0.0 long run, stalls: a colour change does not lay out every blocklist rule again, counting the rules
+reads each one once, and Settings looks at the export folder once for each thing it is told.
 
 Offscreen, in a throwaway profile, with invented rules. Nothing reaches the network, Spotify or
 Windows Credential Manager.
@@ -169,3 +169,41 @@ def test_counting_the_rules_reads_each_one_once(tmp_path):
     blocklist._rules = [Kind(kind) for kind in ('viewer', 'artist', 'artist')]
     assert list(blocklist.counts().items()) == [('artist', 2), ('song', 0), ('viewer', 1)]
     assert len(read) == 3
+
+
+def test_settings_looks_at_the_export_folder_once_each_time(window, qapp, tmp_path, monkeypatch):  # noqa: F811
+    """Each look asks Windows about every folder on the way there, on the interface thread. Each question
+    lets another thread go first, so a busy one makes the interface wait each time."""
+    from spindle import local_export
+    chosen = tmp_path / 'obs'
+    chosen.mkdir()
+    window.prefs.export_folder = str(chosen)
+    window.export_feed.apply_prefs()
+    window.show_page('settings')
+    pump(qapp, 0.3)
+    section, looks, real = window.settings_page.export_section, [], local_export.folder_problem
+    assert section.state.isVisible()
+    monkeypatch.setattr(local_export, 'folder_problem', lambda *a: looks.append(a) or real(*a))
+    section.refresh()
+    assert len(looks) == 1
+    assert section.folder_label.text() == str(chosen / local_export.CHILD_FOLDER) and section.open_button.isEnabled()
+    # Gone, or never chosen: the reason is still found and said.
+    window.prefs.export_enabled = True
+    chosen.rmdir()
+    section.refresh()
+    assert 'no longer there' in section.folder_label.text() and 'no longer there' in section.state.text()
+    assert not section.open_button.isEnabled()
+    window.prefs.export_folder = ''
+    window.export_feed.apply_prefs()
+    section.refresh()
+    assert section.folder_label.text() == 'No folder chosen yet.'
+
+
+def test_each_folder_on_the_way_to_the_export_folder_is_asked_about_once(tmp_path, monkeypatch):
+    import os
+    from spindle import local_export
+    asked, lstat, islink = [], os.lstat, os.path.islink
+    monkeypatch.setattr(local_export.os, 'lstat', lambda p, **k: asked.append(str(p)) or lstat(p, **k))
+    monkeypatch.setattr(local_export.os.path, 'islink', lambda p: asked.append(str(p)) or islink(p))
+    assert local_export.folder_problem(str(tmp_path)) == ''
+    assert asked == [str(p) for p in [*reversed(tmp_path.parents), tmp_path][1:]]
