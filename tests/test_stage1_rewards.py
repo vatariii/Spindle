@@ -733,6 +733,24 @@ def test_a_request_that_was_sent_is_never_refunded_on_guesswork(world):
     assert row(w).points == 'refunded' and len(w.http.writes()) == 1
 
 
+@pytest.mark.parametrize('backend', ['uia2', 'legacy'])
+def test_a_request_sent_again_by_the_streamer_and_then_removed_is_not_refunded_on_guesswork(world, backend):
+    """Its first add may be in Apple Music, whichever way it was delivered."""
+    w = world()
+    admit(w)
+    request_id = row(w).request_id
+    token = w.store.claim(request_id, backend)
+    if backend == 'uia2':
+        assert w.store.mark_add_in_flight(request_id, token, [])
+    else:
+        assert w.store.settle_uncertain_claim(request_id, 'timed out')      # it says so only afterwards
+    assert w.store.quarantine(request_id, 'could not tell')
+    assert w.store.retry_uncertain(request_id, acknowledge_duplicate_risk=True)
+    assert w.store.owner_remove(request_id)                 # before the second add is sent
+    w.points.sync_once(w.client)
+    assert row(w).points == 'manual_review' and w.http.writes() == []
+
+
 def test_a_rejected_send_proves_nothing_was_placed_and_is_refunded(world):
     w = world()
     admit(w)
