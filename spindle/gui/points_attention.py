@@ -25,6 +25,7 @@ from .widgets import Panel, button, clear_scroll, flow_row, hbox, plain_tip, tex
 
 RELOAD_MS = 150             # changes that arrive together are read once
 PAGE = 20                   # attention cases shown at first; "Show more" adds a page
+EXTRA = 64                  # requests looked up only because an inspector asked for them
 
 
 def open_url(url: str) -> None:
@@ -62,7 +63,7 @@ class PointsFeed(QObject):
         self.limit = PAGE
         self.loaded = False
         self._asked = set()         # request ids looked up (found or not)
-        self._extra = set()         # ids an inspector asked for that are not in the lists
+        self._extra = {}            # ids an inspector asked for that were not in the lists, last asked last
         self._timer = QTimer(self, singleShot=True, interval=RELOAD_MS)
         self._timer.timeout.connect(self.reload)
         self._poke.connect(self._timer.start)
@@ -119,8 +120,14 @@ class PointsFeed(QObject):
         Channel Points. A request not looked up yet is fetched in the next reload (never here)."""
         if request_id is None:
             return None
-        if request_id not in self._asked:
-            self._extra.add(request_id)
+        known = request_id in self._asked
+        if not known or request_id in self._extra:
+            # Asked again at every change while it is on show, so only one long out of sight is let go.
+            self._extra.pop(request_id, None)
+            self._extra[request_id] = None
+            if len(self._extra) > EXTRA:
+                del self._extra[next(iter(self._extra))]
+        if not known:
             self.schedule()
             return None
         row = self.by_request.get(request_id)

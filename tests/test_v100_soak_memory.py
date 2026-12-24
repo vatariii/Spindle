@@ -239,3 +239,33 @@ def test_the_points_of_any_list_are_read_with_a_few_sql_texts(window, monkeypatc
         assert ledger.for_requests([]) == {} and ledger.for_requests([None]) == {} and texts.seen == []
         ledger.for_requests(range(cp.BATCH))
         assert len(texts.seen) == 1                         # still one read for a whole list
+
+
+# ------------------------------------------------------------------ the requests an inspector asked for
+
+def test_the_requests_looked_up_for_the_inspector_do_not_pile_up(window):  # noqa: F811
+    feed = window.points_feed
+    feed.reload()
+    for n in range(10_000, 10_500):
+        assert feed.status_for_request(n) is None
+        feed.reload()
+    assert len(feed._extra) <= 100
+    assert 10_499 in feed._extra and 10_499 in feed._asked
+
+
+def test_the_request_on_show_is_never_the_one_let_go(window):  # noqa: F811
+    feed = window.points_feed
+    ledger = window.points.ledger
+    item = Redemption('b-1', 'reward-1', 'old', managed=True, client_id='client-id', user_name='fan', cost=500,
+                      points='awaiting')
+    ledger.receive(item)
+    window.store.conn.execute('UPDATE reward_redemptions SET request_id=77')
+    window.store.conn.commit()
+    feed.status_for_request(77)
+    feed.reload()
+    for n in range(10_000, 10_200):
+        assert feed.status_for_request(77) is not None      # the Inspector draws it at every change
+        feed.status_for_request(n)
+        feed.reload()
+    feed._timer.stop()
+    assert feed.status_for_request(77) is not None and not feed._timer.isActive()
