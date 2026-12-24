@@ -634,12 +634,13 @@ class QueueStore:
         before it clicks. When it ends without knowing whether Add to Queue went through, or
         Spindle stopped during it, the request is from then on treated like any add that may
         have reached the player: it is only checked, never sent again on its own, and the
-        streamer can check it, mark it played or mark it resolved. A background (uia2) claim
+        streamer can check it, mark it played or mark it resolved. It counts as sent, so points
+        spent on it are never refunded as if nothing had left Spindle. A background (uia2) claim
         is not touched: it commits add_in_flight itself before Play Next."""
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET delivery_phase='add_in_flight', delivery_outcome='uncertain', "
-                "attempt_token='', last_reason=?, updated_at=? "
+                "attempt_token='', attempts=attempts+1, last_reason=?, updated_at=? "
                 "WHERE id=? AND provider='apple_music' AND status='verifying' "
                 "AND delivery_phase IN ('claimed','') AND delivery_backend IN ('legacy','')",
                 (str(reason)[:500], utcnow().isoformat(), request_id),
