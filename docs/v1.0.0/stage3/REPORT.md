@@ -4,7 +4,7 @@ Stage 3 is the last round of corrections before Spindle 1.0.0 is offered for rel
 round 2 audit, builds the package and the installer, and prepares the owner's own checks.
 
 - Base: `1f721c2edd838f3e8b7853d54c86336f7308783a`, the accepted Stage 2.
-- Branch: `feature/v1.0.0-stage3`. This report describes the source of `c3f2ace`. Commits after it
+- Branch: `feature/v1.0.0-stage3`. This report describes the source of `4b631a3`. Commits after it
   change this report only; `app.py`, `spindle/` and the tests stay the same.
 - Version in the source: `1.0.0`.
 
@@ -261,13 +261,22 @@ without it.
 - **A closed Spotify account stayed in memory** until Python's next full clean-up. It is freed at once.
   `spindle/providers/spotify/account.py`, `tests/test_v100_account_release.py`.
 
+Three small faults were found in the last set of captures. All were there in Stage 2. Tests:
+`tests/test_v100_chosen_rows.py`.
+
+- **The "Confirmed" box of Local integrations was a white square while it was off**, so it read as on. It is
+  an empty outline now, and filled when it is on. `spindle/gui/widgets.py`.
+- **A chosen row in the blocklist and the rewards list had Qt's bright blue**, with white words at 3.7:1. It has
+  the album's colour now, 6.1:1 or more with every cover tried. `spindle/gui/widgets.py`.
+- **A status in Up next could take a second line that its row had no room for.** `spindle/gui/thread.py`.
+
 The run's rise of nine handles an hour came mostly from the tool, which kept every account and thread it had
 seen (below).
 
 ## Findings F-01 to F-18
 
 "Verified unchanged" means that the code the finding names did not change between the base and
-`c3f2ace`, and that its tests are still there. It does not mean the finding was tried again live.
+`4b631a3`, and that its tests are still there. It does not mean the finding was tried again live.
 
 | Item | Disposition | Code | Regression tests | Remaining risk |
 | :-- | :-- | :-- | :-- | :-- |
