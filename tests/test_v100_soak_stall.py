@@ -135,15 +135,16 @@ def test_rules_that_come_or_go_unseen_are_laid_out(rules, window, qapp):  # noqa
 def test_the_rules_follow_a_contrast_theme(rules, window, qapp, name):  # noqa: F811
     from spindle.gui import theme
     view = rules.view
+    view.setFocus()
+    pump(qapp, 0.2)
     normal = drawn(view)
     for on in (True, False):
         theme.CONTRAST.set(on, check.PALETTES[name] if on else None)
         window.atmosphere.refresh_contrast()
         window._follow_contrast()
-        view.setFocus()
         pump(qapp, 0.2)
         after = drawn(view)
-        assert (after != normal) == on or view.hasFocus()
+        assert view.hasFocus() and (after != normal) == on
         view.doItemsLayout()
         pump(qapp)
         assert drawn(view) == after
