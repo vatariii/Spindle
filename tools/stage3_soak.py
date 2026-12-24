@@ -940,7 +940,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
                 spotify_since = time.monotonic()
             for name in ('state.json', 'now_playing.txt', 'queue.txt'):
                 try:
-                    text = (folder / name).read_text(encoding='utf-8')
+                    with open(os.path.join(folder, name), encoding='utf-8') as file:
+                        text = file.read()
                 except (FileNotFoundError, PermissionError):
                     continue
                 count('export_checks')
@@ -956,6 +957,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
     reader = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=5, check_same_thread=False)
     checkpoints = {}
 
+    wal = Path(str(db_path) + '-wal')
+
     def measure(label=''):
         private, working = soak_ui.memory_mb()
         with reader_lock:
@@ -966,7 +969,6 @@ def run(args, out: Path, data: Path, record: Record) -> int:
                 rows = (None, None, None, None)
                 if 'locked' not in str(exc) and 'busy' not in str(exc):
                     note(f'sample read failed: {exc}')
-        wal = Path(str(db_path) + '-wal')
         looked = time.perf_counter()
         allocated, committed = soak_ui.heap_mb()
         looked = time.perf_counter() - looked

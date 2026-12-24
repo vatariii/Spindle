@@ -128,15 +128,26 @@ def timer_resolution_ms():
     return now.value / 10_000           # it counts in units of 100 ns
 
 
+class _PE32(ctypes.Structure):
+    _fields_ = [('dwSize', ctypes.c_uint32), ('cntUsage', ctypes.c_uint32), ('th32ProcessID', ctypes.c_uint32),
+                ('th32DefaultHeapID', ctypes.c_size_t), ('th32ModuleID', ctypes.c_uint32),
+                ('cntThreads', ctypes.c_uint32), ('th32ParentProcessID', ctypes.c_uint32),
+                ('pcPriClassBase', ctypes.c_long), ('dwFlags', ctypes.c_uint32), ('szExeFile', ctypes.c_wchar * 260)]
+
+
 def thread_count():
-    snap = ctypes.c_void_p(_k32.CreateToolhelp32Snapshot(0x4, 0))
-    entry = _TE32()
+    """This process's threads, as Windows counts them. Read from the list of processes: walking every thread
+    on the PC took about 50 ms of Python each time, and that showed up as a late tick of the app."""
+    snap = ctypes.c_void_p(_k32.CreateToolhelp32Snapshot(0x2, 0))
+    entry = _PE32()
     entry.dwSize = ctypes.sizeof(entry)
     pid, n = os.getpid(), 0
-    ok = _k32.Thread32First(snap, ctypes.byref(entry))
+    ok = _k32.Process32FirstW(snap, ctypes.byref(entry))
     while ok:
-        n += entry.th32OwnerProcessID == pid
-        ok = _k32.Thread32Next(snap, ctypes.byref(entry))
+        if entry.th32ProcessID == pid:
+            n = entry.cntThreads
+            break
+        ok = _k32.Process32NextW(snap, ctypes.byref(entry))
     _k32.CloseHandle(snap)
     return n
 
