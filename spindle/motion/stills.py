@@ -10,6 +10,7 @@ cover only when Apple answered properly without one.
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -54,8 +55,10 @@ class StillCovers:
     def cached(self, track_id: str) -> Path | None:
         if not str(track_id).isdigit():
             return None
-        path = self.path_for(track_id)
-        return path if path.is_file() else None
+        # Asked each time a row without a cover is painted. A Path would enter the name in Python's table of
+        # shared strings every time; the places of the forgotten ones fill it until it doubles, for good.
+        path = os.path.join(self.folder, f'{track_id}.img')
+        return Path(path) if os.path.isfile(path) else None
 
     def resting(self) -> bool:
         return self.clock() < self.quiet_until
