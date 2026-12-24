@@ -200,6 +200,21 @@ def write_blocklist(count):
     book._save()
 
 
+def adds_recorded(conn):
+    """(service, song) -> how many of Spindle's own requests may have added it, from the request database.
+    A send still under way may have landed before its outcome is recorded: it counts."""
+    return {(provider, tid): n for provider, tid, n in conn.execute(
+        "SELECT provider, track_id, COUNT(*) FROM song_requests WHERE delivery_outcome IN ('confirmed','accepted',"
+        "'uncertain') OR status='verifying' GROUP BY 1, 2").fetchall()}
+
+
+def adds_too_many(service, landed, recorded):
+    """(song, adds that landed, requests that may have made them) where the service got more adds than that:
+    something was sent twice, or Spindle's record of a send is missing."""
+    return [(tid, n, recorded.get((service, tid), 0)) for tid, n in landed.items()
+            if n > recorded.get((service, tid), 0)]
+
+
 def cpu_seconds():
     t = time.process_time()         # user + kernel, all threads
     return t
@@ -692,23 +707,16 @@ def run(args, out: Path, data: Path, record: Record) -> int:
 
     def check_no_double_add():
         with counting, store.lock:
-            # A send that is still under way may have landed before its outcome is recorded: it counts.
-            tried = {}
-            for provider, tid, n in store.conn.execute(
-                    "SELECT provider, track_id, COUNT(*) FROM song_requests WHERE delivery_outcome IN ('confirmed','accepted',"
-                    "'uncertain') OR status='verifying' GROUP BY 1, 2").fetchall():
-                tried[provider, tid] = n
+            tried = adds_recorded(store.conn)
             with api.lock:
                 landed = {k: v - baseline.get(k, 0) for k, v in api.landed.items()}
             with bridge.lock:
                 apple = dict(bridge.may_have_landed)
         count('double_add_checks')
-        for tid, n in landed.items():
-            if n > tried.get(('spotify', tid), 0):
-                problem(f'Spotify {tid}: {n} adds landed for {tried.get(("spotify", tid), 0)} requests that were sent')
-        for tid, n in apple.items():
-            if n > tried.get(('apple_music', tid), 0):
-                problem(f'Apple Music {tid}: {n} adds for {tried.get(("apple_music", tid), 0)} requests that were sent')
+        for tid, n, sent in adds_too_many('spotify', landed, tried):
+            problem(f'Spotify {tid}: {n} adds landed for {sent} requests that were sent')
+        for tid, n, sent in adds_too_many('apple_music', apple, tried):
+            problem(f'Apple Music {tid}: {n} adds for {sent} requests that were sent')
         with twitch.lock:
             for rid, changes in twitch.applied.items():
                 if len(changes) > 1:
