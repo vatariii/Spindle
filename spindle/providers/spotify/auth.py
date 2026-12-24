@@ -63,7 +63,7 @@ class Auth:
         self.scopes = tuple(scopes)
         self.pause = pause or limits.Pause()
         self._tokens: Optional[Tokens] = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()          # re-entered by unlink() while hold() has it
         self._generation = 0            # bumped by unlink, so a sign-in that finishes later is dropped
         self._unlinked = False          # after unlink, never refresh from the store until a new sign-in
         self.refreshes = 0
@@ -309,6 +309,14 @@ class Auth:
         if r.status >= 500:
             raise ServiceError('Spotify sign-in is having trouble. Try again shortly.', r.status)
         raise AuthRequired(f'Spotify sign-in failed ({r.status}{": " + error[:64] if error else ""}).', r.status)
+
+    def hold(self, wait: float) -> bool:
+        """Keep the sign-in from being renewed until ``let_go()``, on this thread. Renewing it asks Spotify and
+        can take many seconds: False, holding nothing, when one is under way and not over within ``wait``."""
+        return self._lock.acquire(timeout=wait)
+
+    def let_go(self) -> None:
+        self._lock.release()
 
     def unlink(self) -> UnlinkResult:
         """Forget the sign-in here. It does not revoke the app at Spotify."""

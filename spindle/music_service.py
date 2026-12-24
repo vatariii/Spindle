@@ -13,6 +13,11 @@ their own account (:mod:`spindle.providers.spotify`). This module is what Settin
   meanwhile), delete every Spotify request from this PC (the database and its upgrade backups),
   sign out and delete the saved sign-in, and go back to Apple Music.
 
+Neither of the two steps that end a sign-in (a new Client ID, "Disconnect and delete") runs while a request
+is being sent. The interface thread never waits for that: called with ``on_done``, as Settings does, they say
+what they wait for (``waiting``), delivery starts no other send, and a timer tries again until the send has
+ended or WAIT_LIMIT has passed. Closing Spindle meanwhile drops the step: nothing was changed.
+
 A saved sign-in that Windows Credential Manager refuses to delete is never used again: its Client
 ID is remembered in the settings (``spotify_undeleted_sign_ins``) and Spindle tries to delete it at
 every start until it is gone, or until a new sign-in for that Client ID replaces it.
@@ -23,16 +28,36 @@ Spotify's own Web API.
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
+from typing import Callable
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
+from .providers.runtime import INTERFACE_WAIT, requests_held
 from .providers.session import ProviderSession, ProviderSwitchBlocked, display_name
 
 log = logging.getLogger('spindle.music_service')
 
 APPLE = 'apple_music'
 SPOTIFY = 'spotify'
+
+SCRIPT_WAIT = 5.0           # a caller without on_done (scripts, tests) is blocked this long at most
+WAIT_LIMIT = 30.0           # how long Settings waits for the request being sent before it gives up
+RETRY_MS = 100              # how often it looks whether that request has ended
+STAND_ASIDE = 2.0           # delivery starts no other send for this long after each look
+
+
+class _SignInBusy(ProviderSwitchBlocked):
+    """The sign-in is being renewed with Spotify at this moment."""
+
+
+@dataclass
+class _Waiting:
+    step: Callable              # step(wait) -> (sentence, on_done is called later); raises ProviderSwitchBlocked
+    on_done: Callable
+    sentence: str
+    ends: float                 # time.monotonic()
 
 
 @dataclass(frozen=True)
@@ -44,6 +69,7 @@ class SpotifyState:
     active: bool                # requests go to Spotify now
     remembers: bool             # the sign-in is kept in Windows Credential Manager
     redirect_uri: str
+    waiting: str = ''           # what a disconnect or a new Client ID is waiting for, if it is
 
     @property
     def headline(self) -> str:
@@ -68,6 +94,9 @@ class MusicService(QObject):
         self.session = None
         self.message = ''
         self._delete_reports = []
+        self._pending = None                # the step waiting for a request that is being sent (_Waiting)
+        self._again = QTimer(self, interval=RETRY_MS)
+        self._again.timeout.connect(self._try_again)
         self.compacted.connect(self._compaction_done)
         self.compaction_retried.connect(self._compaction_retried)
         self._retry_undeleted()
@@ -151,28 +180,103 @@ class MusicService(QObject):
             if cleared is not Cleared.FAILED:
                 self._note_cleared(client_id, gone=True)
 
-    def _exclusive(self, action, fallback=None):
+    # One step with intake and delivery -------------------------------------------------------
+    @property
+    def waiting(self) -> str:
+        """What a disconnect or a new Client ID is waiting for, in plain words, or ''."""
+        return self._pending.sentence if self._pending is not None else ''
+
+    def _when_free(self, step, on_done, then: str) -> str:
+        """Run ``step`` between two sends. Without ``on_done`` the caller is blocked until it can (SCRIPT_WAIT
+        at most). With it, a step that cannot run now is tried again from a timer: returns the sentence that says
+        so, and ``on_done(sentence)`` tells how it ended."""
+        if self._pending is not None:
+            return self._pending.sentence
+        try:
+            return step(SCRIPT_WAIT if on_done is None else INTERFACE_WAIT)[0]
+        except ProviderSwitchBlocked as exc:
+            if on_done is None:
+                return str(exc)
+            if isinstance(exc, _SignInBusy):
+                sentence = f'Spindle is renewing its Spotify sign-in. It {then} as soon as that is finished.'
+            else:
+                name = display_name(self.active)
+                sentence = (f'{"An" if name[:1] in "AEIOU" else "A"} {name} request is being sent. Spindle {then} as '
+                            'soon as it is finished.')
+        self._pending = _Waiting(step, on_done, sentence, time.monotonic() + WAIT_LIMIT)
+        self.window.auto_queue.stand_aside(STAND_ASIDE)
+        self._again.start()
+        self.changed.emit()
+        return sentence
+
+    def _try_again(self) -> None:
+        pending, worker = self._pending, self.window.auto_queue
+        if pending is None:
+            self._again.stop()
+            return
+        late = time.monotonic() >= pending.ends
+        worker.stand_aside(STAND_ASIDE)
+        if worker._attempt_lock.locked() and not late:
+            return                              # still being sent: not worth even a short wait
+        self._pending = None                    # the step may tell others, and they may ask
+        try:
+            sentence, told_later = pending.step(INTERFACE_WAIT)
+        except ProviderSwitchBlocked as exc:
+            if not late:
+                self._pending = pending
+                return
+            sentence, told_later = str(exc), False
+        finally:
+            if self._pending is None:
+                self._again.stop()
+                worker.stand_aside(0)
+                self.changed.emit()
+        if not told_later:
+            self._tell(pending.on_done, sentence)
+
+    @staticmethod
+    def _tell(on_done, sentence: str) -> None:
+        try:
+            on_done(sentence)
+        except Exception:
+            log.exception('Could not show how a change of the Spotify connection ended.')
+
+    @staticmethod
+    def _end_sign_in(account, wait: float, before=None):
+        """Sign ``account`` out, after ``before()``. Raises _SignInBusy, with nothing done, while its sign-in is
+        being renewed (signing out would wait for Spotify's answer)."""
+        if not account.auth.hold(wait):
+            raise _SignInBusy('Spindle is renewing its Spotify sign-in right now. Nothing was changed. Try again in '
+                              'a moment.')
+        try:
+            if before is not None:
+                before()
+            return account.disconnect()
+        finally:
+            account.auth.let_go()
+
+    def _exclusive(self, action, fallback=None, wait: float = SCRIPT_WAIT):
         """Run ``action`` as one step with intake and delivery (and switch to ``fallback`` in the same
-        step). Returns (result, summary); raises ProviderSwitchBlocked when a request is being sent."""
+        step). Returns (result, summary); raises ProviderSwitchBlocked when a request is being sent for
+        longer than ``wait`` seconds."""
         window = self.window
         runtime = window.runtime
         if runtime is not None:
-            result, summary = runtime.exclusive(action, fallback=fallback)
+            result, summary = runtime.exclusive(action, fallback=fallback, wait=wait)
             if summary is not None and runtime.is_current(summary.generation):
                 window._report_listener_failures(summary.listener_failures)
             return result, summary
-        worker = window.auto_queue
-        with window.engine.intake_lock:
-            if not worker._attempt_lock.acquire(timeout=5):
+        with requests_held(window.engine, window.auto_queue, wait) as held:
+            if not held:
                 raise ProviderSwitchBlocked('A request is being sent right now. Nothing was changed. Try again in a '
                                             'moment.')
-            try:
-                return action(), None
-            finally:
-                worker._attempt_lock.release()
+            return action(), None
 
     def close(self) -> None:
-        """Spindle is closing. What the account still finishes (a sign-in, a cover) is told to nobody."""
+        """Spindle is closing. What the account still finishes (a sign-in, a cover) is told to nobody, and a
+        disconnect or a new Client ID still waiting for a send does not happen: nothing was changed."""
+        self._pending = None
+        self._again.stop()
         account = self.account
         if account is not None:
             account.close()
@@ -188,18 +292,28 @@ class MusicService(QObject):
         from .providers.spotify.account import REDIRECT_URI
         account = self.account
         if account is None:
-            return SpotifyState(False, '', 'not_set_up', self.message, False, False, REDIRECT_URI)
+            return SpotifyState(False, '', 'not_set_up', self.message, False, False, REDIRECT_URI, self.waiting)
         return SpotifyState(True, account.client_id, account.connection(), account.last_message or self.message,
-                            self.active == SPOTIFY, account.remembers_sign_in, account.redirect_uri)
+                            self.active == SPOTIFY, account.remembers_sign_in, account.redirect_uri, self.waiting)
 
     # Client ID ----------------------------------------------------------------------------
-    def set_client_id(self, value: str) -> str:
+    def set_client_id(self, value: str, on_done=None) -> str:
         """Save a new Client ID (or remove it with ''). Returns a sentence for Settings.
 
         In one step with intake and delivery: the sign-in saved for the previous Client ID is deleted
         (if Credential Manager refuses, it is never used again and Spindle keeps trying), and every
         waiting Spotify request taken for the previous app is set aside: it is never sent through
-        another app unless the streamer chooses to."""
+        another app unless the streamer chooses to.
+
+        While a request is being sent nothing is changed. Without ``on_done`` (scripts, tests) this then
+        waits up to SCRIPT_WAIT seconds. With it, it returns at once with a sentence saying what it waits
+        for (``waiting``), and ``on_done(sentence)`` is called on the interface thread when it is over."""
+        then = 'saves' if (value or '').strip() else 'removes'
+        return self._when_free(lambda wait: (self._set_client_id(value, wait), False), on_done,
+                               f'{then} the Client ID')
+
+    def _set_client_id(self, value: str, wait: float) -> str:
+        """One try. Raises ProviderSwitchBlocked, with nothing changed, while a request is being sent."""
         from .providers.spotify.account import normalize_client_id
         from .providers.spotify.tokens import Cleared
         from .queue_store import QueueError
@@ -218,15 +332,15 @@ class MusicService(QObject):
 
         def change():
             if old is not None:
-                done['cleared'] = old.disconnect().stored   # the sign-in saved for the previous Client ID
+                done['cleared'] = self._end_sign_in(old, wait).stored   # the previous Client ID's sign-in
             elif current:
                 done['cleared'] = self._forget_saved(current)
             done['set_aside'] = self.window.store.set_aside_other_sign_ins(
                 SPOTIFY, 'spotify@none', 'Taken for a different Spotify app (Client ID). Nothing was sent. Wake it '
                                          'to send it with the sign-in in use now, or remove it.')
         try:
-            self._exclusive(change)
-        except (ProviderSwitchBlocked, QueueError) as exc:
+            self._exclusive(change, wait=wait)
+        except QueueError as exc:
             return str(exc)
         if old is not None:
             old.close()
@@ -270,6 +384,8 @@ class MusicService(QObject):
     def sign_in(self) -> str:
         if self.account is None:
             return 'Add your Spotify app\'s Client ID first.'
+        if self.waiting:
+            return self.waiting         # that sign-in would be deleted, or belong to the wrong app
         if not self.account.sign_in():
             return 'A sign-in is already waiting in your browser.'
         return ''
@@ -324,39 +440,54 @@ class MusicService(QObject):
     def disconnect_and_delete(self, on_done=None) -> str:
         """Delete every Spotify request on this PC, sign out and delete the saved sign-in, and send
         requests to Apple Music again, as one step with intake and delivery: no Spotify request can
-        be taken or sent between them. Refused, with nothing changed, while a request is being sent
-        to Spotify. If the requests cannot be deleted, nothing is changed. If the saved sign-in
+        be taken or sent between them. Nothing is changed while a request is being sent: with
+        ``on_done`` this returns at once with a sentence saying so (``waiting``) and tries again until
+        that send has ended or WAIT_LIMIT has passed; without it, it is refused after SCRIPT_WAIT
+        seconds. If the requests cannot be deleted, nothing is changed. If the saved sign-in
         cannot be deleted, the requests are still deleted, the sign-in is never used again, and
         Spindle keeps trying to delete it.
 
         The database file is then compacted (the deleted rows rewritten away, the write-ahead log
         emptied, upgrade backups cleaned). With ``on_done`` that runs on a worker thread: this returns
         at once with a sentence saying so, and ``on_done(sentence)`` is called on the interface thread
-        with the full report. Without it (scripts, tests) it runs here. Anything that could not be
+        with the full report, or with why nothing was changed if it had to wait first. Without it (scripts,
+        tests) it runs here. Anything that could not be
         done is said, and tried again the next time Spindle starts."""
-        import sqlite3
-        window = self.window
         account = self.account
         if account is None:
             return 'Spotify is not set up.'
+
+        def step(wait):
+            if self.account is not account:
+                return 'The Spotify Client ID was changed meanwhile, so nothing was deleted. Try again.', False
+            return self._disconnect_and_delete(account, on_done, wait)
+        return self._when_free(step, on_done, 'disconnects')
+
+    def _disconnect_and_delete(self, account, on_done, wait: float) -> tuple:
+        """One try: (sentence, whether on_done follows with the full report). Raises ProviderSwitchBlocked, with
+        nothing changed, while a request is being sent."""
+        import sqlite3
+        window = self.window
         done = {}
 
-        def action():
+        def delete():
             done['deleted'] = window.store.delete_provider(SPOTIFY)   # first: if it fails, nothing changed
-            done['unlinked'] = account.disconnect()
+
+        def action():
+            done['unlinked'] = self._end_sign_in(account, wait, before=delete)
         fallback = window.apple_session if self.active == SPOTIFY else None
         switched = None
         try:
-            _result, switched = self._exclusive(action, fallback=fallback)
+            _result, switched = self._exclusive(action, fallback=fallback, wait=wait)
         except ProviderSwitchBlocked as exc:
             if 'unlinked' not in done:
-                return str(exc)
+                raise
             window.log(f'Could not switch back to Apple Music: {exc}')
         except sqlite3.Error as exc:
             if 'deleted' in done:
                 raise
             return (f'Spindle could not delete the Spotify requests ({type(exc).__name__}). Nothing was changed: '
-                    'you are still signed in. Try again.')
+                    'you are still signed in. Try again.'), False
         window.forget_spotify_words()
         self.session.feed.forget()
         unlinked = done['unlinked']
@@ -375,7 +506,7 @@ class MusicService(QObject):
             history.close()
         report = (account, unlinked, done['deleted'])
         if on_done is None:
-            return self._finish_delete(report, self._compact_safely())
+            return self._finish_delete(report, self._compact_safely()), False
         self._delete_reports.append((report, on_done))
         window.start_worker(lambda: self.compacted.emit(self._compact_safely()), 'SpindleCompact')
         n = done['deleted']
@@ -383,7 +514,7 @@ class MusicService(QObject):
                         'PC. Cleaning them out of the database file now…')
         account.last_message = self.message
         self.changed.emit()
-        return self.message
+        return self.message, True
 
     @staticmethod
     def _signed_out(unlinked) -> str:
@@ -401,11 +532,7 @@ class MusicService(QObject):
         if not self._delete_reports:
             return
         report, on_done = self._delete_reports.pop(0)
-        sentence = self._finish_delete(report, outcome)
-        try:
-            on_done(sentence)
-        except Exception:
-            log.exception('Could not show the Spotify deletion report.')
+        self._tell(on_done, self._finish_delete(report, outcome))
 
     def _finish_delete(self, report, outcome) -> str:
         account, unlinked, n = report

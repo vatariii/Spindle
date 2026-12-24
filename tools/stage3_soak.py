@@ -738,8 +738,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
     stats = {'messages': 0, 'burst_messages': 0, 'song_requests': 0, 'accepted': 0, 'refused_blocked': 0,
              'refused_other': 0, 'other_commands': 0, 'moderation': 0, 'no_reply': 0, 'redemptions': 0,
              'redemptions_replayed': 0, 'songs_played': 0, 'resolved_by_streamer': 0, 'sign_ins': 0,
-             'switches': 0, 'round_trips': 0, 'switches_refused': 0, 'deletes': 0, 'deletes_refused': 0, 'double_add_checks': 0,
-             'export_checks': 0, 'pages': 0, 'spells': {}, 'faults': {}}
+             'switches': 0, 'round_trips': 0, 'switches_refused': 0, 'deletes': 0, 'deletes_refused': 0,
+             'deletes_waited': 0, 'double_add_checks': 0, 'export_checks': 0, 'pages': 0, 'spells': {}, 'faults': {}}
     chat_ms = {'normal': [], 'burst': []}
     refusals = {}
 
@@ -1058,8 +1058,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         music.account._sign_in(threading.Event())
         return signed_in()
 
-    plan = {'target': 'apple_music', 'period': 0, 'deleting': False, 'delete_due': 0, 'finishing': False,
-            'spell': '', 'page_at': 0.0, 'done_checkpoints': set(), 'retry_at': 0.0,
+    plan = {'target': 'apple_music', 'period': 0, 'deleting': False, 'rows_gone': False, 'delete_due': 0,
+            'finishing': False, 'spell': '', 'page_at': 0.0, 'done_checkpoints': set(), 'retry_at': 0.0,
             'trip': (-1, 0.0)}
     held = {}
     pages = ('now', 'studio', 'activity', 'stats', 'settings')
@@ -1073,8 +1073,34 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         if window.details and window.details.get('provider') == 'spotify':
             problem(f'Spotify details are still held after {after}')
 
+    delete_rows = store.delete_provider
+
+    def delete_provider(provider):
+        """Disconnect and delete may wait for a send first, so the baseline moves where the rows go: inside
+        Spindle's exclusive step, where nothing is being sent and no add can land."""
+        with counting:
+            if plan['deleting']:            # it waited, and more was sent since start_delete() looked
+                check_no_double_add()
+            n = delete_rows(provider)
+            with api.lock:
+                baseline.clear()
+                baseline.update(api.landed)
+        plan['rows_gone'] = True
+        plan['delete_due'] -= 1
+        apple_now.set()
+        return n
+    store.delete_provider = delete_provider
+
+    def delete_refused(said):
+        count('deletes_refused')
+        note('delete refused: ' + said[:120])
+        plan['retry_at'] = time.monotonic() + 3
+
     def deleted(sentence):
         plan['deleting'] = False
+        if not plan['rows_gone']:           # it waited for a send that took too long
+            delete_refused(sentence)
+            return
         count('deletes')
         note('deleted: ' + sentence[:140])
         with store.lock:
@@ -1093,21 +1119,14 @@ def run(args, out: Path, data: Path, record: Record) -> int:
 
     def start_delete():
         check_no_double_add()
-        with counting:
-            said = music.disconnect_and_delete(on_done=deleted)
-            going = said.startswith('Signed out') or 'account' in said and music.active == 'apple_music'
-            if going:
-                with api.lock:
-                    baseline.clear()
-                    baseline.update(api.landed)
-        if going:
-            plan['deleting'] = True
-            plan['delete_due'] -= 1
-            apple_now.set()
-        else:
-            count('deletes_refused')
-            note('delete refused: ' + said[:120])
-            plan['retry_at'] = time.monotonic() + 3
+        plan['rows_gone'] = False
+        said = music.disconnect_and_delete(on_done=deleted)
+        plan['deleting'] = bool(music.waiting) or plan['rows_gone']
+        if music.waiting:
+            count('deletes_waited')
+            note('delete waits: ' + said[:120])
+        elif not plan['rows_gone']:
+            delete_refused(said)
 
     def show_spell(name):
         if name == plan['spell']:

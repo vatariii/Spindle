@@ -84,6 +84,7 @@ class AutoQueueService:
         self.spotify_since = None       # when this step for Spotify began (see models.Said), None for any other
         self._generation = 0
         self._attempt_lock = threading.Lock()
+        self._aside_until = float('-inf')       # clock() until which nothing new is sent (stand_aside)
         self._sample = None             # append providers: the last playback read (occurrence.Sample)
         self._next_watch = 0.0          # fallback reads only (no playback monitor attached)
         # Playback observations from the session's feed (spindle.providers.playback_feed): the last
@@ -162,6 +163,14 @@ class AutoQueueService:
                 if moved:
                     self.on_change()
         self.wake_event.set()
+
+    def stand_aside(self, seconds: float) -> None:
+        """Something waits to run between two sends (disconnecting, a new Client ID): send nothing new for
+        this long. A send already under way finishes as usual. It ends by itself, so whoever waits says it
+        again while it waits, and 0 ends it at once."""
+        self._aside_until = self.clock() + seconds if seconds > 0 else float('-inf')
+        if seconds <= 0:
+            self.wake_event.set()
 
     def stop(self):
         self.stop_event.set()
@@ -378,6 +387,9 @@ class AutoQueueService:
         # Local only (one indexed read a minute): accepted requests of any append-only provider,
         # active or not, leave the live list on time even while that provider is unreachable.
         self._sweep_accepted()
+        if self.clock() < self._aside_until:
+            self._wait(0.1)
+            return
         session = self.session
         self.spotify_since = time.perf_counter() if session is not None and session.is_spotify else None
         if session is not None and not session.is_apple:

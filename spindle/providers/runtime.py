@@ -35,11 +35,34 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 
 from .session import ProviderSession, ProviderSwitchBlocked, display_name, ensure_usable
 
 log = logging.getLogger('spindle.providers')
+
+# The longest the interface thread waits for a request that is being taken or sent. A send can take many
+# seconds (a slow answer, a retry), and the window is frozen for as long as its thread waits.
+INTERFACE_WAIT = 0.05
+
+
+@contextmanager
+def requests_held(engine, worker, wait: float):
+    """No request is taken (the engine's intake lock) or sent (the worker's attempt lock) inside this block.
+    Yields False, holding neither, when both could not be had within ``wait`` seconds in all."""
+    ends = time.monotonic() + wait
+    held = engine.intake_lock.acquire(timeout=wait)
+    if held and not worker._attempt_lock.acquire(timeout=max(0.0, ends - time.monotonic())):
+        engine.intake_lock.release()
+        held = False
+    try:
+        yield held
+    finally:
+        if held:
+            worker._attempt_lock.release()
+            engine.intake_lock.release()
 
 
 @dataclass(frozen=True)
@@ -168,32 +191,32 @@ class ProviderRuntime:
 
         A new session for the provider already active (a renewed sign-in, for example) replaces it
         without being blocked by that provider's unresolved requests, which it can still check,
-        and keeps any pause the provider asked for."""
+        and keeps any pause the provider asked for.
+
+        It is called on the interface thread: while a request is being taken or sent it waits
+        INTERFACE_WAIT at most, then refuses."""
         ensure_usable(target)
         with self._transition:
             if target is self.session:
                 return replace(self.summary(target), generation=self.generation)
-            with self.engine.intake_lock:
-                if not self.worker._attempt_lock.acquire(timeout=0.5):
-                    raise ProviderSwitchBlocked(self.summary(target).sentence())
+            with requests_held(self.engine, self.worker, INTERFACE_WAIT) as held:
+                if not held:            # said as it was, also when that request has just finished
+                    raise ProviderSwitchBlocked(replace(self.summary(target), in_flight=True).sentence())
+                summary = replace(self.summary(target), in_flight=False)
+                if summary.blocked:
+                    raise ProviderSwitchBlocked(summary.sentence())
+                previous = self.session
+                if summary.reconnect:
+                    target.inherit_pause(previous)
+                self.engine.use_session(target)
                 try:
-                    summary = replace(self.summary(target), in_flight=False)
-                    if summary.blocked:
-                        raise ProviderSwitchBlocked(summary.sentence())
-                    previous = self.session
-                    if summary.reconnect:
-                        target.inherit_pause(previous)
-                    self.engine.use_session(target)
-                    try:
-                        self.worker._install(target)
-                    except BaseException:
-                        self.engine.use_session(previous)       # nothing changed after all
-                        raise
-                    self.session = target
-                    self.generation += 1
-                    generation = self.generation
-                finally:
-                    self.worker._attempt_lock.release()
+                    self.worker._install(target)
+                except BaseException:
+                    self.engine.use_session(previous)       # nothing changed after all
+                    raise
+                self.session = target
+                self.generation += 1
+                generation = self.generation
         self.worker.wake()
         return replace(summary, listener_failures=self._notify(target, generation), generation=generation)
 
@@ -203,36 +226,34 @@ class ProviderRuntime:
         With ``fallback``, the app also switches to it in the same step, after ``action`` (which is
         expected to have resolved anything that would block the switch).
 
-        If a request is being sent for longer than ``wait`` seconds, ProviderSwitchBlocked is raised
-        and nothing runs. If ``action`` raises, nothing is switched. Listeners hear about a switch
-        afterwards, as with :meth:`switch`. Returns (what ``action`` returned, the switch's summary
-        or None)."""
+        If a request is being taken or sent for longer than ``wait`` seconds, ProviderSwitchBlocked is
+        raised and nothing runs. The caller is blocked meanwhile: on the interface thread pass
+        INTERFACE_WAIT and try again later (spindle.music_service does). If ``action`` raises, nothing is
+        switched. Listeners hear about a switch afterwards, as with :meth:`switch`. Returns (what
+        ``action`` returned, the switch's summary or None)."""
         if fallback is not None:
             ensure_usable(fallback)
         switched = None
         with self._transition:
-            with self.engine.intake_lock:
-                if not self.worker._attempt_lock.acquire(timeout=wait):
+            with requests_held(self.engine, self.worker, wait) as held:
+                if not held:
                     raise ProviderSwitchBlocked(f'A request is being sent to {display_name(self.session.name)} '
                                                 'right now. Nothing was changed. Try again in a moment.')
-                try:
-                    result = action()
-                    if fallback is not None and fallback is not self.session:
-                        summary = replace(self.summary(fallback), in_flight=False)
-                        if summary.blocked:
-                            raise ProviderSwitchBlocked(summary.sentence())
-                        previous = self.session
-                        self.engine.use_session(fallback)
-                        try:
-                            self.worker._install(fallback)
-                        except BaseException:
-                            self.engine.use_session(previous)
-                            raise
-                        self.session = fallback
-                        self.generation += 1
-                        switched = (summary, self.generation)
-                finally:
-                    self.worker._attempt_lock.release()
+                result = action()
+                if fallback is not None and fallback is not self.session:
+                    summary = replace(self.summary(fallback), in_flight=False)
+                    if summary.blocked:
+                        raise ProviderSwitchBlocked(summary.sentence())
+                    previous = self.session
+                    self.engine.use_session(fallback)
+                    try:
+                        self.worker._install(fallback)
+                    except BaseException:
+                        self.engine.use_session(previous)
+                        raise
+                    self.session = fallback
+                    self.generation += 1
+                    switched = (summary, self.generation)
         self.worker.wake()
         if switched is None:
             return result, None
