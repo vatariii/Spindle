@@ -130,9 +130,25 @@ class MusicSection(QWidget):
         group.extra.addWidget(panel)
         self.panel = panel
         self._fold_for = None             # the state the instructions were last folded for
+        self._saving = False              # a new Client ID is what waits (else: a disconnect)
         self.refresh()
 
     # ------------------------------------------------------------------ state
+
+    def _show_waiting(self, sentence: str):
+        """A disconnect or a new Client ID waits for a request that is being sent: its button says so. The
+        button stays enabled, so the keyboard focus stays where it is; a click meanwhile changes nothing."""
+        saving = self._saving and bool(sentence)
+        for b, at_rest, busy, waits in (
+                (self.disconnect_button, 'Disconnect and delete Spotify data', 'Disconnecting…',
+                 bool(sentence) and not saving),
+                (self.save_button, 'Save Client ID', 'Saving…', saving)):
+            words = busy if waits else at_rest
+            if b.text() != words:           # a screen reader is told once, not at every refresh
+                b.setAccessibleName(words)
+                b.setText(words)
+                b.setAccessibleDescription(sentence if waits else '')
+        self.client_id.setReadOnly(bool(sentence))
 
     def _state_key(self, music, state):
         return (music.active, state.connection, state.client_id, state.set_up)
@@ -157,7 +173,8 @@ class MusicSection(QWidget):
         self.choice.setEnabled(True)
         self.choice.set(music.active)
         self.redirect.setText(state.redirect_uri)
-        if not self.client_id.hasFocus():
+        self._show_waiting(state.waiting)
+        if not self.client_id.hasFocus() and not (state.waiting and self._saving):
             self.client_id.setText(state.client_id)
         self.client_id.setEnabled(not state.active)
         self.save_button.setEnabled(not state.active)
@@ -166,7 +183,7 @@ class MusicSection(QWidget):
         if held is not None and (held[1] != self._state_key(music, state)
                                  or (held[2] is not None and not _safely(held[2]))):
             held = self._held = None          # the state changed: the held reason no longer applies
-        message = held[0] if held is not None else state.message
+        message = state.waiting or (held[0] if held is not None else state.message)
         self.note.setText(message)
         self.note.setVisible(bool(message))
         self._fold(music, state)
@@ -229,13 +246,20 @@ class MusicSection(QWidget):
         return bool(runtime.summary(target).blocked)
 
     def _save_client_id(self):
+        music = self.ctx.music
+        if music.waiting:
+            return                             # it says what it waits for already
         self._held = None
-        sentence = self.ctx.music.set_client_id(self.client_id.text())
+        self._saving = True                    # if it has to wait
+        sentence = music.set_client_id(self.client_id.text(), on_done=self._client_id_done)
         self.client_id.clearFocus()
+        self._client_id_done(sentence)
+
+    def _client_id_done(self, sentence):
+        self._saving = bool(self.ctx.music.waiting)
         self.refresh()
-        if sentence:
-            self.note.setText(sentence)
-            self.note.setVisible(True)
+        if sentence and not self._saving:
+            self._hold_note(sentence)          # e.g. what was set aside, or why nothing was changed
 
     def _sign_in(self):
         self._held = None
@@ -249,6 +273,8 @@ class MusicSection(QWidget):
         self.ctx.music.cancel_sign_in()
 
     def _disconnect(self):
+        if self.ctx.music.waiting:
+            return                             # it says what it waits for already
         if not self.ctx.confirm('Disconnect Spotify and delete its data?',
                                 'Spindle signs out of Spotify, deletes the saved sign-in and deletes every Spotify '
                                 'request on this PC, waiting or finished, from the request list and its backups. '
@@ -257,13 +283,17 @@ class MusicSection(QWidget):
                                 detail='This cannot be undone. Songs already in your Spotify queue stay there. Your '
                                        'Client ID is kept so you can sign in again.'):
             return
-        # The file is cleaned on a worker thread; the full report replaces the first sentence when it is.
+        # While a request is being sent it says so and tries again by itself. The file is cleaned on a
+        # worker thread; the full report replaces the first sentence when it is.
+        self._saving = False
         sentence = self.ctx.music.disconnect_and_delete(on_done=self._deleted)
         self._deleted(sentence)
 
     def _deleted(self, sentence):
         self._held = None
         self.refresh()
+        if self.ctx.music.waiting:
+            return                             # shown while it lasts; what comes of it replaces it
         self._hold_note(sentence)              # e.g. a sign-in Credential Manager refused to delete
 
     def _copy_redirect(self):

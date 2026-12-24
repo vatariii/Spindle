@@ -50,7 +50,7 @@ Spindle doesn't keep Spotify's own error messages, the contents of your Spotify 
 4. drops every Spotify cover Spindle holds: its cover cache, the request rows, the Now page, Studio, Listen and the mini and micro players. A cover still downloading when you disconnect is thrown away when it arrives;
 5. removes every line that can name a Spotify song from Activity, Studio's delivery steps and Spindle's replies in Studio's chat. A line still on its way is dropped. What viewers typed in chat stays, and so do lines about Apple Music, Twitch, settings and your own decisions. Stats counts again without the deleted requests.
 
-All of this happens in one step: no Spotify request can be taken from chat or sent to Spotify while it runs. If Windows Credential Manager refuses to delete the saved sign-in, the requests are still deleted, Spindle never uses that sign-in again, and it tries to delete it each time it starts.
+All of this happens in one step: no Spotify request can be taken from chat or sent to Spotify while it runs. If a request is being sent at that moment, Settings says so and Spindle disconnects as soon as it is finished; if that takes longer than 30 seconds, or you close Spindle first, nothing is changed and you can try again. If Windows Credential Manager refuses to delete the saved sign-in, the requests are still deleted, Spindle never uses that sign-in again, and it tries to delete it each time it starts.
 
 To also remove Spindle's access on Spotify's side, open your Spotify account's **Apps** page (https://www.spotify.com/account/apps/) and remove your app. Deleting Spindle's folder and `%LOCALAPPDATA%\Spindle` removes everything else.
 
