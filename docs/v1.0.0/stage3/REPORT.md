@@ -4,8 +4,8 @@ Stage 3 is the last round of corrections before Spindle 1.0.0 is offered for rel
 round 2 audit, builds the package and the installer, and prepares the owner's own checks.
 
 - Base: `1f721c2edd838f3e8b7853d54c86336f7308783a`, the accepted Stage 2.
-- Branch: `feature/v1.0.0-stage3`. This report describes the source of `3aa1f96`. Commits after it
-  change tests and this report only; `app.py` and `spindle/` stay the same.
+- Branch: `feature/v1.0.0-stage3`. This report describes the source of `a236c3f`. Commits after it
+  change this report only; `app.py`, `spindle/` and the tests stay the same.
 - Version in the source: `1.0.0`.
 
 **What this document cannot say.** A file in the source cannot name the commit that contains it, or
@@ -218,22 +218,68 @@ Left as they are: a Spindle whose window is frozen still counts as answering a s
 **Remove files** pressed twice while export runs also removes the live files, which come back at the
 next change.
 
+### Found by the first four-hour run
+
+An earlier candidate, `3aa1f96`, passed every other check and then ran for four hours. Nothing was
+sent twice, refunded twice or raised an error, but four limits were missed (the figures are under
+Measurements). It was withdrawn. Each cause below was reproduced, and each fix has tests that fail
+without it.
+
+- **Both windows held two backgrounds during a cover change.** A finished background is now kept in
+  24 bits a pixel instead of 32. The pictures are the same, pixel for pixel. `spindle/gui/atmosphere.py`,
+  `tests/test_v100_soak_memory.py`. The price: drawing uses more threads, so a change of cover takes
+  more processor time in total for about two seconds.
+- **Channel Points rows were built and rebuilt while their section was folded.** They exist now only while
+  it is open. Requests of a list are read with three SQL texts instead of one for every length, and
+  requests looked up for the inspector are let go after 64 others. `spindle/gui/points_attention.py`,
+  `spindle/channel_points.py`. Opening the section again with 100 cases takes about 125 ms; with 20, the
+  normal size, about 26 ms.
+- **File names filled Python's table of shared strings.** Paths looked up all day doubled it for good, about
+  1 MB. `spindle/motion/stills.py`, `spindle/local_export.py`, `tests/test_v100_shared_names.py`.
+- **A colour change measured every blocklist rule and every Activity line again.** Opening Settings could
+  hold the window for more than 100 ms beside a busy thread. `spindle/gui/blocklist_settings.py`,
+  `spindle/gui/pages.py`, `tests/test_v100_soak_stall.py`, `tests/test_v100_activity_rows.py`.
+- **A request settled while it was being sent lost the record that it was sent.** If the streamer marked it
+  played or resolved in that moment, or its song was seen playing, the history had an empty outcome for an
+  add that may have landed. No song was sent twice: 192 tests of the old code, and later random runs with
+  thousands of sends, found none. The outcome is now kept, and only the answer to that one attempt can
+  complete it. `spindle/queue_store.py`, `spindle/auto_queue.py`, `tests/test_v100_settled_while_sending.py`.
+- **"Disconnect and delete" and a new Client ID could freeze the window for up to 5 seconds** while a request
+  was being sent. Settings now says that it waits, looks again ten times a second for at most 30 seconds, and
+  acts when the send is over. Nothing is deleted, signed out or switched during a send, as before.
+  `spindle/music_service.py`, `tests/test_v100_wait_for_send.py`.
+- **In Apple Music compatibility mode, points could be refunded on a guess.** A request whose first add was
+  uncertain, sent again and then removed, got its points back although the song may have been added. It now
+  goes to manual review, and the question before Clear Pending says so. `spindle/queue_store.py`,
+  `spindle/channel_points.py`, `tests/test_stage1_rewards.py`.
+- **A row removed in the moment it was made appeared as a small window** and took the focus. Qt shows what a layout
+  was given a moment later, and by then the row was on its own. It could happen to Channel Points rows, the
+  lines on Now, the setup guide, Stats and Studio's rules. They are now hidden first. `spindle/gui/widgets.py`
+  `discard`, `tests/test_v100_parts_taken_out.py`.
+- **A Channel Points choice made with the keyboard sent the keyboard to the logo**, where the next Enter left the
+  page. It stays in the section now. `spindle/gui/points_attention.py`, `tests/test_v100_soak_memory.py`.
+- **A closed Spotify account stayed in memory** until Python's next full clean-up. It is freed at once.
+  `spindle/providers/spotify/account.py`, `tests/test_v100_account_release.py`.
+
+The run's rise of nine handles an hour came mostly from the tool, which kept every account and thread it had
+seen (below).
+
 ## Findings F-01 to F-18
 
 "Verified unchanged" means that the code the finding names did not change between the base and
-`3aa1f96`, and that its tests are still there. It does not mean the finding was tried again live.
+`a236c3f`, and that its tests are still there. It does not mean the finding was tried again live.
 
 | Item | Disposition | Code | Regression tests | Remaining risk |
 | :-- | :-- | :-- | :-- | :-- |
 | F-01 Spotify cover purge | fixed, extended by D-03 | `gui/covers.py` `forget_prefix`; `gui/artwork.py`; `ui.py` `_forget_spotify_artwork` | `test_disconnect_and_delete_removes_spotify_covers_from_every_view_and_cache`, `test_with_the_reader_running_only_the_new_sign_ins_cover_is_drawn` | Fakes only. Owner check with a real sign-in |
 | F-02 Text typed while a request is sent | fixed earlier, tests kept | `gui/now.py` `local_request_text`; `ui.py` `local_done` | `test_text_typed_while_searching_is_kept_when_the_first_request_is_saved`, `test_a_pasted_sr_command_requests_the_song_once` | None known |
 | F-03 Studio at small width | fixed offscreen, extended by D-11; **owner check** | `gui/studio.py` `_columns`, `_fit_head` | `test_status_is_never_clipped`, `test_studio_at_1100_by_700_keeps_status_and_delivery_readable` | No physical display was used |
-| F-04 Memory and latency | fixed further by D-02 and D-15; **long run decides** | `gui/now.py`, `policy.py`, `ui.py` `shutdown` | `test_pruning_never_runs_during_an_attempt`, `test_a_closed_window_is_freed` | Only the four-hour run can speak about growth over time. This report claims no plateau |
+| F-04 Memory and latency | fixed further by D-02 and D-15, and after the first four-hour run; **the next long run decides** | `gui/now.py`, `policy.py`, `ui.py` `shutdown` | `test_pruning_never_runs_during_an_attempt`, `test_a_closed_window_is_freed` | Only the four-hour run can speak about growth over time. This report claims no plateau |
 | F-05 Exact package, real services, real PCs | **owner check**, open | none | none | Nothing has been tried live in Stage 3 |
 | F-06 Refused switch keeps its reason | verified unchanged | `gui/music_settings.py` `_hold_note`, `_still_refused` | `test_a_refused_switch_keeps_its_reason_until_the_state_changes`, `test_refusal_and_disconnect_notes_persist_through_refreshes` | None known |
 | F-07 Bounded Twitch commands | fixed earlier; same file changed for D-06 | `twitch.py` bounded queue | `test_a_slow_search_never_stops_reading_and_replies_keep_their_order`, `test_a_full_queue_drops_the_command_says_so_and_never_answers_it` | Not tried with a real busy chat |
 | F-08 One playback reader | fixed earlier; now starts after the window and stamps the sign-in | `media_monitor.py` `PlaybackMonitor`; `providers/playback_feed.py` | `test_one_playback_read_per_cycle_serves_the_window_and_the_worker`, `test_idle_reads_every_15_seconds_and_active_every_4`, `test_the_player_is_watched_after_the_window_is_up` | Read rate with a real account: owner check |
-| F-09 Deletion and clean-up | storage code verified unchanged; its worker now counts at close, and the lists in memory are emptied too | `queue_store.py` `delete_provider`, `compact`; `music_service.py` `disconnect_and_delete` | `test_the_window_compacts_off_the_interface_thread_and_reports_when_done`, `test_disconnect_and_delete_is_one_step_with_intake_and_delivery` | Not tried with a real sign-in |
+| F-09 Deletion and clean-up | storage code verified unchanged; its worker now counts at close, and the lists in memory are emptied too; a deletion now waits for a send without holding the window | `queue_store.py` `delete_provider`, `compact`; `music_service.py` `disconnect_and_delete` | `test_the_window_compacts_off_the_interface_thread_and_reports_when_done`, `test_disconnect_and_delete_is_one_step_with_intake_and_delivery` | Not tried with a real sign-in |
 | F-10 One Spotify loop across switches | verified unchanged | `media_monitor.py` `_ensure_loop`, `_spotify_loop` | `test_rapid_switches_leave_exactly_one_loop_that_resumes_and_stop_ends_it` | None known |
 | F-11 Nothing claimed while signed out | verified unchanged | `auto_queue.py` `_not_signed_in`, `_wait_for_sign_in` | `test_signed_out_nothing_is_claimed_sent_or_counted_and_it_is_said_once` | None known |
 | F-12 Service named, link back | fixed earlier; **owner check** | `gui/data.py` `safe_link`; `gui/modes.py` `ProviderCredit`; `gui/dialogs.py` `AboutDialog` | `test_only_a_canonical_spotify_track_page_is_built`, `test_every_player_names_the_service_and_links_back_to_the_song` | Look on a real display. Terms are the owner's to review |
@@ -379,6 +425,27 @@ each for the switches (medians), one for the songs and one for the memory.
 | CPU over the 3 seconds after a Spotify song change | 18.1 % | 8.9 % |
 | memory after every page and player was opened once and 20 albums | 127.5 MB | 113.8 MB |
 
+**The first four-hour run.** `3aa1f96`, real speed, 240 minutes, 5,000 blocklist rules, offscreen, with fakes, on
+a quiet PC, on the segment heap. It ended `CORRECT`: 1,677 requests in chat, 511 taken, 329 songs played, 12
+changes of service, 4 deletions. The right column is three runs of the corrected source `ae8d8f4` at four times
+the speed, side by side, with other work on the PC. They are a comparison, not a qualification.
+
+| | Limit | First four-hour run | Corrected, three fast runs |
+| :-- | :-- | :-- | :-- |
+| private memory, highest | 120 MB | 121.7 MB, **missed** | 119.4 / 118.0 / 118.8 MB |
+| private memory, hour 1 to hour 4 | 3 MB | +5.7 MB, **missed** | +3.2, **missed** / +2.9 / +2.5 MB |
+| its slope after hour 1 | look into it above 1.5 MB an hour | 1.6 MB an hour | 0.7 / 0.7 / 0.9 MB an hour |
+| interface delay, 99 in 100 below | 30 ms | 1.0 ms | 4.5 / 4.4 / 4.6 ms |
+| interface delay, longest | 100 ms | 123.6 ms, **missed**, once | 158.6 / 203.0 / 180.6 ms, **missed** |
+| handles, hour 1 to hour 4 | 30 | +27, rising steadily | +2 / +2 / +2 |
+| threads, hour 1 to hour 4 | 2 | 0 | 0 / 0 / 0 |
+| idle CPU, Apple Music | 4 % | 1.3 % | 1.5 / 1.4 / 1.6 % |
+| idle CPU, Spotify | 2 % | 1.8 % | 4.7 / 3.4 / 3.3 %, **missed** |
+
+The long delays of the fast runs fell together with test suites that kept the disk busy: most of the recorded
+ones waited for the database to reach the disk. The margins for memory are thin, and one of three missed.
+So the next real four-hour run decides, and this report does not predict it.
+
 **The four-hour run's tool.** A trial run missed three limits: memory, the longest interface delay and
 idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so the tool was changed on
 23 December 2026. No limit was relaxed. One check counts differently, the first below.
@@ -407,6 +474,12 @@ idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so 
   so memory measured on a plain `python.exe` is not the memory of the package. Each sample also has the
   heap's allocated and committed memory and the step of the Windows timer.
 
+- Changed again on 24 December 2026, after the first four-hour run. The tool no longer keeps closed accounts and
+  ended threads, which were most of the rise in handles. It counts threads from the list of processes, about 9 ms
+  instead of 50, and reads its files without filling Python's table of shared strings. A new table compares threads
+  and handles at the same minute of each hour, for information. When a deletion has to wait for a send, the tool
+  waits with it and then looks for double adds again. No limit, check or step of the plan was removed.
+
 ## Known limits left on purpose
 
 - A theme change holds the window for about half a second.
@@ -421,8 +494,12 @@ idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so 
   The cause was not found.
 - When Twitch answers a chat reply with "too many requests", Spindle waits as long as Twitch says. Chat
   commands behind that reply wait too, `!block` included. In the trials that was about 3 seconds.
-- A change of service can wait up to half a second for a delivery step that is under way, and a deletion up
-  to 5 seconds. This was not seen in the runs.
+- A change of service is refused, with "Wait a moment, then switch", while a request is being sent. A deletion
+  waits for the send for at most 30 seconds; if Spindle is closed in that time, nothing is deleted, and it must be
+  asked for again.
+- Opening a long list of Channel Points cases again, after **Show more** was used, takes longer than before.
+- In Apple Music compatibility mode, which is off by default, a song seen playing in the moment before its add can
+  leave the outcome empty. Its points then go to manual review.
 - The panel in Settings for the service that is not in use keeps the album colours Spindle started with.
 - Songs blocked while Spotify was in use stay in the blocklist after "Disconnect and delete".
 - Setup cannot see that 0.9.0 is open.
