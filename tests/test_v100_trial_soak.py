@@ -4,6 +4,8 @@ import json
 import random
 import subprocess
 import sys
+import threading
+import weakref
 from pathlib import Path
 
 import pytest
@@ -172,6 +174,44 @@ def test_the_step_of_the_windows_timer_is_only_told_when_windows_tells_it(monkey
     assert soak_ui.timer_resolution_ms() is None
 
 
+# ------------------------------------------------------------- what the tool keeps, and the hourly table
+
+def test_an_account_is_looked_at_as_long_as_it_exists_and_not_kept_for_it():
+    sim = stage3_soak.spotify_sim
+    kept, dropped = sim.account()[0], sim.account()[0]
+    accounts = [weakref.ref(kept), weakref.ref(dropped)]
+    assert not stage3_soak.still_connected(accounts)
+    kept._sign_in(threading.Event())
+    assert stage3_soak.still_connected(accounts)            # whatever its place in the list
+    assert stage3_soak.still_connected(accounts[::-1])
+    kept.disconnect()
+    assert not stage3_soak.still_connected(accounts)
+    del dropped
+    assert accounts[1]() is None and not stage3_soak.still_connected(accounts)
+
+
+def counted(value, hours=4):
+    return [{'minute': n / 2, 'handles': value(n / 2)} for n in range(hours * 120)]
+
+
+def test_a_steady_trend_shows_in_every_part_of_the_plan():
+    table = stage3_soak.by_plan_phase(counted(lambda minute: 450 + 9 * int(minute // 60)), 'handles')
+    names = {f'{service} {stage3_soak.spell_at(inside)}' for service in ('apple', 'spotify') for inside in range(30)}
+    assert set(table) == names
+    for entry in table.values():
+        assert [entry[f'change to hour {hour}'] for hour in (2, 3, 4)] == [9, 9, 9]
+        assert entry['hour 1'] == [450] * 3 and entry['hour 4'] == [477] * 3
+        assert 'change to hour 1' not in entry
+
+
+def test_a_burst_or_one_odd_sample_is_told_but_is_no_trend():
+    def value(minute):
+        return 450 + 40 * (205 <= minute < 206) + 3 * (minute % 60 < 1)
+    table = stage3_soak.by_plan_phase(counted(value), 'handles')
+    assert all(entry[f'change to hour {hour}'] == 0 for entry in table.values() for hour in (2, 3, 4))
+    assert table['apple shown']['hour 4'] == [450, 450, 490]
+
+
 # ---------------------------------------------------------------------------------------- a short run
 
 WATCHED = """
@@ -233,6 +273,9 @@ def test_a_sign_in_a_switch_and_a_page_change_never_share_a_pass(tmp_path):
     assert sum(what == 'page' for _, what in passes) > 3
     assert summary['workload']['round_trips'] == summary['workload']['sign_ins'] == 1
     assert not any('switch' in name for name in summary['not_exercised'])
+
+    assert set(summary['threads_and_handles_by_phase']) == {'method', 'threads', 'handles'}
+    assert summary['threads_and_handles_by_phase']['handles']['spotify shown']['hour 1'][0] > 0
 
     # What is kept beside the figures, and how little of it is in memory.
     assert summary['recording']['ticks_in_memory'] == 15_000 and summary['recording']['ticks_not_kept'] == 0

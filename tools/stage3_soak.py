@@ -49,6 +49,9 @@ What is recorded, on disk while the run goes:
 - idle_spells in summary.json: the CPU of each quiet spell after its first 20 s, with the number of times
   the song shown changed in that stretch. The verdict uses the worst spell with the window shown, song
   changes and this tool's own work included.
+- threads_and_handles_by_phase in summary.json: the lowest, middle and highest count of each hour in each part
+  of the plan, and the middle change against the same minutes of the hour before. The target compares two
+  checkpoints; a steady trend, or a count that is only high in one spell, shows here. For information only.
 - the heap the interpreter uses. Spindle.exe asks Windows for the segment heap; a plain python.exe does
   not. To measure on that heap, run this tool with the copy made by tools/segment_heap_python.py, which
   says what to set first.
@@ -86,6 +89,17 @@ and faults of the plan are as many as before. One check counts differently, the 
 - the text of every imported source file (11 MB) used to stay in memory. That was neither the tool's nor
   Spindle's: it comes from running the source tree, and Spindle.exe has no such files. spindle/ui.py drops
   it after its imports, so this tool measures without it and does nothing about it itself.
+
+Changed again on 23 December 2026, after the first four-hour run. No limit, no check and no step of the plan is
+different, and nothing is subtracted:
+- every Spotify account that was signed out used to stay in a list of this tool, with 7 Windows handles each, and
+  every finished checkpoint thread with 2: 9 handles an hour that were the tool's and not Spindle's. The list now
+  refers to the accounts weakly, so it no longer keeps one that Spindle has let go. The look for an account that is
+  still connected after "Disconnect and delete" sees every account that still exists, as before. A checkpoint
+  thread is let go once it has ended; one still running at the end is waited for and reported, as before;
+- threads_and_handles_by_phase is new: that trend was within the limit from checkpoint to checkpoint;
+- the look for a double add is as it was. At 20 times speed it once found an add too many: Spindle had lost the
+  outcome of a request that was marked resolved while it was being sent. That was corrected in Spindle.
 """
 from __future__ import annotations
 
@@ -105,6 +119,7 @@ import sys
 import threading
 import time
 import traceback
+import weakref
 from ctypes import wintypes
 from datetime import datetime, timezone
 from pathlib import Path
@@ -213,6 +228,39 @@ def adds_too_many(service, landed, recorded):
     something was sent twice, or Spindle's record of a send is missing."""
     return [(tid, n, recorded.get((service, tid), 0)) for tid, n in landed.items()
             if n > recorded.get((service, tid), 0)]
+
+
+def still_connected(accounts):
+    """Is one of these accounts (weak references) signed in? One that no longer exists cannot be, and one that
+    anything still uses is still looked at."""
+    return any(account is not None and account.client is not None and account.connection() == 'connected'
+               for account in (ref() for ref in accounts))
+
+
+def by_plan_phase(samples, key):
+    """How samples[key] moved from hour to hour in each part of the plan, which is the same every hour. An
+    hour's figure is [lowest, middle, highest]. The change compares each minute with the same minute of the hour
+    before and tells the middle one, so neither a burst nor one odd sample decides it."""
+    parts = {}
+    for sample in samples:
+        hour, inside = divmod(sample['minute'], 2 * PERIOD)
+        service = 'apple' if inside < PERIOD else 'spotify'
+        hours = parts.setdefault(f'{service} {spell_at(inside % PERIOD)}', {})
+        hours.setdefault(int(hour) + 1, {}).setdefault(int(inside), []).append(sample[key])
+
+    def middle(values):
+        return percentile(sorted(values), 50)
+    out = {}
+    for part, hours in sorted(parts.items()):
+        entry = out[part] = {}
+        for hour, minutes in sorted(hours.items()):
+            values = [value for each in minutes.values() for value in each]
+            entry[f'hour {hour}'] = [min(values), middle(values), max(values)]
+            before = hours.get(hour - 1, {})
+            moved = [middle(minutes[m]) - middle(before[m]) for m in minutes if m in before]
+            if moved:
+                entry[f'change to hour {hour}'] = middle(moved)
+    return out
 
 
 def cpu_seconds():
@@ -503,12 +551,12 @@ def run(args, out: Path, data: Path, record: Record) -> int:
             time.sleep(4.0)                                 # a cover that arrives long after its song
         return answer(method, url, headers, data, params)
     api.handler = handler
-    accounts = []
+    accounts = []                                           # weak references: they are Spindle's to keep or not
 
     def make_account(client_id, on_change):
         account, _ = spotify_sim.account(api=api, client_id=client_id, on_change=on_change)
         account.client.sleep = time.sleep                   # real waits, as in the app
-        accounts.append(account)
+        accounts.append(weakref.ref(account))
         return account
 
     # ---- Apple Music, simulated ----------------------------------------------------------------
@@ -1004,7 +1052,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
     def sign_in_spotify():
         """A new synthetic login before each Spotify period (each Disconnect and delete removed the last)."""
         music.set_client_id(client_ids[stats['deletes'] % len(client_ids)])
-        accounts[-1]._sign_in(threading.Event())
+        music.account._sign_in(threading.Event())
         return signed_in()
 
     plan = {'target': 'apple_music', 'period': 0, 'deleting': False, 'delete_due': 0, 'finishing': False,
@@ -1036,7 +1084,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
                 found = [word for word in SPOTIFY_WORDS if word.encode() in raw]
                 if found:
                     problem(f'{name.name} still holds Spotify text after Disconnect and delete ({len(found)} kinds)')
-        if any(account.client is not None and account.connection() == 'connected' for account in accounts):
+        if still_connected(accounts):
             problem('an account is still connected after Disconnect and delete')
         nothing_of_spotify('Disconnect and delete')
 
@@ -1127,6 +1175,7 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         for point in CHECKPOINTS:
             if now_m >= point and point not in plan['done_checkpoints'] and point <= args.minutes:
                 plan['done_checkpoints'].add(point)
+                checkpoint_threads[:] = [thread for thread in checkpoint_threads if thread.is_alive()]
                 checkpoint_threads.append(threading.Thread(target=take_checkpoint, args=(point,), daemon=True))
                 checkpoint_threads[-1].start()
         if plan['deleting']:
@@ -1298,6 +1347,8 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         elif text.strip():
             problem(f'{name} was not blanked when Spindle closed')
     samples_file.close()
+    with (out / 'samples.jsonl').open(encoding='utf-8') as lines:       # without the start, end and checkpoints
+        whole = [sample for sample in map(json.loads, lines) if not sample['label']]
 
     stamps, phases = record.read_back()
     late, corrected, missed = lateness(stamps)
@@ -1385,6 +1436,9 @@ def run(args, out: Path, data: Path, record: Record) -> int:
         'correctness': correctness, 'targets': targets, 'gpu': 'not measured: offscreen rendering uses no GPU',
         'private_mb': {'samples': len(private), 'median': percentile(private, 50),
                        'peak': private[-1] if private else None},
+        'threads_and_handles_by_phase': {'method': 'for each hour [lowest, middle, highest]; the change is the middle '
+                                                   'one against the same minutes of the hour before; report only',
+                                         **{key: by_plan_phase(whole, key) for key in ('threads', 'handles')}},
         'requests_by_state': states, 'redemptions_by_state': ledger,
         'interface_late_ms': {
             'method': 'gap between ticks minus 20 ms; corrected adds back the ticks a stall swallowed',
