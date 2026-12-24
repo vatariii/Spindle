@@ -535,6 +535,9 @@ class Field(QWidget):
             self._overlay = QPixmap.fromImage(overlay)
         else:
             self._static = self._composite(self._frame, overlay)
+            # Nothing shines through the finished image, so it is kept without its fourth byte: the same
+            # pixels in 3 MB instead of 4. During a fade every open window keeps two of them.
+            self._static.convertTo(QImage.Format.Format_RGB888)
         self._key = (self.size().toTuple(), self.devicePixelRatioF(), atmos.generation, self.mode)
         self._unplaced = not self.isVisible()
         self._sync_timer()
