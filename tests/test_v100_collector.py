@@ -200,10 +200,18 @@ def test_spindle_leaves_the_collector_no_qt_object(qapp, tmp_path):
             stage.show(surface)
             stage.leave()
         return run
+    def points_cases():
+        stage.show('studio-points')
+        section = win.studio_page.points_attention
+        section.collapse()                  # its rows go
+        section.expand()                    # and are made again
+        made.append(len(section.rows))
+        stage.leave()
+    made = []
     actions = {'rules': rules_again, 'provider choice': providers_again, 'compact players': compact_again,
                **{name: closed(name) for name in ('studio-points', 'now-guide-twitch', 'dialog-confirm', 'dialog-about',
                                                   'dialog-support', 'dialog-error', 'menu', 'menu-player')}}
-    actions['points cases'] = win.studio_page.points_attention._rebuild
+    actions['points cases'] = points_cases
     actions['closing'] = win.shutdown
     left = {}
     try:
@@ -218,4 +226,5 @@ def test_spindle_leaves_the_collector_no_qt_object(qapp, tmp_path):
     finally:
         stage.close()
         qapp.setFont(font)
+    assert made and made[0] > 0
     assert {name: found for name, found in left.items() if found} == {}
