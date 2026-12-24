@@ -8,6 +8,7 @@ from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QImage, QRegion
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 
+from spindle import channel_points as cp
 from spindle.channel_points import Redemption
 from spindle.gui import points_attention, theme
 from tests.test_gui_shell import pump, window  # noqa: F401  (the shared window fixture)
@@ -202,3 +203,39 @@ def test_a_choice_being_saved_closes_only_its_own_row(qapp, window, section, mon
     section.dismiss(section.rows[1].row)
     assert shown_keys(section) == keys and section.rows[0] is first
     assert [row.buttons['dismiss'].isEnabled() for row in section.rows] == [True, False, True]
+
+
+# ------------------------------------------------------------------ the points of a list of requests
+
+class Texts:
+    """Stands in for the store's connection and notes the SQL texts it is given."""
+
+    def __init__(self, conn):
+        self.conn, self.seen = conn, []
+
+    def execute(self, sql, params=()):
+        self.seen.append(sql)
+        assert len(params) <= 500
+        return self.conn.execute(sql, params)
+
+
+def test_the_points_of_any_list_are_read_with_a_few_sql_texts(window, monkeypatch):  # noqa: F811
+    """Python keeps every text it is given, with what SQLite made of it, up to 128 of them."""
+    store, ledger = window.store, window.points.ledger
+    for n in range(1, 701):
+        store.conn.execute('INSERT INTO reward_redemptions (broadcaster_id, reward_id, redemption_id, request_id, '
+                           "intake, points, created_at, updated_at) VALUES ('b','r',?,?,'admitted','awaiting','','')",
+                           (f'red-{n}', n * 2))
+    store.conn.commit()
+    texts = Texts(store.conn)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, 'conn', texts)
+        for count in (*range(1, 140), 498, 499, 500, 501, 640, 1000, 1200):
+            found = ledger.for_requests(range(1, count + 1))
+            assert sorted(found) == [n for n in range(1, count + 1) if n % 2 == 0]
+            assert all(item.request_id == n and item.redemption_id == f'red-{n // 2}' for n, item in found.items())
+        assert len(set(texts.seen)) <= 3
+        texts.seen.clear()
+        assert ledger.for_requests([]) == {} and ledger.for_requests([None]) == {} and texts.seen == []
+        ledger.for_requests(range(cp.BATCH))
+        assert len(texts.seen) == 1                         # still one read for a whole list

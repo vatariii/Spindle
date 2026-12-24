@@ -127,6 +127,7 @@ _INDEXES = (
 _NOT_PLACED_OUTCOMES = ('not_sent', 'rejected', 'unavailable')
 
 BATCH = 500                 # request ids per SELECT in for_requests (well under SQLite's limit)
+LIST_LENGTHS = (32, 128, BATCH)     # the only lengths its list of ids has in the SQL text
 ATTENTION_PAGE = 20         # attention rows per page
 MAX_ATTENTION_PAGE = 200
 # What the streamer should know about (table r = reward_redemptions, s = song_requests).
@@ -373,6 +374,10 @@ class RedemptionLedger:
         found = {}
         for start in range(0, len(ids), BATCH):
             chunk = ids[start:start + BATCH]
+            # Python keeps the last 128 SQL texts it was given, each with what SQLite made of it. A text for
+            # every number of ids took 1 to 6 MB, so the last id is repeated up to one of a few lengths: an
+            # id named twice in IN (...) finds its row once.
+            chunk += chunk[-1:] * (next(n for n in LIST_LENGTHS if n >= len(chunk)) - len(chunk))
             marks = ','.join('?' * len(chunk))
             with self.store.lock:
                 rows = self.store.conn.execute(
