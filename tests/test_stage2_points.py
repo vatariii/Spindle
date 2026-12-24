@@ -452,6 +452,7 @@ def test_the_section_is_hidden_while_off_and_nothing_needs_attention(qapp, windo
     window.points.reconcile()
     window.points_feed.reload()
     assert not section.isHidden()                                # off, but something needs a look
+    section.expand()
     assert 'off' in section.state.text() and len(section.rows) == 1
 
 
@@ -462,6 +463,7 @@ def test_a_case_offers_valid_choices_and_refund_is_confirmed_first(qapp, window,
     window.store.owner_mark_played(rid)
     window.points.reconcile()
     section = studio(window, qapp)
+    section.expand()
     (case,) = section.rows
     assert set(case.buttons) == {'refund', 'fulfil', 'leave'}
     assert case.buttons['refund'].accessibleName() == 'Refund 500 points to @fan'
@@ -489,6 +491,7 @@ def test_complete_says_it_is_not_a_delivery_confirmation(qapp, window, monkeypat
     section = studio(window, qapp)
     details = []
     monkeypatch.setattr(window, 'confirm', lambda title, body, confirm, detail='': details.append(detail) or False)
+    section.expand()
     section.rows[0].buttons['fulfil'].click()
     assert 'does not tell Spindle the song was placed' in details[0]
 
@@ -506,6 +509,7 @@ def test_a_dialog_that_went_stale_while_open_changes_nothing(qapp, window, monke
         window.points.ledger.note(k, 'Changed while the dialog was open.')
         return True
     monkeypatch.setattr(window, 'confirm', meanwhile)
+    section.expand()
     section.rows[0].buttons['fulfil'].click()
     assert wait_for(qapp, lambda: not section._busy)
     assert window.points.ledger.get(k).points == 'manual_review'
@@ -521,6 +525,7 @@ def test_an_external_case_only_links_to_twitch_on_a_click(qapp, window, monkeypa
     opened = []
     monkeypatch.setattr(points_attention, 'open_url', opened.append)
     section = studio(window, qapp)
+    section.expand()
     (case,) = section.rows
     assert set(case.buttons) == {'dismiss', 'twitch'} and opened == []
     case.buttons['twitch'].click()
@@ -554,6 +559,8 @@ def test_painting_reads_nothing_from_the_ledger(qapp, window):
     section = studio(window, qapp)
     window.studio_page.select_request(rid)
     pump(qapp)
+    section.expand()                                             # its rows are painted too
+    assert len(section.rows) == 1
     with Statements(window.store.conn) as trace:
         section.grab()
         window.studio_page.inspector.grab()
@@ -566,6 +573,7 @@ def test_ledger_changes_reach_the_section_coalesced(qapp, window):
     window.settings.channel_points_enabled = True
     connected(window)
     section = studio(window, qapp)
+    section.expand()
     reloads = []
     window.points_feed.updated.connect(lambda: reloads.append(1))
     ids = [paid(window, SONGS[i], f'burst-{i}') for i in range(3)]

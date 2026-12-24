@@ -25,6 +25,7 @@ from .widgets import Panel, button, clear_scroll, flow_row, hbox, plain_tip, tex
 
 RELOAD_MS = 150             # changes that arrive together are read once
 PAGE = 20                   # attention cases shown at first; "Show more" adds a page
+EXTRA = 64                  # requests looked up only because an inspector asked for them
 
 
 def open_url(url: str) -> None:
@@ -62,7 +63,7 @@ class PointsFeed(QObject):
         self.limit = PAGE
         self.loaded = False
         self._asked = set()         # request ids looked up (found or not)
-        self._extra = set()         # ids an inspector asked for that are not in the lists
+        self._extra = {}            # ids an inspector asked for that were not in the lists, last asked last
         self._timer = QTimer(self, singleShot=True, interval=RELOAD_MS)
         self._timer.timeout.connect(self.reload)
         self._poke.connect(self._timer.start)
@@ -119,8 +120,14 @@ class PointsFeed(QObject):
         Channel Points. A request not looked up yet is fetched in the next reload (never here)."""
         if request_id is None:
             return None
-        if request_id not in self._asked:
-            self._extra.add(request_id)
+        known = request_id in self._asked
+        if not known or request_id in self._extra:
+            # Asked again at every change while it is on show, so only one long out of sight is let go.
+            self._extra.pop(request_id, None)
+            self._extra[request_id] = None
+            if len(self._extra) > EXTRA:
+                del self._extra[next(iter(self._extra))]
+        if not known:
             self.schedule()
             return None
         row = self.by_request.get(request_id)
@@ -254,7 +261,8 @@ class PointsAttention(Panel):
     """Studio's Channel Points section: redemptions that need the streamer, with or without a
     request. Hidden while Channel Points are off and nothing needs attention. Folded it is one line
     (the count, and Show); shown, it takes the place of ``companion`` (the Inspector) so even the
-    smallest window keeps whole lines, and selecting a request brings the Inspector back."""
+    smallest window keeps whole lines, and selecting a request brings the Inspector back. Only while it
+    is shown does it have rows: each takes about 140 KB, and folded nobody can see them."""
 
     decided = Signal(object)        # the Decision, once saved (or refused)
 
@@ -320,12 +328,16 @@ class PointsAttention(Panel):
     def expand(self):
         if not self.expanded:
             self.expanded = True
+            self.render()                   # the rows, made now
             self._fold()
 
     def collapse(self):
         if self.expanded:
             self.expanded = False
-            self._fold()
+            self._fold()                    # first: the keyboard leaves a row before the row goes
+            self._drop(self.rows)
+            self.rows = []
+            self._shown = None
 
     def _fold(self):
         open_ = self.expanded
@@ -396,20 +408,36 @@ class PointsAttention(Panel):
         self.count.setAccessibleName(f'Channel Points: {words}')
         shown = (feed.identity, tuple((r.key, r.version, present) for r, present in feed.items),
                  frozenset(self._busy))
-        if shown != self._shown:
+        if self.expanded and shown != self._shown:
             self._shown = shown
             self._rebuild()
         self.scroll.setVisible(bool(feed.items))
         self.more.setVisible(feed.total > len(feed.items))
 
-    def _rebuild(self):
-        for row in self.rows:
+    @staticmethod
+    def _drop(rows):
+        for row in rows:
             row.setParent(None)
             row.deleteLater()
-        self.rows = []
-        for item, present in self.feed.items:
-            status = points_status(item, self.feed.identity, request_present=present)
+
+    def _rebuild(self):
+        """The rows of the list. One that shows the same as before stays, down to the first new one; from
+        there all are made again, as Tab and a screen reader follow the order the rows were made in."""
+        identity = self.feed.identity
+        wanted = [(item, present, (identity, item.key, item.version, present, item.key in self._busy))
+                  for item, present in self.feed.items]
+        before = {row.shows: row for row in self.rows}
+        kept = []
+        for _item, _present, shows in wanted:
+            if shows not in before:
+                break
+            kept.append(before[shows])
+        self._drop(row for row in self.rows if row not in kept)
+        self.rows = kept
+        for item, present, shows in wanted[len(kept):]:
+            status = points_status(item, identity, request_present=present)
             case = CaseRow(self, item, present, status, busy=item.key in self._busy)
+            case.shows = shows
             self.case_box.insertWidget(self.case_box.count() - 1, case)
             self.rows.append(case)
 

@@ -682,6 +682,7 @@ def test_disconnecting_takes_refund_and_complete_off_the_screen(desk, monkeypatc
     w = desk
     w.ask()
     section = studio(w.window, w.qapp)
+    section.expand()
     assert set(section.rows[0].buttons) == {'refund', 'fulfil', 'leave'}
     w.window._disconnect_twitch()
     assert wait_for(w.qapp, lambda: set(section.rows[0].buttons) == {'leave', 'twitch'})
@@ -694,6 +695,7 @@ def test_a_dropped_connection_shows_in_studio_while_the_client_keeps_trying(desk
     w = desk
     w.ask()
     section = studio(w.window, w.qapp)
+    section.expand()
     ended = in_thread(lambda: w.points.session_ended(w.window.twitch))          # as the client's own thread does
     ended.join(WAIT)
     assert wait_for(w.qapp, lambda: set(section.rows[0].buttons) == {'leave', 'twitch'})
@@ -704,6 +706,7 @@ def test_confirming_after_twitch_disconnected_changes_nothing_and_says_so(desk, 
     w = desk
     w.ask()
     section = studio(w.window, w.qapp)
+    section.expand()
     before = row(w)
 
     def confirm(*a, **kw):                                                      # the dialog is open meanwhile
@@ -720,6 +723,7 @@ def test_clicking_again_while_it_asks_or_saves_does_nothing_more(desk, monkeypat
     w = desk
     w.ask()
     section = studio(w.window, w.qapp)
+    section.expand()
     asked, item = [], section.rows[0].row
 
     def confirm(*a, **kw):
@@ -1012,6 +1016,7 @@ def test_dismiss_here_in_studio_asks_nothing_and_sends_nothing(desk, monkeypatch
     monkeypatch.setattr(points_attention, 'open_url', lambda url: pytest.fail('opened Twitch without a click'))
     monkeypatch.setattr(w.window, 'confirm', lambda *a, **k: pytest.fail('nothing to confirm'))
     section = studio(w.window, w.qapp)
+    section.expand()
     (case,) = section.rows
     assert set(case.buttons) == {'dismiss', 'twitch'}
     button = case.buttons['dismiss']
