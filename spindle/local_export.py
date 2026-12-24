@@ -411,7 +411,7 @@ def folder_problem(folder: str, private_dirs=()) -> str:
             return 'The folder is no longer there. Choose it again, or create it first.'
         except OSError:
             return 'Windows would not let Spindle look at that folder.'
-        if os.path.islink(current) or _is_link(st):
+        if _is_link(st):
             if _cloud_synced(current, st):
                 return ('That folder is, or is inside, a cloud-synced folder such as OneDrive, which Spindle does '
                         f'not write to. Choose or create a plain folder that is not synced, such as {PLAIN_FOLDER}.')

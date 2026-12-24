@@ -21,9 +21,9 @@ import re
 from dataclasses import dataclass
 
 from PySide6.QtCore import (QAbstractListModel, QEvent, QItemSelection, QItemSelectionModel, QModelIndex, QObject,
-                            QPoint, Qt, QThread, QTimer, Signal)
+                            QPoint, QSize, Qt, QThread, QTimer, Signal)
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QAbstractItemView, QLineEdit, QListView, QMenu, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QAbstractScrollArea, QLineEdit, QListView, QMenu, QWidget
 
 from . import fonts
 from .widgets import Segmented, button, hbox, plain_tip, text, vbox
@@ -212,6 +212,27 @@ def _count_runs(old, new) -> int:
     return runs
 
 
+class RuleView(QListView):
+    """The list of rules. Qt lays every row out again after any change of stylesheet, and asks the model
+    (Python) about each one: with 5,000 rules, more than 100 ms when another thread is busy. Album colours
+    change no size, so a layout that still fits is kept and only drawn again."""
+
+    def event(self, e):
+        if e.type() == QEvent.Type.StyleChange and self._still_fits():
+            self.viewport().update()
+            return QAbstractScrollArea.event(self, e)       # all but QAbstractItemView's layout of every row
+        return super().event(e)
+
+    def _still_fits(self) -> bool:
+        """Every row is as large as the last one (setUniformItemSizes): the rows laid out are exactly as many,
+        as high and as wide as they would be now. Compared with what Qt laid out, not with a remembered size."""
+        rows = self.model().rowCount() if self.model() is not None else 0
+        if not rows:
+            return False
+        row = self.sizeHintForIndex(self.model().index(rows - 1, 0))
+        return self.contentsSize() == QSize(row.width(), row.height() * rows)
+
+
 class _Watcher(QObject):
     """Carries 'the blocklist changed' from any thread to the interface thread, and notices when
     the list's box is shown."""
@@ -300,7 +321,7 @@ class BlocklistSection:
         col.addLayout(counts_row)
 
         self.model = RuleModel()
-        self.view = QListView()
+        self.view = RuleView()
         self.view.setModel(self.model)
         self.view.setAccessibleName('Blocked artists, songs and viewers')
         self.view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)

@@ -33,8 +33,10 @@ import re
 import threading
 import time
 import unicodedata
+from collections import Counter
 from copy import copy
 from dataclasses import asdict, dataclass, field
+from operator import attrgetter
 from pathlib import Path
 
 from .settings import data_dir, write_atomically
@@ -240,8 +242,11 @@ class Blocklist:
             return self.revision, [copy(r) for r in self._rules]
 
     def counts(self) -> dict:
+        """Rules of each kind. Asked at every redraw of Studio: each rule is read once, without a step of
+        Python for each, where a busy thread could cut in."""
         with self._lock:
-            return {kind: sum(r.kind == kind for r in self._rules) for kind in KINDS}
+            found = Counter(map(attrgetter('kind'), self._rules))
+        return {kind: found[kind] for kind in KINDS}
 
     def search(self, text: str) -> list[Rule]:
         """Rules whose label or reason contains ``text`` (for finding a rule, never for matching)."""

@@ -265,7 +265,8 @@ class ExportSection:
             self._loading = False
         export = self.feed.export
         folder = export.folder()
-        problem = export.folder_problem(prefs.export_folder) if prefs.export_folder else ''
+        # Asked again only for the reason: each look costs a question to Windows for every folder on the way.
+        problem = export.folder_problem(prefs.export_folder) if folder is None and prefs.export_folder else ''
         self.folder_label.setText(str(folder) if folder is not None else (problem or 'No folder chosen yet.'))
         self.folder_label.setAccessibleName(f'Export folder: {self.folder_label.text()}')
         self.copy_button.setEnabled(folder is not None)
