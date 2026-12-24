@@ -1,4 +1,5 @@
-"""1.0.0 long run, stalls: a colour change does not lay out every blocklist rule again.
+"""1.0.0 long run, stalls: a colour change does not lay out every blocklist rule again, and counting the
+rules reads each one once.
 
 Offscreen, in a throwaway profile, with invented rules. Nothing reaches the network, Spotify or
 Windows Credential Manager.
@@ -146,3 +147,25 @@ def test_the_rules_follow_a_contrast_theme(rules, window, qapp, name):  # noqa: 
         view.doItemsLayout()
         pump(qapp)
         assert drawn(view) == after
+
+
+# ----------------------------------------------------------------------------------- how many are blocked
+
+def test_counting_the_rules_reads_each_one_once(tmp_path):
+    """Studio says how many are blocked each time it is redrawn, and so twice in Disconnect and delete."""
+    from spindle.policy import Blocklist
+    read = []
+
+    class Kind:
+        def __init__(self, kind):
+            self._kind = kind
+
+        @property
+        def kind(self):
+            read.append(self._kind)
+            return self._kind
+    blocklist = Blocklist(tmp_path / 'blocklist.json')
+    assert blocklist.counts() == {'artist': 0, 'song': 0, 'viewer': 0}
+    blocklist._rules = [Kind(kind) for kind in ('viewer', 'artist', 'artist')]
+    assert list(blocklist.counts().items()) == [('artist', 2), ('song', 0), ('viewer', 1)]
+    assert len(read) == 3
