@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import threading
+import weakref
 import webbrowser
 from typing import Callable, Optional
 
@@ -68,8 +69,15 @@ class SpotifyAccount:
         self.auth = Auth(client_id, self.redirect_uri, self.transport, self.store, open_browser=open_browser,
                          pause=pause)
         self.client = SpotifyClient(self.auth, self.transport, pause=pause)
-        self.provider = SpotifyProvider(self.client, self.connection)
-        self.covers = SpotifyCovers(self.provider.image, wait_hint=self._cover_wait)
+        # The parts must not refer back to the account: in such a circle an account that was closed and
+        # replaced (a new Client ID) kept its locks and thread until Python's next full collection.
+        me = weakref.ref(self)
+
+        def connection() -> str:
+            account = me()
+            return 'signed_out' if account is None else account.connection()
+        self.provider = SpotifyProvider(self.client, connection)
+        self.covers = SpotifyCovers(self.provider.image, wait_hint=pause.remaining)
         self.on_change = on_change or (lambda: None)
         self._wait = wait
         self._lock = threading.Lock()
@@ -172,10 +180,6 @@ class SpotifyAccount:
         self.last_message = result.message
         self._changed()
         return result
-
-    def _cover_wait(self) -> float:
-        pause = getattr(self.client, 'pause', None)
-        return pause.remaining() if pause is not None else 0.0
 
     def close(self) -> None:
         """Stop the cover thread and close the HTTP connections. A request already on its way
