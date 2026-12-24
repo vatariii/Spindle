@@ -724,6 +724,14 @@ class QueueStore:
         status, phase = expect
         return ' AND status=? AND delivery_phase=?', [status, phase]
 
+    # Settled while its add is still on its way (or never answered): the request may be in the player, so it
+    # says "uncertain" from then on. It keeps its attempt token, which only the answer to that add can still
+    # use (record_late_answer). Every write that could send it again needs a request that is still live.
+    _SETTLED = ("delivery_outcome=CASE {} WHEN delivery_phase IN ('add_in_flight','quarantined') "
+                "AND delivery_outcome='' THEN 'uncertain' ELSE delivery_outcome END, "
+                "attempt_token=CASE WHEN delivery_phase='add_in_flight' AND delivery_outcome='' "
+                "THEN attempt_token ELSE '' END, ")
+
     def owner_mark_played(self, request_id: int, expect=None) -> bool:
         """The streamer says the song played. Recorded as their decision, not as Spindle's proof."""
         extra, params = self._expect(expect)
@@ -731,8 +739,8 @@ class QueueStore:
             # A request Spindle had already confirmed in Playing Next keeps that confirmation
             # (rows from 0.7.0 carry it only in their 'verified' phase).
             cur = self.conn.execute(
-                f"UPDATE song_requests SET status='played', delivery_phase='owner_played', attempt_token='', "
-                f"delivery_outcome=CASE WHEN delivery_phase='verified' THEN 'confirmed' ELSE delivery_outcome END, "
+                f"UPDATE song_requests SET status='played', delivery_phase='owner_played', "
+                + self._SETTLED.format("WHEN delivery_phase='verified' THEN 'confirmed'") +
                 f"last_reason='Marked played by the streamer.', updated_at=? "
                 f"WHERE id=? AND status IN {_ACTIVE} AND delivery_phase NOT IN ('claimed')" + extra,
                 [utcnow().isoformat(), request_id, *params])
@@ -758,11 +766,25 @@ class QueueStore:
         extra, params = self._expect(expect)
         with self.lock:
             cur = self.conn.execute(
-                "UPDATE song_requests SET status='removed', delivery_phase='owner_resolved', attempt_token='', "
-                "last_reason=?, updated_at=? "
+                "UPDATE song_requests SET status='removed', delivery_phase='owner_resolved', "
+                + self._SETTLED.format('') + "last_reason=?, updated_at=? "
                 "WHERE id=? AND status='verifying' AND delivery_phase IN ('add_in_flight','quarantined')" + extra,
                 [f'Marked resolved by the streamer. Spindle stopped tracking it; nothing was cancelled in '
                  f'{provider_name}.'[:500], utcnow().isoformat(), request_id, *params])
+            self.conn.commit()
+            return cur.rowcount > 0
+
+    def record_late_answer(self, request_id: int, token: str, outcome: str) -> bool:
+        """The answer to an add that was still on its way when the streamer settled the request. Only what
+        became of the add is kept, for the history: the request stays as the streamer left it, and a
+        settled request is never sent again. ``token``: the attempt that was answered."""
+        if outcome not in ('confirmed', 'accepted', 'not_sent', 'rejected', 'unavailable'):
+            raise ValueError(outcome)
+        with self.lock:
+            cur = self.conn.execute(
+                "UPDATE song_requests SET delivery_outcome=?, attempt_token='' "
+                "WHERE id=? AND delivery_phase IN ('owner_played','owner_resolved') AND attempt_token=? "
+                "AND attempt_token<>''", (outcome, request_id, token))
             self.conn.commit()
             return cur.rowcount > 0
 
