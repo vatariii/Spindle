@@ -78,10 +78,39 @@ def drain(until, timeout=10.0) -> bool:
         look = QTimer(interval=2)
         look.timeout.connect(lambda: until() and loop.quit())
         look.start()
-        QTimer.singleShot(int(left * 1000) + 1, loop, loop.quit)
+        # A timer of its own, stopped with the wait. One left running comes due during a later test, and
+        # hundreds of them keep that test's own timers waiting for seconds.
+        give_up = QTimer(singleShot=True, interval=int(left * 1000) + 1)
+        give_up.timeout.connect(loop.quit)
+        give_up.start()
         loop.exec()
         look.stop()
+        give_up.stop()
     return True
+
+
+def test_a_finished_wait_leaves_no_timer_running(qapp):
+    from PySide6.QtCore import QEvent, QObject, QTimer
+    late = []
+
+    class Watch(QObject):
+        def eventFilter(self, item, event):
+            if event.type() == QEvent.Type.Timer and isinstance(item, QTimer) and 100 < item.interval() <= 301:
+                late.append(item.interval())
+            return False
+    for _ in range(20):
+        looks = []
+        assert drain(lambda: looks.append(1) or len(looks) > 1, timeout=0.3)
+    watch = Watch()
+    qapp.installEventFilter(watch)
+    try:
+        end = time.monotonic() + 0.6
+        while time.monotonic() < end:
+            qapp.processEvents()
+            time.sleep(0.005)
+    finally:
+        qapp.removeEventFilter(watch)
+    assert late == []
 
 
 def flush(w):
