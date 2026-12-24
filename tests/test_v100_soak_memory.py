@@ -159,6 +159,30 @@ def test_the_rows_go_too_when_the_section_does(qapp, window, section):  # noqa: 
     assert section.isHidden() and not section.expanded and section.rows == [] and left_over(section) == []
 
 
+def test_folding_takes_the_keyboard_out_of_a_row_before_the_row_goes(qapp, window, section):  # noqa: F811
+    """The table folds it when a request is selected. A row that went with the keyboard in it would hand it to
+    the next row, and so on down the list, each read out by a screen reader."""
+    window.show()
+    window.activateWindow()
+    cases(window, range(3))
+    section.expand()
+    pump(qapp)
+    button = section.rows[1].buttons['twitch']
+    button.setFocus()
+    assert QApplication.focusWidget() is button
+    moves = []
+
+    def note(_old, new):
+        moves.append(new)
+    qapp.focusChanged.connect(note)
+    try:
+        section.collapse()
+    finally:
+        qapp.focusChanged.disconnect(note)
+    assert len(moves) == 1 and moves[0] is QApplication.focusWidget()
+    assert moves[0].isVisible() and moves[0].window() is window
+
+
 def test_an_unchanged_row_stays_and_keeps_the_keyboard(qapp, window, section):  # noqa: F811
     window.show()
     window.activateWindow()
