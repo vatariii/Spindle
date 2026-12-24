@@ -157,3 +157,17 @@ def test_rule_summary_names_roles_live_gate_and_blocklist(qapp, window):
     assert 'Subscribers' not in rows
     assert rows['Only while live'] == 'not known yet: viewers are refused'
     assert rows['Blocked'] == '1 artist'
+
+
+def test_clear_waiting_never_says_unsent_of_a_request_sent_again(qapp, window, monkeypatch):
+    """Its first add was uncertain, so the song may be in Apple Music already."""
+    ids = [add(window, t, f'v{i}') for i, t in enumerate(SONGS[:2])]
+    token = window.store.claim(ids[0], 'uia2')
+    assert window.store.mark_add_in_flight(ids[0], token, [])
+    assert window.store.mark_uncertain(ids[0], token, 'timed out')
+    assert window.store.quarantine(ids[0], 'could not tell')
+    assert window.store.retry_uncertain(ids[0], acknowledge_duplicate_risk=True)
+    said = []
+    monkeypatch.setattr(window, 'confirm', lambda title, body, *a, **k: said.append(body) and False)
+    window.clear_waiting()
+    assert 'not been sent' not in said[0] and '1 may already be in Apple Music from an earlier try' in said[0]

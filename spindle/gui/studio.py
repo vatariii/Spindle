@@ -16,8 +16,8 @@ from .data import action_text, duration_text, player_of
 from .points_attention import PointsAttention, RequestPointsLine
 from .theme import TEXT
 from .thread import ACTION_LABELS, VIEW_ROLE, RequestModel, request_menu, spoken, status_tone
-from .widgets import (ElidedLabel, Panel, Progress, Segmented, SignalLine, button, clear_scroll, flow_row, hbox,
-                      plain_tip, rule, text, tone_color, vbox)
+from .widgets import (ElidedLabel, Panel, Progress, Segmented, SignalLine, button, clear_scroll, discard, flow_row,
+                      hbox, plain_tip, rule, text, tone_color, vbox)
 
 COLUMNS = (('#', 34), ('Song', -1), ('Requested by', 150), ('Length', 64), ('Status', 230), ('More', 30))
 STATUS_ICON = {'next': 'check', 'look': 'retry', 'checking': 'retry', 'placing': 'delivery'}
@@ -1547,8 +1547,7 @@ class StudioPage(QWidget):
             item = self.rules.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                widget.setParent(None)
-                widget.deleteLater()
+                discard(widget)
         for name, value in rules:
             row = QWidget()
             line = hbox(row)

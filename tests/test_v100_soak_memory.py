@@ -219,6 +219,46 @@ def test_tab_and_a_screen_reader_go_down_the_list_after_a_change_in_the_middle(q
     assert order == [b for row in section.rows for b in row.buttons.values()]
 
 
+@pytest.mark.parametrize('saved', [True, False])
+def test_a_choice_made_with_the_keyboard_keeps_it_in_the_section(qapp, window, section, monkeypatch, saved):  # noqa: F811
+    """The row is made again while its choice is saved. The keyboard went to the first control of the window
+    ('go to Now'), where the next Enter would have left the page."""
+    window.show()
+    window.activateWindow()
+    keys = cases(window, range(3))
+    section.expand()
+    pump(qapp)
+    work = []
+    monkeypatch.setattr(points_attention, 'start_worker', lambda _ctx, body, _name: work.append(body))
+    section.rows[1].buttons['dismiss'].setFocus()
+    section.rows[1].buttons['dismiss'].click()
+    assert section.toggle_button.hasFocus()             # its own buttons are off while it is saved
+    if saved:
+        work[0]()
+        pump(qapp)
+        window.points_feed.reload()
+        assert shown_keys(section) == [keys[0], keys[2]]
+    assert section.toggle_button.hasFocus()
+
+
+def test_a_row_made_again_gives_the_keyboard_back_to_the_same_button(qapp, window, section):  # noqa: F811
+    window.show()
+    window.activateWindow()
+    keys = cases(window, range(3))
+    section.expand()
+    pump(qapp)
+    old = section.rows[1]
+    old.buttons['twitch'].setFocus()
+    window.points.ledger.note(keys[1], 'Something new about it.')
+    window.points_feed.reload()
+    assert section.rows[1] is not old and section.rows[1].buttons['twitch'].hasFocus()
+    window.request_edit.setFocus() if hasattr(window, 'request_edit') else section.toggle_button.setFocus()
+    before = QApplication.focusWidget()
+    window.points.ledger.note(keys[1], 'And more.')
+    window.points_feed.reload()
+    assert QApplication.focusWidget() is before         # and never takes it from elsewhere
+
+
 def test_a_choice_being_saved_closes_only_its_own_row(qapp, window, section, monkeypatch):  # noqa: F811
     keys = cases(window, range(3))
     section.expand()

@@ -22,10 +22,12 @@ from test_v090_corrections import CLIENT_A, CLIENT_B, resign, window  # noqa: E4
 
 @pytest.fixture
 def no_collection():
+    was = gc.isenabled()                    # off for the whole test process: see conftest
     gc.collect()
     gc.disable()
     yield
-    gc.enable()
+    if was:
+        gc.enable()
 
 
 def until(true, seconds=5.0):

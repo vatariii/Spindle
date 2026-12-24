@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QPushButton, QSizePolicy, QWidget
 
 from . import fonts, icons, theme
 from .atmosphere import qcolor
-from .widgets import Badge, IconButton, Panel, button, flow_row, hbox, plain_tip, text, tone_color, vbox
+from .widgets import Badge, IconButton, Panel, button, discard, flow_row, hbox, plain_tip, text, tone_color, vbox
 
 TWITCH_CONSOLE_URL = 'https://dev.twitch.tv/console/apps'
 TWITCH_CONSOLE_TEXT = 'dev.twitch.tv/console/apps'
@@ -461,8 +461,7 @@ class GuideCard(Panel):
         body = QWidget()
         index = self.col.indexOf(old)
         self.col.insertWidget(index, body)
-        old.setParent(None)
-        old.deleteLater()
+        discard(old)
         self.bodies[key] = body
         col = vbox(body, (38, 0, 0, 8), 8)
         detail = text(step.detail, 'small', 'muted', wrap=True)

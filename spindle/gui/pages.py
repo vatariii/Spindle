@@ -10,7 +10,7 @@ from . import data as requests_data, fonts, icons, theme
 from .atmosphere import qcolor
 from .now import ACTIVITY_ICONS, friendly
 from .theme import TEXT
-from .widgets import Panel, Segmented, button, hbox, rule, text, tone_color, vbox
+from .widgets import Panel, Segmented, button, discard, hbox, rule, text, tone_color, vbox
 
 ROLE = Qt.ItemDataRole.UserRole + 7
 
@@ -421,8 +421,7 @@ class StatsPage(QWidget):
         if providers != self._providers:
             self._providers = providers
             if self.provider_choice is not None:
-                self.provider_choice.setParent(None)
-                self.provider_choice.deleteLater()
+                discard(self.provider_choice)
             self.provider_choice = Segmented([(p, self._player(p)) for p in providers], active, 'Provider')
             self.provider_choice.changed.connect(lambda _v: self.refresh())
             self.provider_row.addWidget(self.provider_choice)

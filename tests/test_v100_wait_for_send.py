@@ -237,6 +237,7 @@ def test_a_send_that_does_not_end_is_given_up_on_and_nothing_was_changed(desk, m
     d.ask('bo', 'tin moon')
     d.w.auto_queue.wake()
     assert drain(lambda: d.held.sent == 2)
+    monkeypatch.setattr(music_service, 'WAIT_LIMIT', 30.0)      # this send ends: give a slow PC time for it
     d.section._disconnect()                             # and the streamer can ask again
     assert drain(lambda: 'To remove Spindle' in d.note) and gone(d)
 

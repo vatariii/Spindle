@@ -238,6 +238,14 @@ class ElidedLabel(QLabel):
         return QSize(self._wide('…' + self.keep), self.fontMetrics().height())
 
 
+def discard(widget):
+    """Take a part out of its window for good. Hidden first: Qt shows a part added to a layout a moment later,
+    and one that is on its own by then would appear as a window and take the focus."""
+    widget.hide()
+    widget.setParent(None)
+    widget.deleteLater()
+
+
 def clear_scroll(scroll):
     """Let the atmosphere show through a scroll area (Qt fills its contents by default)."""
     scroll.setFrameShape(QFrame.Shape.NoFrame)

@@ -27,6 +27,7 @@ from .apple_media import AppleMusicMonitor
 from .media_monitor import PlaybackMonitor
 from .auto_queue import AutoQueueService
 from .catalog import Catalog
+from .channel_points import _NOT_PLACED_OUTCOMES
 from .commands import CommandEngine
 from .models import Said
 from .native_queue import NativeQueueBridge
@@ -2124,18 +2125,24 @@ class SpindleWindow(QMainWindow):
                             'Twitch (automatic refunds are off).')
         if preview.get('review'):
             k = preview['review']
-            points_note += (f' {k} paid with Channel Points may already be in {player} from an earlier try: complete or '
-                            f'refund {"it" if k == 1 else "them"} yourself.')
+            points_note += (f' {k} paid with Channel Points {"is" if k == 1 else "are"} left to you to complete or refund: the '
+                            'song may have been added by the earlier try.')
         if preview.get('external'):
             k = preview['external']
             points_note += (f' {k} came from a reward Spindle did not create: refund {"it" if k == 1 else "them"} in '
                             'your Twitch reward queue if you want to.')
+        again = sum(bool(r.attempts) and r.delivery_outcome not in _NOT_PLACED_OUTCOMES for r in waiting)
+        if again:                           # sent again by the streamer after an uncertain add
+            body = (f'{"These requests are" if n != 1 else "This request is"} waiting and will be removed from Spindle. '
+                    f'{again if n != 1 else "It"} may already be in {player} from an earlier try.')
+        else:
+            body = (f'{"These requests have" if n != 1 else "This request has"} not been sent to {player} and will be '
+                    'removed from Spindle.')
         shown = '\n'.join(f'• {r.title} — {r.artist} (@{r.viewer_name})' for r in waiting[:5])
         if n > 5:
             shown += f'\n…and {n - 5} more'
         if not self.confirm(f'Clear {n} waiting request{"s" if n != 1 else ""}?',
-                            f'{"These requests have" if n != 1 else "This request has"} not been sent to {player} '
-                            'and will be removed from Spindle.\n\n' + shown,
+                            body + '\n\n' + shown,
                             'Clear waiting',
                             detail=f'Only the requests listed are removed. Requests already sent, being sent '
                                    f'right now, or uncertain (they may have reached {player}) are never touched, '

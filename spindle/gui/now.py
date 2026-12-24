@@ -17,8 +17,8 @@ from .atmosphere import qcolor
 from .covers import CoverView, rounded
 from .theme import TEXT
 from .thread import ThreadView
-from .widgets import (Avatar, ElidedLabel, Panel, Progress, SignalLine, button, clear_scroll, hbox, plain_tip, rule,
-                      text, tone_color, vbox)
+from .widgets import (Avatar, ElidedLabel, Panel, Progress, SignalLine, button, clear_scroll, discard, hbox, plain_tip,
+                      rule, text, tone_color, vbox)
 from .widgets import wrapped_lines as _wrapped_lines
 
 ACTIVITY_ICONS = {'request': 'chat', 'confirmed': 'check', 'accepted': 'delivery', 'playing': 'now', 'attention': 'retry',
@@ -1100,8 +1100,7 @@ class NowPage(QWidget):
                 item = self.activity_box.takeAt(0)
                 widget = item.widget()
                 if widget is not None:
-                    widget.setParent(None)
-                    widget.deleteLater()
+                    discard(widget)
             self._activity_empty = text('What Spindle does tonight appears here.', 'small', 'muted')
             self.activity_box.addWidget(self._activity_empty)
             self._activity_lines = []

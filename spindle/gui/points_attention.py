@@ -18,10 +18,10 @@ import threading
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QScrollArea, QSizePolicy, QWidget
+from PySide6.QtWidgets import QApplication, QScrollArea, QSizePolicy, QWidget
 
 from ..channel_points import Decision, PointsStatus, points_status, reward_queue_url
-from .widgets import Panel, button, clear_scroll, flow_row, hbox, plain_tip, text, vbox
+from .widgets import Panel, button, clear_scroll, discard, flow_row, hbox, plain_tip, text, vbox
 
 RELOAD_MS = 150             # changes that arrive together are read once
 PAGE = 20                   # attention cases shown at first; "Show more" adds a page
@@ -417,8 +417,7 @@ class PointsAttention(Panel):
     @staticmethod
     def _drop(rows):
         for row in rows:
-            row.setParent(None)
-            row.deleteLater()
+            discard(row)
 
     def _rebuild(self):
         """The rows of the list. One that shows the same as before stays, down to the first new one; from
@@ -432,7 +431,11 @@ class PointsAttention(Panel):
             if shows not in before:
                 break
             kept.append(before[shows])
-        self._drop(row for row in self.rows if row not in kept)
+        going = [row for row in self.rows if row not in kept]
+        held = self._keyboard_in(going)
+        if held:                            # not to whatever control comes first in the window
+            self.toggle_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._drop(going)
         self.rows = kept
         for item, present, shows in wanted[len(kept):]:
             status = points_status(item, identity, request_present=present)
@@ -440,6 +443,15 @@ class PointsAttention(Panel):
             case.shows = shows
             self.case_box.insertWidget(self.case_box.count() - 1, case)
             self.rows.append(case)
+            same = case.buttons.get(held[1]) if held and item.key == held[0] else None
+            if same is not None and same.isEnabled():
+                same.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    @staticmethod
+    def _keyboard_in(rows):
+        """(redemption, button) that has the keyboard in one of these rows, or None."""
+        at = QApplication.focusWidget()
+        return next(((row.row.key, name) for row in rows for name, b in row.buttons.items() if b is at), None)
 
     # ------------------------------------------------------------------ choosing
 
