@@ -1447,8 +1447,8 @@ class ChannelPoints:
     def preview_removal(self, request_ids) -> dict:
         """Before Clear Pending or Remove: how the points of these requests would be handled, so
         the confirmation can say it. Changes nothing."""
-        out = {'refund': 0, 'external': 0, 'held': 0}
-        for row in self.ledger.for_requests(request_ids).values():
+        out = {'refund': 0, 'external': 0, 'held': 0, 'review': 0}
+        for request_id, row in self.ledger.for_requests(request_ids).items():
             if not row.managed:
                 # Recorded as 'external' when admitted: Spindle never refunds a reward it did not
                 # create, so the streamer is told it stays theirs to handle in Twitch.
@@ -1457,7 +1457,10 @@ class ChannelPoints:
                 continue
             if row.points != 'awaiting':
                 continue
-            if self.settings.channel_points_auto_refund:
+            request = self.ledger.store.delivery_state(request_id) or {}
+            if request.get('attempts') and request.get('delivery_outcome') not in _NOT_PLACED_OUTCOMES:
+                out['review'] += 1      # sent again after an uncertain add: the first one may have been taken
+            elif self.settings.channel_points_auto_refund:
                 out['refund'] += 1
             else:
                 out['held'] += 1

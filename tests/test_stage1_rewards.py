@@ -702,7 +702,7 @@ def test_clearing_pending_refunds_once(world):
     admit(w, 'redemption-1', 'first song', user_id='v1')
     admit(w, 'redemption-2', 'second song', user_id='v2')
     ids = [r.id for r in w.store.pending()]
-    assert w.points.preview_removal(ids) == {'refund': 2, 'external': 0, 'held': 0}
+    assert w.points.preview_removal(ids) == {'refund': 2, 'external': 0, 'held': 0, 'review': 0}
     for request_id in ids:
         w.store.remove_pending(request_id)                  # what Clear Pending does
     assert w.points.requests_changed(ids)['refund'] == 2
@@ -746,6 +746,8 @@ def test_a_request_sent_again_by_the_streamer_and_then_removed_is_not_refunded_o
         assert w.store.settle_uncertain_claim(request_id, 'timed out')      # it says so only afterwards
     assert w.store.quarantine(request_id, 'could not tell')
     assert w.store.retry_uncertain(request_id, acknowledge_duplicate_risk=True)
+    # What Clear Pending says beforehand is what happens then: no refund is promised.
+    assert w.points.preview_removal([request_id]) == {'refund': 0, 'external': 0, 'held': 0, 'review': 1}
     assert w.store.owner_remove(request_id)                 # before the second add is sent
     w.points.sync_once(w.client)
     assert row(w).points == 'manual_review' and w.http.writes() == []

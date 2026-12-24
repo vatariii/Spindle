@@ -2122,6 +2122,10 @@ class SpindleWindow(QMainWindow):
             k = preview['held']
             points_note += (f' {k} paid with Channel Points wait{"s" if k == 1 else ""} for you to refund or complete in '
                             'Twitch (automatic refunds are off).')
+        if preview.get('review'):
+            k = preview['review']
+            points_note += (f' {k} paid with Channel Points may already be in {player} from an earlier try: complete or '
+                            f'refund {"it" if k == 1 else "them"} yourself.')
         if preview.get('external'):
             k = preview['external']
             points_note += (f' {k} came from a reward Spindle did not create: refund {"it" if k == 1 else "them"} in '
