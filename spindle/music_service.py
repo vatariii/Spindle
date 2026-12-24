@@ -217,15 +217,20 @@ class MusicService(QObject):
         late = time.monotonic() >= pending.ends
         worker.stand_aside(STAND_ASIDE)
         if worker._attempt_lock.locked() and not late:
-            return                              # still being sent: not worth even a short wait
+            return                              # still being sent
         self._pending = None                    # the step may tell others, and they may ask
         try:
-            sentence, told_later = pending.step(INTERFACE_WAIT)
+            # Only the last look waits: one that did so every time would take half of the interface thread.
+            sentence, told_later = pending.step(INTERFACE_WAIT if late else 0)
         except ProviderSwitchBlocked as exc:
             if not late:
                 self._pending = pending
                 return
             sentence, told_later = str(exc), False
+        except Exception as exc:                # reported as any other error, but the streamer is told too
+            self._tell(pending.on_done, f'Spindle could not finish this ({type(exc).__name__}). Look at what is '
+                                        'shown here now, then try again.')
+            raise
         finally:
             if self._pending is None:
                 self._again.stop()

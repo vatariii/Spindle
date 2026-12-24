@@ -101,6 +101,13 @@ different, and nothing is subtracted:
 - the look for a double add is as it was. At 20 times speed it once found an add too many: Spindle had lost the
   outcome of a request that was marked resolved while it was being sent. That was corrected in Spindle, also for a
   song that starts to play before its add is answered.
+
+Changed on 24 December 2026, with Spindle's "Disconnect and delete", which now waits for a request that is being
+sent without holding the interface thread. No limit, no check and no step of the plan is different:
+- the adds that landed before a deletion are set apart at the moment the rows go, inside Spindle's exclusive step,
+  and no longer around the whole call. If the deletion had to wait, the look for a double add runs once more there;
+- a deletion Spindle gives up on after its wait counts as refused and is tried again, as one refused at once was;
+- deletes_waited is new: how many had to wait. Report only.
 """
 from __future__ import annotations
 

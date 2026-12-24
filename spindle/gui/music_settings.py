@@ -285,6 +285,7 @@ class MusicSection(QWidget):
             return
         # While a request is being sent it says so and tries again by itself. The file is cleaned on a
         # worker thread; the full report replaces the first sentence when it is.
+        self._saving = False
         sentence = self.ctx.music.disconnect_and_delete(on_done=self._deleted)
         self._deleted(sentence)
 

@@ -8,6 +8,8 @@ Windows Credential Manager.
 """
 from __future__ import annotations
 
+import sqlite3
+import sys
 import threading
 import time
 
@@ -266,6 +268,23 @@ def test_closing_spindle_while_it_waits_changes_nothing(desk):
     assert d.w.store.active('spotify') and d.account.connection() == 'connected'
 
 
+def test_a_deletion_that_fails_after_the_wait_changes_nothing_and_says_so(desk, monkeypatch):
+    d = desk
+
+    def broken(provider):
+        raise sqlite3.OperationalError('invented')
+    d.sending()
+    d.section._disconnect()
+    with monkeypatch.context() as m:
+        m.setattr(d.w.store, 'delete_provider', broken)
+        d.held.go.set()
+        assert drain(lambda: d.note.startswith('Spindle could not delete the Spotify requests (OperationalError).'))
+    assert nothing_changed(d) == 1 and d.music.waiting == '' and not d.music._again.isActive()
+    assert d.section.disconnect_button.text() == AT_REST
+    d.section._disconnect()                             # and the streamer can ask again
+    assert drain(lambda: 'To remove Spindle' in d.note) and gone(d)
+
+
 def test_an_account_replaced_while_it_waits_is_not_touched(desk):
     d = desk
     told = []
@@ -339,6 +358,42 @@ def test_a_client_id_given_up_on_keeps_the_old_one(desk, monkeypatch):
     assert d.section.client_id.text() == d.w.settings.spotify_client_id == CLIENT_A
 
 
+def test_an_unexpected_error_after_the_wait_is_said_and_reported(desk, monkeypatch):
+    """The click is long over by then: without a word, the button would just look at rest again."""
+    d, s, reported = desk, desk.section, []
+    monkeypatch.setattr(sys, 'excepthook', lambda kind, *rest: reported.append(kind))
+    assert d.music.switch_to('apple_music')[0]
+    d.w.show_page('settings')
+
+    def broken(*args):
+        raise sqlite3.OperationalError('invented')
+    with d.w.auto_queue._attempt_lock:
+        s.client_id.setText(CLIENT_B)
+        s._save_client_id()
+        assert s.save_button.text() == 'Saving…'
+        monkeypatch.setattr(d.w.store, 'set_aside_other_sign_ins', broken)
+    said = 'Spindle could not finish this (OperationalError). Look at what is shown here now, then try again.'
+    assert drain(lambda: d.note == said)
+    s.refresh()
+    assert d.note == said and reported == [sqlite3.OperationalError]
+    assert d.music.waiting == '' and not d.music._again.isActive() and s.save_button.text() == 'Save Client ID'
+    assert not d.w.engine.intake_lock.locked() and not d.w.auto_queue._attempt_lock.locked()
+
+
+def test_the_right_button_says_it_waits_also_after_an_error_while_saving(desk, monkeypatch):
+    d, s = desk, desk.section
+
+    def broken(*args, **kw):
+        raise OSError('invented')
+    with monkeypatch.context() as m:
+        m.setattr(d.music, 'set_client_id', broken)
+        with pytest.raises(OSError):
+            s._save_client_id()
+    d.sending()
+    s._disconnect()
+    assert (s.disconnect_button.text(), s.save_button.text()) == (BUSY, 'Save Client ID')
+
+
 # The other locks on the way -------------------------------------------------------------------------
 
 def test_a_sign_in_being_renewed_does_not_freeze_the_window_either(desk):
@@ -366,6 +421,34 @@ def test_a_sign_in_being_renewed_does_not_freeze_the_window_either(desk):
         renewing.join()
     assert drain(lambda: 'To remove Spindle' in d.note)
     assert gone(d)
+
+
+def test_looking_again_never_keeps_the_interface_thread_waiting(desk, monkeypatch):
+    """A tick that waited its 50 ms each time took a third to half of the interface thread, for as long as
+    Spotify needed to renew the sign-in, and kept chat requests from being saved meanwhile. Only the click and the
+    last look wait at all."""
+    d, auth, waits = desk, desk.account.auth, []
+    hold = auth.hold
+    monkeypatch.setattr(auth, 'hold', lambda wait: waits.append(wait) or hold(wait))
+    monkeypatch.setattr(music_service, 'WAIT_LIMIT', 1.0)
+    renewing, over = threading.Event(), threading.Event()
+
+    def renew():
+        with auth._lock:
+            renewing.set()
+            assert over.wait(20)
+    other = threading.Thread(target=renew)
+    other.start()
+    try:
+        assert renewing.wait(10)
+        d.section._disconnect()
+        assert drain(lambda: d.note.startswith('Spindle is renewing its Spotify sign-in right now. Nothing was'))
+    finally:
+        over.set()
+        other.join()
+    assert len(waits) > 3 and waits[0] == waits[-1] == music_service.INTERFACE_WAIT
+    assert set(waits[1:-1]) == {0}
+    assert nothing_changed(d) == 0
 
 
 def test_a_search_does_not_hold_up_a_switch_or_a_disconnect(desk):
