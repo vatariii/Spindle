@@ -808,10 +808,10 @@ def test_a_busy_list_of_files_is_not_taken_for_someone_elses(ex, chosen, monkeyp
     publish(ex)
     ex.run_pending()
 
-    def busy(self, *a, **k):
+    def busy(*a, **k):
         raise PermissionError(errno.EACCES, 'busy')
     with monkeypatch.context() as patch:
-        patch.setattr(Path, 'read_text', busy)
+        patch.setattr(le, 'open', busy, raising=False)         # the list is the one file it opens to read
         publish(ex, track=_another())
         ex.run_pending()
     assert 'refused access' in ex.status().last_error and 'not one Spindle wrote' not in ex.status().last_error

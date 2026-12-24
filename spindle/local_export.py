@@ -809,7 +809,7 @@ class LocalExport:
 
     @staticmethod
     def _read_manifest(child: Path):
-        path = child / MANIFEST
+        path = os.path.join(child, MANIFEST)
         try:
             st = os.lstat(path)
         except FileNotFoundError:
@@ -818,7 +818,8 @@ class LocalExport:
             raise ExportError('The export folder holds a link where Spindle keeps its list of files; '
                               'Spindle will not use it.')
         try:
-            raw = json.loads(path.read_text(encoding='utf-8'))
+            with open(path, encoding='utf-8') as file:
+                raw = json.load(file)
         except ValueError:
             raw = None                      # a list Windows would not open just now is not a foreign one
         if not isinstance(raw, dict) or raw.get('app') != 'Spindle' or not isinstance(raw.get('files'), list):
@@ -861,7 +862,7 @@ class LocalExport:
     @staticmethod
     def _check_target(child: Path, name: str, listed: bool = True):
         """``name`` may be replaced: nothing there, or a plain file on Spindle's list."""
-        target = child / name
+        target = os.path.join(child, name)
         try:
             st = os.lstat(target)
         except FileNotFoundError:
@@ -877,7 +878,9 @@ class LocalExport:
         the swap happens only while that generation is current, checked under the commit lock. The
         folder and the target are checked there too, before every try. Not ``listed``: Spindle has
         never written this file, so one that has appeared since is the streamer's and stays."""
-        target = child / name
+        # Joined as text here and in the other steps of a write, which come all day: a Path enters each
+        # name in Python's table of shared strings every time, until the table doubles, for good.
+        target = os.path.join(child, name)
         if generation is not None and generation != self._generation:
             raise _Stale()
         try:
@@ -926,7 +929,7 @@ class LocalExport:
     def _remove_with_retries(self, child: Path, name: str):
         for attempt in range(REPLACE_TRIES):
             self._check_folder(child)
-            target = child / name
+            target = os.path.join(child, name)
             try:
                 st = os.lstat(target)
                 if os.path.islink(target) or _is_link(st) or not stat.S_ISREG(st.st_mode):
@@ -974,7 +977,7 @@ class LocalExport:
                 if data is None:
                     self._remove_owned(child, manifest, name)
                     continue
-                if self._last_files.get((key, name)) == data and os.path.lexists(child / name):
+                if self._last_files.get((key, name)) == data and os.path.lexists(os.path.join(child, name)):
                     continue                          # unchanged since Spindle last wrote it
                 self._write_one(child, manifest, name, data, job.generation)
                 self._last_files[(key, name)] = data
