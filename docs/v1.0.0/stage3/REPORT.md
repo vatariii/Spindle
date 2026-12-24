@@ -4,7 +4,7 @@ Stage 3 is the last round of corrections before Spindle 1.0.0 is offered for rel
 round 2 audit, builds the package and the installer, and prepares the owner's own checks.
 
 - Base: `1f721c2edd838f3e8b7853d54c86336f7308783a`, the accepted Stage 2.
-- Branch: `feature/v1.0.0-stage3`. This report describes the source of `a236c3f`. Commits after it
+- Branch: `feature/v1.0.0-stage3`. This report describes the source of `c3f2ace`. Commits after it
   change this report only; `app.py`, `spindle/` and the tests stay the same.
 - Version in the source: `1.0.0`.
 
@@ -267,7 +267,7 @@ seen (below).
 ## Findings F-01 to F-18
 
 "Verified unchanged" means that the code the finding names did not change between the base and
-`a236c3f`, and that its tests are still there. It does not mean the finding was tried again live.
+`c3f2ace`, and that its tests are still there. It does not mean the finding was tried again live.
 
 | Item | Disposition | Code | Regression tests | Remaining risk |
 | :-- | :-- | :-- | :-- | :-- |
