@@ -225,5 +225,6 @@ a new folder. Never patch a built package: its checksums and manifest would no l
   real 0.9.0 folder beside it.
 - Starting an installed copy, and seeing the version and commit in its About and support bundle.
 - Real signing.
-- Whether Spindle's own licence should be included: there is no `LICENSE` in the repository. The
-  build packages one as `LICENSE.txt` once the owner adds it.
+
+Spindle's own licence is `LICENSE` in the repository. The build puts it in the package as
+`LICENSE.txt`.

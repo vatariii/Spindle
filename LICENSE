@@ -1,0 +1,16 @@
+Spindle
+Copyright (c) 2026 Vatari. All rights reserved.
+
+1. What you may do
+You may download, install and run unmodified copies of Spindle that the copyright holder has published, free of charge. This includes using Spindle on streams that earn money. You may make backup copies for yourself.
+
+2. What needs written permission
+Everything else needs written permission from the copyright holder first. This includes copying Spindle for other people, publishing it elsewhere, selling it, changing it, and using its source code, name, logo or artwork in another product. Being able to read the source code does not give you permission to use it.
+
+3. What this licence does not limit
+This licence does not take away rights that the law gives you, or rights that the terms of the website where Spindle is published give you.
+
+Spindle's packages include software made by others. That software is under its own licences, listed in NOTICE.md and in the "licenses" folder. Those licences apply to it, not this one. In particular, you may change the LGPL libraries that come with Spindle (Qt, Qt for Python and FFmpeg), use your changed versions with your copy of Spindle, and reverse engineer Spindle to debug those changes.
+
+4. No warranty
+Spindle is provided "as is", without warranty of any kind, express or implied, including warranties of merchantability, fitness for a particular purpose and non-infringement. As far as the law allows, the copyright holder is not liable for any claim or damage that comes from Spindle or its use.

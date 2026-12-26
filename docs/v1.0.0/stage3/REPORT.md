@@ -310,7 +310,7 @@ seen (below).
 | D-05 Same song, right request | fixed | `gui/data.py` `is_request_for`, `attribution` | `test_a_song_is_credited_only_within_its_provider_sign_in_and_id`, `test_the_export_checks_the_credits_own_provider` | Signing in again, even as the same person, is a new sign-in: earlier requests get no credit. The same is true when Spotify plays another ID for the song |
 | D-06 End of a Twitch session | fixed | `channel_points.py`; `twitch.py` | `test_the_end_of_a_session_is_said_once_and_only_by_its_owner`, `test_a_session_lost_during_the_send_never_sends_twice`, `test_confirming_after_twitch_disconnected_changes_nothing_and_says_so` | Never run against real Twitch |
 | D-07 Whole 2x captures | fixed | `tools/stage2_dpi.py` | `test_all_four_corners_of_the_grab_are_where_they_belong`, `test_a_2x_run_must_hold_every_page_and_compact_window_at_twice_its_size` | Simulated scales. Physical displays: owner check |
-| D-08 Build, installer, updates, launch | engineering part done; **owner decisions open** | `tools/build_candidate.py`, `tools/package_check.py`, `packaging/spindle.iss`, `spindle/updates.py`, `spindle/build_info.py` | `test_staging_holds_exactly_the_commit`, `test_the_installer_is_per_user_and_has_a_fixed_identity`, `test_no_check_before_the_notice_has_been_on_screen`, `test_exactly_one_plain_get_is_sent` | Signing was tried with stand-ins only. The update check never asked the real service. No licence file. The README still describes 0.9.0 |
+| D-08 Build, installer, updates, launch | engineering part done; **owner decisions open** | `tools/build_candidate.py`, `tools/package_check.py`, `packaging/spindle.iss`, `spindle/updates.py`, `spindle/build_info.py` | `test_staging_holds_exactly_the_commit`, `test_the_installer_is_per_user_and_has_a_fixed_identity`, `test_no_check_before_the_notice_has_been_on_screen`, `test_exactly_one_plain_get_is_sent` | Signing was tried with stand-ins only. The update check never asked the real service. The README still describes 0.9.0 |
 | D-09 Activity filter height | fixed offscreen | `gui/pages.py` `ActivityPage`; `gui/widgets.py` `Segmented` | `test_the_activity_filter_keeps_its_height_with_zero_one_or_many_lines` | None known |
 | D-10 Owner or service | fixed, with a limit | `gui/data.py` `activity_kind`, `_OWNER_LINES` | `test_pausing_and_resuming_are_the_owners_decisions`, `test_lines_that_only_sound_like_a_decision_are_not_one` | It compares whole sentences. The log keeps no separate reason. A reworded message loses its label until the list is updated |
 | D-11 Studio title, artist, length | fixed offscreen | `gui/studio.py` `_fit_head`, `PlayingLine`; `gui/widgets.py` `ElidedLabel` | `test_studio_keeps_the_status_strip_and_its_actions_whatever_plays`, `test_a_shortened_studio_title_ends_with_an_ellipsis_and_can_be_read_whole`, `test_the_inspector_always_shows_the_length_after_the_album` | At 1100x700 the progress bar is hidden |
@@ -521,8 +521,8 @@ idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so 
 
 The steps are in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md).
 
-- **Decisions:** licence, signing or an unsigned notice, provider terms, export rights, Channel
-  Points scope, name check, support address and credit line, and the 0.9.1 hotfix.
+- **Decisions:** signing or an unsigned notice, provider terms, export rights, Channel Points scope,
+  name check, support address, and the 0.9.1 hotfix. The licence and the name are decided.
 - **A separate Windows account or VM:** the installer with its real screens, an upgrade beside a
   0.9.0 folder, and a start without Python.
 - **Accounts:** Twitch chat and redemptions, Apple Music delivery with a game in front, and Spotify.

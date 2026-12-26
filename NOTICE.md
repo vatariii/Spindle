@@ -22,8 +22,8 @@ and converted to vector paths. No font files are included with Spindle.
 
 ## Spindle name and logo
 
-The Spindle name and the Lead-in logo identify this project, a Vatari project
-created by Carlos. No trademark search or registration has been made.
+The Spindle name and the Lead-in logo identify this project, made by
+Vatari. No trademark search or registration has been made.
 
 ## Apple Music artwork
 

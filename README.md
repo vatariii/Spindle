@@ -206,6 +206,7 @@ py -3.12 -m venv .venv
 - Animated album artwork follows the retrieval method documented by [Tonearm](https://github.com/m8tec/tonearm) (GPL-2.0-or-later). Spindle's implementation is independent. See [NOTICE.md](NOTICE.md).
 - The native queue bridge is independent code informed by [Apple Music Remote for Windows](https://github.com/ahmetberber/windows-apple-music-remote) (MIT) and uses [Python-UIAutomation-for-Windows](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows).
 - The Spindle wordmark is outlined lettering customised from Crimson Text (SIL Open Font License 1.1). No font files are included.
+- Spindle is free to use and all rights are reserved. See [LICENSE](LICENSE).
 
 </details>
 
@@ -218,4 +219,4 @@ py -3.12 -m venv .venv
   </picture>
 </p>
 
-<p align="center"><sub>Created by <a href="https://carlosk.me">Carlos</a>. A Vatari project.</sub></p>
+<p align="center"><sub>Made by Vatari.</sub></p>

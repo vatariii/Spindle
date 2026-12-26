@@ -155,7 +155,7 @@ ABOUT_LIMITS = ('What Spindle does not do: it never plays, pauses, skips or seek
                 'device that plays it. Apple Music delivery uses Windows accessibility controls; it is not a '
                 'guarantee for every game or anti-cheat system. Only Apple Music placements are confirmed; Spotify '
                 'accepting an add is not proof of where it lands. Channel Points work with Apple Music only.')
-ABOUT_CONTACT = 'Made by Carlos, a Vatari project. Questions and support: github.com/vatariii/Spindle'
+ABOUT_CONTACT = 'Made by Vatari. Questions and support: github.com/vatariii/Spindle'
 
 
 class AboutDialog(QDialog):

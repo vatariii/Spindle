@@ -6,7 +6,7 @@ These apply when you use Spindle with Spotify. Spindle shows the short form in S
 
 ## Privacy notice
 
-**Who is responsible.** Spindle is made by Carlos, a Vatari project. Spindle runs on your PC. Neither Spindle's maker nor Vatari runs a server for Spindle, and neither receives any of your data.
+**Who is responsible.** Spindle is made by Vatari. Spindle runs on your PC. Vatari does not run a server for Spindle and does not receive any of your data.
 
 **What Spindle asks Spotify for.** When you sign in, Spindle asks your Spotify account for three permissions:
 
@@ -39,7 +39,7 @@ Spindle doesn't keep Spotify's own error messages, the contents of your Spotify 
   - `!song` (or `!np`): the title and artist of whatever is playing on your Spotify account at that moment, including songs you chose yourself, not only requests.
 
   Those messages are public to everyone in your chat. Twitch receives, shows and keeps them under Twitch's own terms and privacy notice, not this one. Spindle sends no covers, Spotify links or track IDs to chat. **Disconnect and delete** cannot remove messages already posted in chat.
-- **Nowhere else.** Nothing else from Spotify leaves your PC, and nothing is uploaded to Spindle's maker or Vatari.
+- **Nowhere else.** Nothing else from Spotify leaves your PC, and nothing is uploaded to Vatari.
 - **Not in local files.** A support bundle you save holds no Spotify song data, IDs or sign-ins, and local export writes blank files while Spotify is active (see [PRIVACY_LOCAL_FILES.md](PRIVACY_LOCAL_FILES.md)).
 
 **Deleting your data.** **Disconnect and delete** in Settings:

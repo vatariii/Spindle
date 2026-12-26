@@ -53,12 +53,11 @@ picture or note is. Use `PASS`, `FAIL` or `PENDING`. A check you did not do stay
 Do these first. The first two change the files in the package, so they need a new commit and a new
 build. About an hour, apart from any outside advice.
 
-- [ ] **Licence (LIC).** The repository has no `LICENSE` file, so nobody is told what they may do
-      with the source. Choose one, or choose to keep all rights. Once the file is in the repository,
-      the build puts it in the package as `LICENSE.txt`.
-- [ ] **Support address and credit line (LIC).** About and `NOTICE.md` name a person and point to
-      the GitHub page. The film draft ends with another credit. Choose one public name, one place
-      for support, and one credit line for About, the notice, the website and the film.
+- [x] **Licence and name (LIC).** The owner chose all rights reserved on 25 December 2026 and the name
+      Vatari on 26 December 2026, and approved the wording of `LICENSE` that day. The build puts it in
+      the package as `LICENSE.txt`. No lawyer has checked it.
+- [ ] **Support address (LIC).** About points to the GitHub page for questions and support. Confirm
+      that, or name another place.
 - [ ] **Name check (LIC).** `NOTICE.md` says that no trademark search was made. Search for "Spindle"
       in software and music in the countries that matter to you, or accept the risk in writing.
 - [ ] **Signed or unsigned (SIGN).** Signed: get a code-signing certificate or service, and write

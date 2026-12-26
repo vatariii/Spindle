@@ -599,6 +599,17 @@ def test_ci_reads_the_code_and_packages_through_one_entry_point():
     assert "github.ref == 'refs/heads/main'" in code
 
 
+def test_the_licence_and_the_credit_name_vatari():
+    from spindle.gui.dialogs import ABOUT_CONTACT
+    licence = (ROOT / 'LICENSE').read_text(encoding='utf-8')
+    assert licence.startswith('Spindle\nCopyright (c) 2026 Vatari. All rights reserved.') and 'DRAFT' not in licence
+    # LGPL-3.0 section 4: the terms may not forbid changing Qt or debugging those changes.
+    assert 'you may change the LGPL libraries' in licence and 'reverse engineer Spindle to debug those changes' in licence
+    assert ABOUT_CONTACT.startswith('Made by Vatari.')
+    assert 'made by\nVatari.' in (ROOT / 'NOTICE.md').read_text(encoding='utf-8')
+    assert "'LICENSE'" in (ROOT / 'tools' / 'build_candidate.py').read_text(encoding='utf-8')
+
+
 def test_the_notice_names_what_the_package_bundles():
     notice = (ROOT / 'NOTICE.md').read_text(encoding='utf-8')
     for name in ('Qt', 'PySide6', 'FFmpeg', 'LGPL', 'Python', 'comtypes', 'winsdk', 'uiautomation', 'requests',
