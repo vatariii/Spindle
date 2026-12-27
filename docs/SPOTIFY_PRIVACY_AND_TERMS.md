@@ -2,8 +2,6 @@
 
 These apply when you use Spindle with Spotify. Spindle shows the short form in Settings, under **Music service**, before you sign in to Spotify.
 
-> **Draft for the owner's review.** This text was written from Spindle's release plan. It has not been checked against Spotify's current Developer Terms and Developer Policy, and it is not legal advice. Before release, the owner checks it against Spotify's published terms (the sections on end-user terms and privacy policies) and has it reviewed as needed.
-
 ## Privacy notice
 
 **Who is responsible.** Spindle is made by Vatari. Spindle runs on your PC. Vatari does not run a server for Spindle and does not receive any of your data.
@@ -20,23 +18,24 @@ Spindle uses the second permission only to add songs to your queue. It never sta
 | What | Where | How long |
 | --- | --- | --- |
 | Your Spotify sign-in (a refresh token, with a random sign-in id that is not an account identifier) | Windows Credential Manager, entry "Spindle Spotify" | Until you choose **Disconnect and delete**, or change the Client ID |
-| Your Spotify app's Client ID | Spindle's settings file | Until you remove or change it |
-| Songs requested while Spotify is in use: title, artist, album, length, Spotify track ID and link, the viewer's Twitch name and ID, the sign-in id it was taken under, and what happened to the request | Spindle's request database | Deleted 5 days after the request finishes, or at once with **Disconnect and delete** |
+| Your Spotify app's Client ID | Spindle's settings file | Until you remove or change it. If Windows would not delete the sign-in saved for it, Spindle keeps the Client ID until that sign-in is deleted or replaced |
+| Songs requested while Spotify is in use: title, artist, album, length, whether Spotify marks it explicit, Spotify track ID and link, the viewer's Twitch name and ID, the sign-in id it was taken under, when it was requested, whether a clean version was asked for, and what happened to the request | Spindle's request database | Deleted 5 days after the request finishes, or at once with **Disconnect and delete**. If you ever restored a database backup, the copy Spindle kept of the database it replaced is not covered by the 5 days: Spotify requests in it stay until **Disconnect and delete** |
 | Covers of songs | Memory only | Until Spindle closes, you switch to Apple Music, you sign in to Spotify again, or you disconnect |
-| What is playing now | Memory only | Replaced every few seconds |
+| What is playing now, and the readings before it (32 at most, a few minutes of playback) | Memory only | Until newer readings replace them, you change the Client ID or disconnect, or Spindle closes |
 | Lines that can name those songs: what Activity and Studio say about a Spotify request, and Spindle's replies in Studio's chat | Memory only | Until Spindle closes, for 5 days, or until **Disconnect and delete** |
 | Songs you or your moderators blocked while Spotify was in use: title, artist and Spotify track ID | Spindle's blocklist file | Until you remove them from the blocklist. They are your rules, so **Disconnect and delete** leaves them |
 
-Spindle doesn't keep Spotify's own error messages, the contents of your Spotify queue, or anything about the songs you play yourself beyond the song currently on screen.
+Spindle doesn't keep Spotify's own error messages, the contents of your Spotify queue, or anything about the songs you play yourself beyond those few minutes of readings and any song you block.
 
 **What Spindle sends, and to whom.**
 
-- **Spotify.** Spindle talks to Spotify's own sign-in service and Web API, and loads covers from Spotify's image server.
+- **Spotify.** Spindle talks to Spotify's own sign-in service and Web API, and loads covers from Spotify's image server. To find a requested song, it sends Spotify the words the viewer typed after `!sr`, or the track ID from their Spotify link, without the viewer's name or ID.
 - **Twitch chat.** Spindle sends song information that came from Spotify to Twitch, as chat messages in your own channel, when it answers viewers:
   - `!sr`: the title and artist of the song it found;
   - `!queue`: the titles and artists of the first waiting requests;
   - `!remove` (moderators): the title and artist of the request removed;
-  - `!song` (or `!np`): the title and artist of whatever is playing on your Spotify account at that moment, including songs you chose yourself, not only requests.
+  - `!block song` and `!unblock song` (moderators): the title and artist of the song blocked or unblocked. `!block song` without a number names the song on your Spotify account at that moment, including one you chose yourself;
+  - `!song` (or `!np`): the title and artist of whatever is playing or paused on your Spotify account at that moment, including songs you chose yourself, not only requests.
 
   Those messages are public to everyone in your chat. Twitch receives, shows and keeps them under Twitch's own terms and privacy notice, not this one. Spindle sends no covers, Spotify links or track IDs to chat. **Disconnect and delete** cannot remove messages already posted in chat.
 - **Nowhere else.** Nothing else from Spotify leaves your PC, and nothing is uploaded to Vatari.
@@ -52,7 +51,7 @@ Spindle doesn't keep Spotify's own error messages, the contents of your Spotify 
 
 All of this happens in one step: no Spotify request can be taken from chat or sent to Spotify while it runs. If a request is being sent at that moment, Settings says so and Spindle disconnects as soon as it is finished; if that takes longer than 30 seconds, or you close Spindle first, nothing is changed and you can try again. If Windows Credential Manager refuses to delete the saved sign-in, the requests are still deleted, Spindle never uses that sign-in again, and it tries to delete it each time it starts.
 
-To also remove Spindle's access on Spotify's side, open your Spotify account's **Apps** page (https://www.spotify.com/account/apps/) and remove your app. Deleting Spindle's folder and `%LOCALAPPDATA%\Spindle` removes everything else.
+To also remove Spindle's access on Spotify's side, open your Spotify account's **Apps** page (https://www.spotify.com/account/apps/) and remove your app. Deleting Spindle's folder and `%LOCALAPPDATA%\Spindle` removes everything else except sign-ins saved in Windows Credential Manager. Before you delete them, use **Disconnect and delete Spotify data** and **Disconnect Twitch** in Settings, or remove the entries "Spindle Spotify" and "Spindle Twitch" in Credential Manager.
 
 **Your rights.** All data Spindle holds is on your PC and under your control. You can delete it at any time as described above. Questions about this notice go to the contact on Spindle's GitHub page.
 

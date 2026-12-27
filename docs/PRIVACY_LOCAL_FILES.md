@@ -4,9 +4,6 @@ Spindle 1.0.0 can write two kinds of file that are meant to leave
 Spindle's own folder: a **support bundle** you may choose to share, and **local export** files for
 OBS and other apps on the same PC. This note says what each holds and what never goes in.
 
-> **Draft for the owner's review.** Written from the code in this branch. It is not legal advice
-> and has not been reviewed against any platform's terms.
-
 Neither feature sends anything over the network. There is no telemetry, no upload, no server, and
 no port. A file leaves your PC only if you move it yourself. The one request Spindle makes to its own
 project's page, the [update check](#update-check), is separate from both.
@@ -20,16 +17,22 @@ every value it holds, choose where it goes, and may add a comment. Spindle never
 `PAYLOAD_SPEC`):
 
 - Spindle's version and build identifier (the build reads `development` when Spindle runs from source);
-- Windows, Python and Qt versions, the number of screens and their scale factors;
+- Windows, Python, Qt and PySide versions, the processor type, the number of screens and their scale
+  factors;
 - appearance choices from an explicit list (switches and fixed words such as the theme);
-- which music service is active and whether each one is connected (yes/no words, never accounts);
-- chosen settings from an explicit list (on/off switches, limits, numbers), never Client IDs,
-  reward titles, folder paths or window positions with screen names;
+- which music service is active; whether Spotify and Twitch are set up, signed in and connected; and
+  how sending requests is going (fixed state words, never accounts);
+- chosen settings from an explicit list (on/off switches, limits, numbers), never Client IDs
+  (only whether one is set), reward titles, folder paths or window positions with screen names;
 - four local export switches, each only on or off: whether export is on, whether you confirmed your
   rights, and whether progress and viewer names are on. Never the folder or anything in the files.
   If one of them is not a real on/off value, all four are left out;
 - counts of requests and Channel Points redemptions grouped by state word (for example "sent: 12");
-- short error codes: the kind of error, the Spindle function and the line, never the message text;
+- short error codes: the kind of error, the Spindle function and the line, with when each first and
+  last happened and how often, never the message text;
+- diagnostic numbers: how long Spindle took to start and has been running, how long the last Apple
+  Music inspection took and how much it read, and how many report files are kept, never the reports;
+- when the bundle was made;
 - the comment you type, as `comment.txt`, exactly as you typed it, so leave out anything private.
 
 **What never goes in.** Song titles, artists, links or covers; viewer names or IDs; Twitch or
@@ -97,9 +100,11 @@ release, and shows a line in the same place if there is.
 - Turning the update check off stops it at once; `updates.json` and `updates.lock` can be deleted
   while Spindle is closed (it may then check at the next start, if the switch is on).
 - A support bundle is an ordinary file: delete it where you saved it.
-- Turning local export off, or choosing another folder, removes the files Spindle made, then the
-  `Spindle export` folder if it is empty. Your chosen folder is never removed. A file another program
-  keeps open stays, with what it says: Settings names it and its folder until **Remove files** has
-  removed it. Spindle forgets such a folder when it closes; delete the files there by hand after that.
+- Turning local export off, or choosing another folder while it is on, removes the files Spindle
+  made, then the `Spindle export` folder if it is empty. With export off, use **Remove files** to
+  remove a sample before you choose another folder. Your chosen folder is never removed. A file
+  another program keeps open stays, with what it says: Settings names it and its folder until
+  **Remove files** has removed it. Spindle forgets such a folder when it closes; delete the files there by hand after that.
 - **Disconnect and delete** for Spotify (see [SPOTIFY_PRIVACY_AND_TERMS.md](SPOTIFY_PRIVACY_AND_TERMS.md))
-  does not need to touch either feature: neither one ever holds Spotify data.
+  does not need to touch either feature: neither one ever holds Spotify song data,
+  IDs or sign-ins.

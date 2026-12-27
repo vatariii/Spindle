@@ -3,12 +3,12 @@
 Everything Spindle ships is built by one script, `tools/build_candidate.py`: a release, the main
 branch's preview and the Stage 3 check in CI. This page is the runbook for it.
 
-**State of this page:** the zip has been built, inspected and started on a development PC. The installer
-has been compiled and tried only by the CI job described below, on its throwaway machine: Inno Setup
-is not installed on the development PC. The script and its check changed on 23 December 2026 (the file
-list is installed last, and an interrupted upgrade is tried); that version has not been compiled
-anywhere yet, so the next CI run is its first test. No package has been signed or published. The
-results for one exact package belong in its evidence, not here.
+**State of this page, 26 December 2026:** the zip and the installer have been built on a development PC.
+The zip was inspected and started there. The installer was compiled there with Inno Setup 6.7.4 but not
+run: installing, repairing, upgrading, stopping an upgrade and uninstalling were tried by the CI job
+described below, on its throwaway machine, with an installer built there. No package had been signed or
+published by that date. Version 1.0.0 is released unsigned, by the owner's decision. The results for
+one exact package belong in its evidence, not here.
 
 ## Build
 
@@ -147,7 +147,11 @@ new one works.
 
 ### Try it on a throwaway machine
 
+With 64-bit Python 3.12 and a checkout. Without the libraries of the first line the check stops half
+way and leaves Spindle installed.
+
 ```powershell
+python -m pip install -r packaging\build-lock.txt
 python tools\check_installer.py <folder>\Spindle-v1.0.0-Setup-x64.exe `
   --manifest <folder>\Spindle-v1.0.0-build-manifest.json --disposable-machine
 ```
@@ -213,8 +217,8 @@ again. Do not run two versions in turns on one profile.
 
 **An older request database** (0.7.0 or a 0.8 development build) is backed up before it is upgraded,
 as `requests.db.pre-v<N>-<time>.bak` in the profile. To put one back, quit Spindle and run
-`Spindle.exe --restore-backup "<backup file>"`: it asks first, refuses while Spindle runs, and keeps
-the current database beside it.
+`.\Spindle.exe --restore-backup "<backup file>"` in its folder: it asks first,
+refuses while Spindle runs, and keeps the current database beside it.
 
 **A bad package:** keep its folder, note its commit and checksums, and build the previous commit into
 a new folder. Never patch a built package: its checksums and manifest would no longer describe it.

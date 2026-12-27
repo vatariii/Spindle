@@ -5,7 +5,8 @@ round 2 audit, builds the package and the installer, and prepares the owner's ow
 
 - Base: `1f721c2edd838f3e8b7853d54c86336f7308783a`, the accepted Stage 2.
 - Branch: `feature/v1.0.0-stage3`. This report describes the source of `4b631a3`. Commits after it
-  change this report only; `app.py`, `spindle/` and the tests stay the same.
+  add the licence, change the credit line in About (`spindle/gui/dialogs.py`) and one test for it, and
+  change documents and pictures. Nothing else in `app.py`, `spindle/` or the tests is different.
 - Version in the source: `1.0.0`.
 
 **What this document cannot say.** A file in the source cannot name the commit that contains it, or
@@ -283,7 +284,7 @@ seen (below).
 | F-01 Spotify cover purge | fixed, extended by D-03 | `gui/covers.py` `forget_prefix`; `gui/artwork.py`; `ui.py` `_forget_spotify_artwork` | `test_disconnect_and_delete_removes_spotify_covers_from_every_view_and_cache`, `test_with_the_reader_running_only_the_new_sign_ins_cover_is_drawn` | Fakes only. Owner check with a real sign-in |
 | F-02 Text typed while a request is sent | fixed earlier, tests kept | `gui/now.py` `local_request_text`; `ui.py` `local_done` | `test_text_typed_while_searching_is_kept_when_the_first_request_is_saved`, `test_a_pasted_sr_command_requests_the_song_once` | None known |
 | F-03 Studio at small width | fixed offscreen, extended by D-11; **owner check** | `gui/studio.py` `_columns`, `_fit_head` | `test_status_is_never_clipped`, `test_studio_at_1100_by_700_keeps_status_and_delivery_readable` | No physical display was used |
-| F-04 Memory and latency | fixed further by D-02 and D-15, and after the first four-hour run; **the next long run decides** | `gui/now.py`, `policy.py`, `ui.py` `shutdown` | `test_pruning_never_runs_during_an_attempt`, `test_a_closed_window_is_freed` | Only the four-hour run can speak about growth over time. This report claims no plateau |
+| F-04 Memory and latency | fixed further by D-02 and D-15, and after the first four-hour run; **see the four-hour run on `957819c` in the evidence package** | `gui/now.py`, `policy.py`, `ui.py` `shutdown` | `test_pruning_never_runs_during_an_attempt`, `test_a_closed_window_is_freed` | Only the four-hour run can speak about growth over time. This report claims no plateau |
 | F-05 Exact package, real services, real PCs | **owner check**, open | none | none | Nothing has been tried live in Stage 3 |
 | F-06 Refused switch keeps its reason | verified unchanged | `gui/music_settings.py` `_hold_note`, `_still_refused` | `test_a_refused_switch_keeps_its_reason_until_the_state_changes`, `test_refusal_and_disconnect_notes_persist_through_refreshes` | None known |
 | F-07 Bounded Twitch commands | fixed earlier; same file changed for D-06 | `twitch.py` bounded queue | `test_a_slow_search_never_stops_reading_and_replies_keep_their_order`, `test_a_full_queue_drops_the_command_says_so_and_never_answers_it` | Not tried with a real busy chat |
@@ -303,14 +304,14 @@ seen (below).
 
 | Item | Disposition | Code | Regression tests | Remaining risk |
 | :-- | :-- | :-- | :-- | :-- |
-| D-01 Six qualification tracks | **owner check**, open | tools: `package_smoke.py`, `check_installer.py`, `stage3_migration.py`, `stage3_soak.py` | none of its own | The tools exist. Q3, Q4 and Q5 need the owner. Q1 needs a separate machine. Q2 and Q6 count only on the frozen commit |
-| D-02 Speed and blocklist | fixed; **long run decides** | `policy.py` `_Index`; `gui/now.py`; `ui.py` `refresh_queue` | `test_random_competing_rules_match_as_the_linear_matcher_did`, `test_a_redraw_reads_the_history_once_and_credits_no_further_back_than_twenty`, `test_now_is_drawn_once_on_return_and_its_first_frame_is_current` | Measured offscreen on a shared PC. With about 5,000 rules, each change of the list still holds its lock for 34 to 52 ms |
+| D-01 Six qualification tracks | **owner check**, open | tools: `package_smoke.py`, `check_installer.py`, `stage3_migration.py`, `stage3_soak.py` | none of its own | The tools exist. Q3, Q4 and Q5 need the owner. Q1 needs a separate machine. Q2 counts only on the frozen commit. Q6 was run on `957819c` and counts for a later commit only under the exception in step 2 of the owner checklist |
+| D-02 Speed and blocklist | fixed; **see the four-hour run on `957819c` in the evidence package** | `policy.py` `_Index`; `gui/now.py`; `ui.py` `refresh_queue` | `test_random_competing_rules_match_as_the_linear_matcher_did`, `test_a_redraw_reads_the_history_once_and_credits_no_further_back_than_twenty`, `test_now_is_drawn_once_on_return_and_its_first_frame_is_current` | Measured offscreen on a shared PC. With about 5,000 rules, each change of the list still holds its lock for 34 to 52 ms |
 | D-03 Cover race | fixed | `providers/spotify/covers.py`; `gui/artwork.py`; `media_monitor.py` | `test_a_new_sign_in_shows_only_its_own_cover_whenever_the_earlier_one_lands`, `test_closing_keeps_nothing_of_a_cover_on_its_way`, `test_the_apple_music_cover_comes_back_after_a_visit_to_spotify` | Fakes only. One lock taken while an old song is cleared has no test of its own |
 | D-04 Contrast themes | fixed offscreen; **owner check** | `gui/theme.py` `contrast_rules`; `ui.py` `_follow_contrast`; `gui/system.py` | `test_every_surface_is_readable_and_shows_its_focus`, `test_a_live_change_leaves_nothing_behind`, `test_the_normal_theme_is_exactly_the_colours_it_was` | No real theme, title bar, tray menu or Narrator was tried. A change holds the window for about 0.5 to 0.7 s |
 | D-05 Same song, right request | fixed | `gui/data.py` `is_request_for`, `attribution` | `test_a_song_is_credited_only_within_its_provider_sign_in_and_id`, `test_the_export_checks_the_credits_own_provider` | Signing in again, even as the same person, is a new sign-in: earlier requests get no credit. The same is true when Spotify plays another ID for the song |
 | D-06 End of a Twitch session | fixed | `channel_points.py`; `twitch.py` | `test_the_end_of_a_session_is_said_once_and_only_by_its_owner`, `test_a_session_lost_during_the_send_never_sends_twice`, `test_confirming_after_twitch_disconnected_changes_nothing_and_says_so` | Never run against real Twitch |
 | D-07 Whole 2x captures | fixed | `tools/stage2_dpi.py` | `test_all_four_corners_of_the_grab_are_where_they_belong`, `test_a_2x_run_must_hold_every_page_and_compact_window_at_twice_its_size` | Simulated scales. Physical displays: owner check |
-| D-08 Build, installer, updates, launch | engineering part done; **owner decisions open** | `tools/build_candidate.py`, `tools/package_check.py`, `packaging/spindle.iss`, `spindle/updates.py`, `spindle/build_info.py` | `test_staging_holds_exactly_the_commit`, `test_the_installer_is_per_user_and_has_a_fixed_identity`, `test_no_check_before_the_notice_has_been_on_screen`, `test_exactly_one_plain_get_is_sent` | Signing was tried with stand-ins only. The update check never asked the real service. The README still describes 0.9.0 |
+| D-08 Build, installer, updates, launch | engineering part done; **owner checks open** | `tools/build_candidate.py`, `tools/package_check.py`, `packaging/spindle.iss`, `spindle/updates.py`, `spindle/build_info.py` | `test_staging_holds_exactly_the_commit`, `test_the_installer_is_per_user_and_has_a_fixed_identity`, `test_no_check_before_the_notice_has_been_on_screen`, `test_exactly_one_plain_get_is_sent` | Signing was tried with stand-ins only. The update check never asked the real service. |
 | D-09 Activity filter height | fixed offscreen | `gui/pages.py` `ActivityPage`; `gui/widgets.py` `Segmented` | `test_the_activity_filter_keeps_its_height_with_zero_one_or_many_lines` | None known |
 | D-10 Owner or service | fixed, with a limit | `gui/data.py` `activity_kind`, `_OWNER_LINES` | `test_pausing_and_resuming_are_the_owners_decisions`, `test_lines_that_only_sound_like_a_decision_are_not_one` | It compares whole sentences. The log keeps no separate reason. A reworded message loses its label until the list is updated |
 | D-11 Studio title, artist, length | fixed offscreen | `gui/studio.py` `_fit_head`, `PlayingLine`; `gui/widgets.py` `ElidedLabel` | `test_studio_keeps_the_status_strip_and_its_actions_whatever_plays`, `test_a_shortened_studio_title_ends_with_an_ellipsis_and_can_be_read_whole`, `test_the_inspector_always_shows_the_length_after_the_album` | At 1100x700 the progress bar is hidden |
@@ -453,7 +454,8 @@ the speed, side by side, with other work on the PC. They are a comparison, not a
 
 The long delays of the fast runs fell together with test suites that kept the disk busy: most of the recorded
 ones waited for the database to reach the disk. The margins for memory are thin, and one of three missed.
-So the next real four-hour run decides, and this report does not predict it.
+So the next real four-hour run decides. It was made on 24 December 2026 on `957819c` and missed one of eight
+limits: idle CPU with Spotify, 2.01 % against 2 %. The details are in the evidence package.
 
 **The four-hour run's tool.** A trial run missed three limits: memory, the longest interface delay and
 idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so the tool was changed on
@@ -511,6 +513,8 @@ idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so 
   leave the outcome empty. Its points then go to manual review.
 - The panel in Settings for the service that is not in use keeps the album colours Spindle started with.
 - Songs blocked while Spotify was in use stay in the blocklist after "Disconnect and delete".
+- `!block song 2` counts in the queue as it is at that moment, not in the last `!queue` answer as `!remove 2`
+  does. If the queue moved in between, another song is blocked. The answer in chat names it.
 - Setup cannot see that 0.9.0 is open.
 - Going from 0.9.0 to 1.0.0 makes no backup by itself, because the database version is the same. The
   profile must be copied by hand.
@@ -521,8 +525,9 @@ idle CPU with Spotify. Part of that came from `tools/stage3_soak.py` itself, so 
 
 The steps are in [OWNER_CHECKLIST.md](OWNER_CHECKLIST.md).
 
-- **Decisions:** signing or an unsigned notice, provider terms, export rights, Channel Points scope,
-  name check, support address, and the 0.9.1 hotfix. The licence and the name are decided.
+- **Decisions:** all made by 26 December 2026. The owner still has to confirm that the current terms of
+  Spotify, Twitch and Apple were read, and that the AI tools used meet the conditions in
+  `docs/v0.9.0/APPROVAL.md`, section 2.
 - **A separate Windows account or VM:** the installer with its real screens, an upgrade beside a
   0.9.0 folder, and a start without Python.
 - **Accounts:** Twitch chat and redemptions, Apple Music delivery with a game in front, and Spotify.

@@ -50,37 +50,32 @@ picture or note is. Use `PASS`, `FAIL` or `PENDING`. A check you did not do stay
 
 ## 1. Decisions
 
-Do these first. The first two change the files in the package, so they need a new commit and a new
-build. About an hour, apart from any outside advice.
+The owner made these decisions from 25 to 26 December 2026. The exact words are in
+`OWNER_DECISIONS.txt` in the evidence folder. Two confirmations are still open.
 
-- [x] **Licence and name (LIC).** The owner chose all rights reserved on 25 December 2026 and the name
-      Vatari on 26 December 2026, and approved the wording of `LICENSE` that day. The build puts it in
-      the package as `LICENSE.txt`. No lawyer has checked it.
-- [ ] **Support address (LIC).** About points to the GitHub page for questions and support. Confirm
-      that, or name another place.
-- [ ] **Name check (LIC).** `NOTICE.md` says that no trademark search was made. Search for "Spindle"
-      in software and music in the countries that matter to you, or accept the risk in writing.
-- [ ] **Signed or unsigned (SIGN).** Signed: get a code-signing certificate or service, and write
-      the small signing script described in [BUILD_AND_ROLLBACK.md](BUILD_AND_ROLLBACK.md). Keep the
-      certificate and script outside the repository. Signing has been tried only with stand-ins.
-      Unsigned: approve a plain notice for the release page that says so, says that Windows may
-      warn, and gives the SHA-256.
-- [ ] **Provider terms (SCOPE).** Read the current terms of Twitch, Apple and Spotify for what
-      Spindle does with them, and `docs/SPOTIFY_PRIVACY_AND_TERMS.md`. The audit mentions a change
-      to Spotify's terms from 7 January 2027. That was not checked here. Decide whether Spotify
-      stays in 1.0.0 as an option, and whether you need advice. Engineering cannot settle this.
-- [ ] **Export rights (SCOPE).** Export of real Apple Music song details stays blank until the
-      streamer confirms that they may show them. Keep that, make it stricter, or ship the sample
-      only.
-- [ ] **Channel Points (SCOPE).** They are off by default and work with Apple Music only. Keep them
-      in 1.0.0 or leave them out. If they stay, step 4 must include the reward checks.
-- [ ] **0.9.1 hotfix (SCOPE).** The privacy fix is in 1.0.0. People on 0.9.0 do not have it until
-      one of the two is published. The hotfix branch is separate, is not published, and has no CI
-      run of its own. Either skip it because 1.0.0 follows within a week or two, or ask for its test
-      to be corrected and run in CI, then publish it.
+- [x] **Licence and name (LIC).** All rights reserved, under the name Vatari, with the wording in
+      `LICENSE`. The build puts it in the package as `LICENSE.txt`. No lawyer has checked it.
+- [x] **Support address (LIC).** The GitHub page, as About already says.
+- [x] **Name check (LIC).** The risk is accepted. No search for other products or trademarks was made.
+- [x] **Signed or unsigned (SIGN).** 1.0.0 is released unsigned. The release page says so, says that
+      Windows may warn, and gives the SHA-256.
+- [x] **Spotify (SCOPE).** It stays as an option that is off until someone chooses it. The owner
+      accepts that Spotify's policy may not allow this use. The text of
+      `docs/SPOTIFY_PRIVACY_AND_TERMS.md` is approved. No lawyer has checked it.
+- [ ] **Provider terms (SCOPE).** Confirm that you have read the current terms of Spotify, Twitch and
+      Apple for what Spindle does with them. Spotify's updated terms apply from 7 January 2027.
+      Engineering cannot settle this.
+- [ ] **AI tools (SCOPE).** Confirm that the plan and settings of the AI tools used, the one in step 8
+      included, meet the three conditions in `docs/v0.9.0/APPROVAL.md`, section 2. Until then, do not
+      upload review files that hold Spotify-specific code.
+- [x] **Export rights (SCOPE).** Export of real Apple Music song details stays as built: blank until
+      the streamer confirms that they may show them.
+- [x] **Channel Points (SCOPE).** They stay, off by default and with Apple Music only. Step 4 must
+      include the reward checks.
+- [x] **0.9.1 hotfix (SCOPE).** It is not released. Its privacy fix comes with 1.0.0, so people on
+      0.9.0 do not have it until then.
 
-**Record:** one line for each decision, with the date, in rows `LIC`, `SIGN` and `SCOPE`. Then ask
-for the final build.
+**Record:** the open lines, with the date, in row `SCOPE`.
 
 ## 2. Check the files you were given (PACK)
 
@@ -96,10 +91,12 @@ build, all from one folder.
   ```
 
 - [ ] Open the evidence package. The commit in the manifest must be the commit of the CI run, the
-      full test run, the migration run and the four-hour run. If one of them names another commit,
-      stop.
+      full test run and the migration run. The four-hour run and the pictures may name `957819c`: that is
+      allowed only if nothing but texts, documents and pictures changed since, and your final approval
+      must say that you accept it. If the manifest, the CI run, the full test run or the migration run
+      names another commit, stop. Comparisons with older versions name their own commits.
 
-**Expected:** three equal hashes and one commit everywhere. Capital letters make no difference.
+**Expected:** three equal hashes, and one commit for those four. Capital letters make no difference.
 **Record:** row `PACK`, with the commit and the hashes.
 
 ## 3. Install, upgrade and remove (Q1)
@@ -123,8 +120,10 @@ To make an account: Windows Settings, Accounts, Other users, Add account. You ca
   Rename-Item "$env:LOCALAPPDATA\Spindle" "Spindle-portable-test"
   ```
 
-- [ ] **An old profile.** Unpack and start 0.9.0. Pause sending. Change a few settings and add a few
-      requests. Quit it. Copy the profile, because this upgrade makes no backup by itself:
+- [ ] **An old profile.** Unpack and start 0.9.0. In Settings, Delivery, turn off **Automatically add
+      Twitch requests to Apple Music Up Next** (0.9.0 has no Pause sending button).
+      Change a few settings and add a few requests. Quit it. Copy the profile, because this upgrade
+      makes no backup by itself:
 
   ```powershell
   Copy-Item "$env:LOCALAPPDATA\Spindle" "$env:LOCALAPPDATA\Spindle-before-1.0.0" -Recurse
@@ -159,9 +158,10 @@ To make an account: Windows Settings, Accounts, Other users, Add account. You ca
 - [ ] **Way back.** Follow "Rollback" in [BUILD_AND_ROLLBACK.md](BUILD_AND_ROLLBACK.md) with the
       copy you made. *Expected:* 0.9.0 opens with the old requests.
 
-*Optional, on another clean account or VM with Python and a checkout.* This runs the same checks as
-CI. Run it before Spindle has ever been started there. It refuses a machine that has a Spindle
-profile.
+*Optional, on another clean account or VM with 64-bit Python 3.12 and a checkout.* First run
+`python -m pip install -r packaging\build-lock.txt` in the checkout: without these libraries the check
+stops half way and leaves Spindle installed. This runs the same checks as
+CI. Run it before Spindle has ever been started there. It refuses a machine that has a Spindle profile.
 
 ```powershell
 python tools\check_installer.py "<folder with the build>\Spindle-v1.0.0-Setup-x64.exe" --manifest "<folder with the build>\Spindle-v1.0.0-build-manifest.json" --disposable-machine
@@ -178,6 +178,8 @@ app from the Microsoft Store, a game, OBS, and a Twitch application made for thi
 Client ID.
 
 Before you connect: press **Pause requests** and **Pause sending** in Studio. Both must say paused.
+In Settings, set **Per viewer** to 15 and **Request cooldown** to 0. With the usual 2 songs and 90
+seconds, one viewer account is refused halfway through these checks. Put both back afterwards.
 
 - [ ] **Connect Twitch. [REAL ACCOUNT]** Use the test channel only. *Expected:* the setup guide
       marks Twitch as done only once the connection is up.
@@ -205,7 +207,7 @@ Before you connect: press **Pause requests** and **Pause sending** in Studio. Bo
 - [ ] **OBS, sample first.** Settings, Local integrations: choose a plain folder, press **Write
       sample**. In OBS add Text (GDI+), tick Read from file, and choose `<export folder>\Spindle
       export\now_playing.txt`. *Expected:* the invented song appears.
-- [ ] **OBS, real song.** Only if you decided in step 1 that you may show it. Tick the confirmation
+- [ ] **OBS, real song.** Only if you may show it on your stream. Tick the confirmation
       and turn on **Write song information to files**. *Expected:* the line follows the music and
       goes blank when export stops. OBS never blocks it for long.
 - [ ] **Cloud folder.** Choose a folder inside OneDrive. *Expected:* Spindle names it as a cloud
@@ -214,7 +216,7 @@ Before you connect: press **Pause requests** and **Pause sending** in Studio. Bo
       *Expected:* the export files are gone from the folder. If one is held open, Settings names the
       folder and **Remove files** takes it away later.
 
-**Channel Points, only if they stay in 1.0.0. [REAL ACCOUNT]** This creates a reward on the test
+**Channel Points. [REAL ACCOUNT]** This creates a reward on the test
 channel and spends and returns the test viewer's points. The channel must be allowed to use Channel
 Points.
 
@@ -256,7 +258,8 @@ few invented requests, a long title, and one song without a cover. Sending stays
 **Keyboard only.** Put the mouse away.
 
 - [ ] Go through the five pages with Ctrl+1 to Ctrl+5. Use Tab, Shift+Tab, Enter, Space and Esc.
-      Press Ctrl+K, which goes to the request box on Now and opens its list, and F1. Close both.
+      Press Ctrl+K, which goes to the request box on Now, and type `se` to open its list. Close it,
+      then press F1 and close that too.
       *Expected:* you always see where you are, and focus goes back to where it was when a dialog
       closes.
 - [ ] Finish the setup guide with the keyboard. *Expected:* it scrolls and the last step can be
@@ -283,7 +286,7 @@ theme.
       theme's colours, and nothing keeps the old ones.
 - [ ] With Listen open, change the theme. *Expected:* Listen and the dashboard behind it both
       follow.
-- [ ] Open the tray menu, a request's menu and the Ctrl+K list with the theme on. *Expected:*
+- [ ] Open the tray menu, a request's menu and the Ctrl+K list (type `se`) with the theme on. *Expected:*
       readable, and the chosen line can be told apart.
 - [ ] Type half a value in Settings, then change the theme. *Expected:* what you typed is still
       there.
@@ -302,11 +305,12 @@ simulated scale never closes this row.
 ## 6. Spotify (Q4)
 
 **Where:** the Alienware, separate Windows account, in private and not on a stream. **Ready:** your
-decision on Spotify from step 1, your own Spotify developer app, your own account, and the Spotify
-app open. If Spotify is not allowed or not possible, leave this row `PENDING` and say why.
+own Spotify developer app, your own account, and the Spotify app open. If this check is not possible,
+leave this row `PENDING` and say why.
 
 - [ ] **Sign in. [REAL ACCOUNT]** Settings, enter the Client ID, **Sign in to Spotify**. Restart
       Spindle. *Expected:* the browser asks, and the sign-in is kept after the restart.
+      Then choose **Spotify** under **Requests go to** and confirm.
 - [ ] **Search.** With sending paused, request a Spotify song link, a name with a small typing
       error, and a nonsense name. *Expected:* the exact song, a sensible match or a refusal, and a
       refusal.
@@ -318,11 +322,14 @@ app open. If Spotify is not allowed or not possible, leave this row `PENDING` an
 - [ ] **How often it asks.** If your Spotify app's page shows a count of requests, look at it for a
       quiet minute and for a minute with music. *Expected:* about one read every 15 seconds when
       idle and one every 4 seconds while playing. If it shows no such count, leave this open.
-- [ ] **Change service.** Have export and a song running with Apple Music, then change to Spotify.
-      *Expected:* the export files go blank, Channel Points requests stop, and no Apple cover stays.
-      Change back: the Apple Music cover returns.
-- [ ] **Sign in again.** Leave a request waiting, sign out and sign in. *Expected:* it is set aside
-      for you to decide, not sent by itself. The earlier song and cover are gone.
+- [ ] **Change service.** Switch back to Apple Music. Have export and a song running, then change to
+      Spotify. *Expected:* the export files go blank, Channel Points requests stop, and no Apple cover
+      stays. Change back: the Apple Music cover returns.
+- [ ] **Sign in again.** With Spotify in use and sending paused, leave a request waiting. Switch to
+      Apple Music, empty the Client ID field and press **Save Client ID**. Enter the same Client ID,
+      save it, sign in and choose Spotify again. Do not use **Disconnect and delete Spotify data**
+      here: it deletes the request. *Expected:* it is set aside for you to decide, not sent by itself.
+      The earlier song and cover are gone.
 - [ ] **Delete. [REAL ACCOUNT]** Only on this test profile, and only if you choose to. Press
       **Disconnect and delete Spotify data**. *Expected:* the Spotify requests and covers are gone
       from every page and from Listen, Mini and Micro, and "Spindle Spotify" is gone from Windows
