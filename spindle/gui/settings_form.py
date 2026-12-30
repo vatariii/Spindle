@@ -124,7 +124,7 @@ class CoreSettingsForm(QObject):
         self.cooldown = self._spin(0, 3600, ' sec', 'Request cooldown')
         self.duration = self._spin(1, 120, ' min', 'Max song length')
         self.enabled = Switch()
-        self.enabled.setAccessibleName('Allow song requests in chat')
+        self.enabled.setAccessibleName('Take song requests')
         self.native_queue_enabled = Switch()
         self.native_queue_enabled.setAccessibleName('Automatically add Twitch requests to Apple Music Up Next')
         self.protect_foreground = Switch()
@@ -331,8 +331,9 @@ class CoreSettingsForm(QObject):
     def rows(self):
         return [
             ('twitch', 'client', 'Twitch Client ID', TWITCH_NOTE, self.client),
-            ('rules', 'enabled', 'Allow song requests in chat',
-             'Viewers can use !sr in chat. Moderators can still turn requests on and off with !sr on/off.', self.enabled),
+            ('rules', 'enabled', 'Take song requests',
+             'Off turns every request away. Moderators can also use !sr on and !sr off. Whether viewers use chat, '
+             'Channel Points or both is chosen under Channel Points.', self.enabled),
             ('rules', 'live_only', 'Only while live', LIVE_NOTE, self.live_only),
             ('rules', 'max_queue', 'Max pending songs', 'Requests stop being accepted when this many are waiting.',
              self.max_queue),

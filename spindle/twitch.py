@@ -555,7 +555,7 @@ class TwitchClient:
             if isinstance(exc, TwitchLoginRevoked):
                 raise
         else:
-            self.on_message(f'Replied: {text}')
+            self.on_message(Said(f'Replied: {text}', getattr(text, 'spotify_since', None)))
 
     def _subscribe_rewards(self, session_id):
         """Set Channel Points up on a new session: subscribe to the chosen reward's redemptions. A

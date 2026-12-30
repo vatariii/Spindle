@@ -221,7 +221,7 @@ def test_a_deletion_that_failed_keeps_the_lines(both, monkeypatch):
     w = both
     before = lines(w), replies(w)
 
-    def fails(_name):
+    def fails(_name, before=None):
         raise sqlite3.OperationalError('disk I/O error')
     monkeypatch.setattr(w.store, 'delete_provider', fails)
     assert 'Nothing was changed' in w.music.disconnect_and_delete()

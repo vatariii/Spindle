@@ -284,9 +284,11 @@ def test_availability_explains_every_disabled_state():
     assert ready.state == 'ready' and ready.can_manage
     assert cp.availability(Settings(), provider='apple_music').state == 'off'
     spotify = cp.availability(s, provider='spotify', granted_scopes={cp.MANAGE_SCOPE}, broadcaster_type='partner')
-    assert spotify.state == 'unavailable_provider' and not spotify.can_admit and 'Spotify' in spotify.sentence
+    assert spotify.state == 'ready' and spotify.can_manage and 'Spotify accepts the song' in spotify.sentence
+    other = cp.availability(s, provider='synthetic', granted_scopes={cp.MANAGE_SCOPE}, broadcaster_type='partner')
+    assert other.state == 'unavailable_provider' and not other.can_admit
     plain = cp.availability(s, provider='apple_music', granted_scopes={cp.MANAGE_SCOPE}, broadcaster_type='')
-    assert plain.state == 'not_eligible' and 'Affiliate or Partner' in plain.sentence and '!sr' in plain.sentence
+    assert plain.state == 'not_eligible' and 'Affiliate or Partner' in plain.sentence and 'Chat requests keep working' in plain.sentence
     missing = cp.availability(s, provider='apple_music', granted_scopes={'user:read:chat'}, broadcaster_type='affiliate')
     assert missing.state == 'needs_permission' and not missing.can_admit
     external = cp.availability(settings(channel_points_reward_managed=False), provider='apple_music',
@@ -440,7 +442,7 @@ def test_duplicates_and_a_replay_after_reconnect_admit_once(world, monkeypatch):
 
     run_client(w, monkeypatch, [first, second], scenario)
     assert len(w.store.active()) == 1
-    assert len(w.fake.replies) == 1 and '(Channel Points)' in w.fake.replies[0]
+    assert len(w.fake.replies) == 1 and 'with Channel Points' in w.fake.replies[0]
     assert w.catalog.searches == ['synthetic song']                     # searched once, too
     assert row(w).event_message_id == 'n1'
 
@@ -552,7 +554,7 @@ def test_the_sync_task_ends_with_the_client(world, monkeypatch):
 def test_the_durable_identity_is_broadcaster_reward_and_redemption(world):
     w = world()
     reply = admit(w)
-    assert '(Channel Points)' in reply and 'Request saved' in reply
+    assert reply.startswith('♫ @fan requested Synthetic Song — Synthetic Artist with Channel Points. Not yet in')
     item = row(w)
     assert item.key == key() and item.event_message_id == 'msg-redemption-1' and item.intake == 'admitted'
     assert item.request_id == w.store.active()[0].id and item.points == 'awaiting' and item.managed
@@ -598,7 +600,7 @@ def test_a_crash_between_recording_and_admitting_is_admitted_once_on_restart(wor
     engine = CommandEngine(store, w.catalog, w.prefs)
     points = ChannelPoints(store, engine, w.prefs)
     assert [r.key for r in points.resume()] == [key()]
-    assert 'Request saved' in points.admit_recorded(key())
+    assert 'requested Synthetic Song' in points.admit_recorded(key())
     assert points.admit_recorded(key()) is None        # a second resume does nothing
     assert len(store.active()) == 1 and points.ledger.get(key()).intake == 'admitted'
     store.close()
@@ -631,19 +633,20 @@ def test_a_crash_during_the_write_reads_twitch_before_writing_again(world):
     assert w.http.writes() == [] and w.http.count('/redemptions', 'GET') == 1
 
 
-def test_spotify_active_refuses_points_requests_and_never_admits_them(world):
-    spotify = types.SimpleNamespace(name='spotify', is_apple=False, profile=types.SimpleNamespace(display_name='Spotify'))
-    w = world(provider_session=spotify)
+def test_an_unsupported_service_refuses_points_requests_and_never_admits_them(world, monkeypatch):
+    other = types.SimpleNamespace(name='synthetic', is_apple=False, profile=types.SimpleNamespace(display_name='Test'))
+    w = world(provider_session=other)
     reply = admit(w)
-    assert 'Apple Music only' in reply and 'points will be returned' in reply
+    assert 'do not work with this music service' in reply and 'points will be returned' in reply
     assert w.store.active() == [] and w.catalog.searches == []
     assert w.points.availability().state == 'unavailable_provider'
     w.points.sync_once(w.client)
     assert row(w).points == 'refunded'
-    # The ledger itself refuses to tie a Spotify request to a redemption.
+    # The ledger itself refuses to tie such a request to a redemption.
+    monkeypatch.setattr(cp, 'PLAYERS', {'apple_music': 'Apple Music'})
     w.points.ledger.receive(cp.Redemption(*key('r2'), managed=True))
     with w.store.admission_hook(w.points.ledger.admission_hook(key('r2'))):
-        with pytest.raises(QueueError, match='Apple Music'):
+        with pytest.raises(QueueError, match='this music service'):
             w.store.add(Track('S', 'A', track_id='sp1', provider='spotify'), 'v', 'fan', cooldown_seconds=0)
     assert w.store.active() == []
 

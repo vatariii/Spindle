@@ -11,6 +11,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QKeySeque
 from PySide6.QtWidgets import (QApplication, QCompleter, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QScrollArea, QSizePolicy, QSpacerItem, QVBoxLayout, QWidget)
 
+from ..request_mode import how_viewers_request
 from . import anim, fonts, icons, theme
 from .anim import MOTION
 from .atmosphere import qcolor
@@ -387,8 +388,7 @@ class Flight(QWidget):
 
 
 PLACEHOLDER = 'Request a song: title and artist'
-EMPTY_CONNECTED = ('Viewers can type !sr followed by a song and artist in chat. Requests appear here in the order '
-                   'they play.')
+APPEAR_HERE = 'Requests appear here in the order they play.'
 
 
 def up_next_summary(views, held: int, player: str) -> str:
@@ -859,7 +859,7 @@ class NowPage(QWidget):
         empty_col = vbox(self.empty, (0, 4, 0, 20), 6)
         self.empty_title = text('No requests waiting', 'body_strong')
         empty_col.addWidget(self.empty_title)
-        self.empty_body = text(EMPTY_CONNECTED, 'body', 'muted', wrap=True)
+        self.empty_body = text(APPEAR_HERE, 'body', 'muted', wrap=True)
         empty_col.addWidget(self.empty_body)
         empty_col.addStretch(1)
         right.addWidget(self.empty, 1)
@@ -918,7 +918,7 @@ class NowPage(QWidget):
                                          'still go out.')
         else:
             self.requests_pill.set_state('Requests paused', 'wait', 'pause', 'Requests paused',
-                                         'New requests in chat are turned away. Press to open requests again.')
+                                         'New requests are turned away. Press to open requests again.')
         sending = bool(settings.native_queue_enabled)
         if not sending:
             self.sending_pill.set_state('Sending paused', 'wait', 'pause', 'Sending paused',
@@ -959,10 +959,10 @@ class NowPage(QWidget):
         self._context = (twitch, music_problem)
         settings = self.ctx.settings
         if not settings.requests_enabled:
-            body = ('Requests are paused: new requests in chat are turned away. Waiting requests still go out. You '
+            body = ('Requests are paused: new requests are turned away. Waiting requests still go out. You '
                     'can still add a song from the box above.')
         elif twitch == 'connected':
-            body = EMPTY_CONNECTED
+            body = f'{how_viewers_request(settings)} {APPEAR_HERE}'
         elif twitch in ('connecting', 'reconnecting'):
             body = 'Connecting to Twitch chat. Requests appear here in the order they play.'
         else:

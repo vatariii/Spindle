@@ -811,10 +811,11 @@ _TAB_WORDS = {'next': 'in Up next', 'look': 'that need a look', 'held': 'held', 
 
 def studio_empty_text(tab: str, *, source: str = 'all', status: str = 'all', query: str = '',
                       tab_has_rows: bool = False, filtered_has_rows: bool | None = None,
-                      player: str = 'Apple Music', intake_open: bool = True, sending_on: bool = True) -> str:
+                      player: str = 'Apple Music', intake_open: bool = True, sending_on: bool = True,
+                      how: str = 'Viewers can type !sr followed by a song and artist in chat.') -> str:
     """What an empty request list says: why it is empty and what would fill it. ``tab_has_rows``:
     the tab has requests before any filter; ``filtered_has_rows``: some are left after the source and
-    status filters (before the search)."""
+    status filters (before the search); ``how``: how viewers request songs, a whole sentence."""
     if filtered_has_rows is None:
         filtered_has_rows = tab_has_rows
     if query and filtered_has_rows:
@@ -833,7 +834,7 @@ def studio_empty_text(tab: str, *, source: str = 'all', status: str = 'all', que
                    'Choose Open requests to take them again.'
         if not sending_on:
             return 'Nothing waiting. Sending is paused, so new requests will wait here until you resume sending.'
-        return 'No requests waiting. Viewers can use !sr in chat, or request a song from Now.'
+        return f'No requests waiting. {how} You can request a song from Now.'
     return {'look': 'Nothing needs a look. Requests Spindle could not place, or could not confirm, appear here.',
             'held': 'No requests are held for another provider.',
             'played': 'Played requests appear here.',
@@ -858,7 +859,7 @@ ACTIVITY_FILTERS = (('all', 'Everything'), ('requests', 'Requests'), ('delivery'
 _OWNER_LINES = re.compile(
     r'Request #\d+ (?:marked (?:played|removed|resolved)|was not sent again|goes back in line at your request)\.'
     r'|Cleared \d+ waiting requests?\.'
-    r'|Requests are open again\.|Requests are paused: new requests in chat are refused\.'
+    r'|Requests are open again\.|Requests are paused: new requests are refused\.|Requests are paused: new requests in chat are refused\.'
     r'|Sending requests is on\.|Sending paused: requests are taken and wait until you resume\.')
 
 

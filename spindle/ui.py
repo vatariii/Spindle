@@ -32,6 +32,7 @@ from .commands import CommandEngine
 from .models import Said
 from .native_queue import NativeQueueBridge
 from .providers.session import ProviderSession, ensure_usable
+from .request_mode import BOTH, CHAT, MODES, POINTS, request_mode
 from .queue_store import SPOTIFY_RETENTION_DAYS, QueueStore, StoreMigrationError
 from .settings import Settings, data_dir
 from . import support_bundle
@@ -228,6 +229,7 @@ class SpindleWindow(QMainWindow):
         self.points = given('points') or ChannelPoints(self.store, self.engine, self.settings,
                                                        on_status=self.bus.status.emit)
         self.cleared_listeners.append(self.points.requests_changed)
+        self.engine.points_open = getattr(self.points, 'open_to_viewers', None)
         # Studio's attention list and the Inspector's points line read a snapshot of the ledger,
         # reloaded (coalesced) when the ledger changes; never while painting.
         from .gui.points_attention import PointsFeed
@@ -906,7 +908,9 @@ class SpindleWindow(QMainWindow):
 
     def rules_summary(self):
         s = self.settings
-        rows = [('Requests in chat', 'Open' if s.requests_enabled else 'Paused'),
+        rows = [('Requests', 'Open' if s.requests_enabled else 'Paused'),
+                ('Viewers request with', {CHAT: '!sr in chat', POINTS: 'Channel Points', BOTH: 'chat or Channel Points'}[
+                    request_mode(s)]),
                 ('Sending', 'On' if s.native_queue_enabled else 'Paused'),
                 ('Per viewer', f'{s.max_per_viewer} waiting'),
                 ('Cooldown', f'{s.cooldown_seconds} seconds')]
@@ -1786,6 +1790,10 @@ class SpindleWindow(QMainWindow):
                 window.refresh()                     # hidden ones too: Listen's next-up thumbnail
 
     def _prune_spotify(self):
+        try:
+            self.points.prune()             # first: a request is kept until its points are decided
+        except Exception as exc:
+            self.log(f'Channel Points could not be tidied up: {type(exc).__name__}')
         pruned = self.music is not None and self.music.prune()
         # The lines about requests finished that long ago are at least as old.
         self.forget_spotify_words(time.perf_counter() - SPOTIFY_RETENTION_DAYS * 86400)
@@ -1885,7 +1893,7 @@ class SpindleWindow(QMainWindow):
         else:
             self.log(f'Requests now go to {name}. Requests for {previous.profile.display_name} wait here until '
                      f'you switch back.')
-        self.points.follow_reward()     # Channel Points: Twitch is asked for redemptions only with Apple Music
+        self.points.follow_reward()     # Channel Points: Twitch is asked for redemptions while they can be taken
         self._apply_provider_diagnostics()
         if previous is current:
             self.refresh_queue(unseen_too=True)
@@ -2080,8 +2088,14 @@ class SpindleWindow(QMainWindow):
         self.settings.requests_enabled = bool(open_)
         self.settings.save()
         self.log('Requests are open again.' if open_ else
-                 'Requests are paused: new requests in chat are refused. Waiting requests still go out.')
+                 'Requests are paused: new requests are refused. Waiting requests still go out.')
         self.settings_page.sync_from_settings()
+        self.refresh_queue()
+
+    def request_mode_changed(self) -> None:
+        """How viewers request songs was changed in Settings: say it, and show it where it is explained."""
+        self.log(f'How viewers request songs: {dict(MODES)[request_mode(self.settings)]}.')
+        self.guide.refresh()
         self.refresh_queue()
 
     def set_sending(self, on: bool) -> None:

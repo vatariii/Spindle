@@ -9,6 +9,7 @@ from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QLabel, QLineEdit, QListView, QMenu, QPushButton,
                                QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QWidget)
 
+from ..request_mode import how_viewers_request
 from . import data as requests_data, fonts, icons, theme
 from .atmosphere import qcolor
 from .covers import CoverView, placeholder, rounded
@@ -1505,7 +1506,7 @@ class StudioPage(QWidget):
                 self.current_tab, source=self.source_filter, status=status, query=self.search.text().strip(),
                 tab_has_rows=bool(sets[self.current_tab]), filtered_has_rows=bool(narrowed), player=player,
                 intake_open=getattr(settings, 'requests_enabled', True),
-                sending_on=getattr(settings, 'native_queue_enabled', True))
+                sending_on=getattr(settings, 'native_queue_enabled', True), how=how_viewers_request(settings))
             if group != 'all' and self.current_tab in ('played', 'removed') and not sets[self.current_tab]:
                 empty = HISTORY_EMPTY[group][self.current_tab]
             self.empty.setText(empty)

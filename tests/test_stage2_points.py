@@ -1,4 +1,4 @@
-"""Stage 2 B4: Channel Points in Studio (Apple Music only, off by default).
+"""Stage 2 B4: Channel Points in Studio (off by default).
 
 The ledger is the only authority: the interface reads it in bounded queries and sends the
 streamer's choices back as compare-and-set decisions through the existing outbox. Nothing here
@@ -23,7 +23,8 @@ from tests.test_stage1_points_ui import FakeClient
 from tests.test_stage1_rewards import (BROADCASTER, REWARD, Response, Twitch, admit, key, row, settings, shown,
                                        world)  # noqa: F401  (world is a fixture)
 
-SPOTIFY = types.SimpleNamespace(name='spotify', is_apple=False, profile=types.SimpleNamespace(display_name='Spotify'))
+SPOTIFY = types.SimpleNamespace(name='spotify', is_apple=False, is_spotify=True,
+                                profile=types.SimpleNamespace(display_name='Spotify'))
 
 
 class Statements:
@@ -350,13 +351,11 @@ def test_switching_to_spotify_keeps_apple_obligations_inspectable_and_unchanged(
     w.points.reconcile()
     before = {r.redemption_id: (r.points, r.version, r.request_id, r.broadcaster_id) for r in w.points.ledger.select()}
     w.engine.session = SPOTIFY                                   # the provider switch
-    assert w.points.availability().state == 'unavailable_provider'
+    assert w.points.availability().state == 'ready'
     w.points.reconcile()
     assert {r.redemption_id: (r.points, r.version, r.request_id, r.broadcaster_id)
             for r in w.points.ledger.select()} == before
     assert [i.redemption_id for i, _ in w.points.ledger.attention()[0]] == ['ask']
-    reply = admit(w, 'new', 'synthetic song new', user_id='v10')  # nothing new is taken for Spotify
-    assert 'Apple Music only' in reply and row(w, 'new').request_id is None
     w.points.sync_once(w.client)                                 # the Apple obligation completes as before
     assert row(w, 'queued').points == 'fulfilled' and row(w, 'ask').points == 'manual_review'
     assert w.points.streamer_decides(key('ask'), 'refund', **shown(w, key('ask')))

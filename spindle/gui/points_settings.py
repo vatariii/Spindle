@@ -1,6 +1,7 @@
-"""Settings: Channel Points song requests (spindle.channel_points).
+"""Settings: how viewers request songs (spindle.request_mode) and the Channel Points reward
+(spindle.channel_points).
 
-Off unless the streamer turns it on. Nothing here changes the Twitch channel without a click and
+Chat only unless the streamer chooses otherwise. Nothing here changes the Twitch channel without a click and
 a confirmation: allowing the permission means signing in to Twitch again, and creating a reward
 adds one reward to the channel. Reading the reward list changes nothing. Twitch calls run on a
 worker thread; their results come back to the interface through a signal.
@@ -12,13 +13,18 @@ from PySide6.QtWidgets import QAbstractItemView, QGridLayout, QListWidget, QList
 
 from . import fonts
 from .points_attention import start_worker
-from .widgets import Switch, button, flow_row, hbox, plain_tip, text, vbox
+from ..request_mode import CHAT, MODES, POINTS, request_mode, set_request_mode
+from .widgets import Segmented, Switch, button, flow_row, hbox, plain_tip, text, vbox
 
+MODE_NOTE = ('With Channel Points only, a viewer who asks in chat is told to redeem your reward. You and your '
+             'moderators can still request in chat. Turning Channel Points on applies when Spindle next connects to '
+             'Twitch.')
 EXPLAIN = ('Viewers redeem a reward and type a song; it joins the same queue as !sr and follows the same rules '
-           'and blocklist. Apple Music only. With a reward Spindle created, Spindle completes the redemption once the '
-           'song is confirmed in Playing Next, and can return the points when it never placed the song. A reward '
-           'Spindle did not create is read only: Spindle takes the request, and you complete or refund it in '
-           'Twitch. Needs a Twitch Affiliate or Partner channel and one more Twitch permission.')
+           'and blocklist, with Apple Music or Spotify. With a reward Spindle created, Spindle completes the '
+           'redemption once Apple Music confirms the song in Playing Next, or Spotify accepts it, and can return the '
+           'points when it never placed the song. A reward Spindle did not create is read only: Spindle takes the '
+           'request, and you complete or refund it in Twitch. Needs a Twitch Affiliate or Partner channel and one '
+           'more Twitch permission.')
 REFUND_NOTE = ('Return the points when Spindle provably did not place the song: refused, or removed before it was '
                "sent. Off: those redemptions wait for you in Studio's Channel Points list.")
 
@@ -54,16 +60,17 @@ def reward_facts(settings, *, provider: str, broadcaster_type=None, granted_scop
     """Plain answers for the facts above, from what is known now. ``broadcaster_type`` and
     ``granted_scopes`` None: not known until Twitch is connected. ``reward``: the chosen reward as
     Twitch last listed it in this session, if it was."""
-    from ..channel_points import ELIGIBLE_BROADCASTER_TYPES, MANAGE_SCOPE, has_scope
+    from ..channel_points import ELIGIBLE_BROADCASTER_TYPES, MANAGE_SCOPE, PLAYERS, has_scope
     facts = {}
     if broadcaster_type is None:
         facts['channel'] = 'Not known until Twitch is connected. Channel Points need an Affiliate or Partner channel.'
     elif broadcaster_type in ELIGIBLE_BROADCASTER_TYPES:
         facts['channel'] = f'{broadcaster_type.capitalize()} channel: Channel Points are available.'
     else:
-        facts['channel'] = 'Not an Affiliate or Partner channel, so Channel Points are not available. Chat requests work.'
-    facts['service'] = ('Apple Music: Channel Points requests work.' if provider == 'apple_music' else
-                        'Apple Music only. Requests go to another service now, so Channel Points requests are off.')
+        facts['channel'] = ('Not an Affiliate or Partner channel, so Channel Points are not available.'
+                            + ('' if request_mode(settings) == POINTS else ' Chat requests work.'))
+    facts['service'] = (f'{PLAYERS[provider]}: Channel Points requests work.' if provider in PLAYERS else
+                        'Channel Points requests do not work with this music service.')
     scope = points_scope(settings)
     what = ('manage redemptions (complete and refund)' if scope == MANAGE_SCOPE else 'read redemptions')
     if granted_scopes is None:
@@ -113,13 +120,10 @@ class ChannelPointsSection:
         self._loading = False
         self._bridge = _Bridge()
         self._bridge.done.connect(self._finished)
+        self.mode = Segmented(MODES, request_mode(self.settings), 'How viewers request songs')
+        self.mode.changed.connect(self._choose_mode)
+        group.add(Row('How viewers request songs', MODE_NOTE, self.mode))
         group.add(Row('How Channel Points requests work', EXPLAIN, None))
-
-        self.enabled = Switch()
-        self.enabled.setAccessibleName('Take song requests from Channel Points')
-        self.enabled.toggled.connect(self._toggle_enabled)
-        group.add(Row('Take song requests from Channel Points', 'Off by default. Applies when Spindle next connects '
-                      'to Twitch.', self.enabled))
 
         self.auto_refund = Switch()
         self.auto_refund.setAccessibleName('Return points automatically')
@@ -212,15 +216,16 @@ class ChannelPointsSection:
         # Not blockSignals: a Switch draws its knob from its own toggled signal.
         self._loading = True
         try:
-            for switch, value in ((self.enabled, s.channel_points_enabled),
-                                  (self.auto_refund, s.channel_points_auto_refund)):
-                switch.setChecked(bool(value))
+            self.mode.set(request_mode(s))
+            self.auto_refund.setChecked(bool(s.channel_points_auto_refund))
         finally:
             self._loading = False
         points = self._points()
         state = points.availability() if points is not None else None
         on = bool(s.channel_points_enabled)
         sentence = state.sentence if state is not None else 'Channel Points requests are off.'
+        if not on:
+            sentence += ' Viewers request songs in chat with !sr.'
         client = getattr(self.ctx, 'twitch', None)
         applied = client is not None and getattr(client, 'rewards', None) is not None
         if on and client is not None and getattr(client, 'running', False) and not applied:
@@ -280,14 +285,18 @@ class ChannelPointsSection:
             return False
         return True
 
-    def _toggle_enabled(self, on):
-        if self._loading:
+    def _choose_mode(self, mode):
+        if self._loading or mode == request_mode(self.settings):
             return
-        self.settings.channel_points_enabled = bool(on)
+        was_on = self.settings.channel_points_enabled
+        set_request_mode(self.settings, mode)
         self._save()
-        if on and self._points() is not None:
+        if mode != CHAT and not was_on and self._points() is not None:
             self._points().follow_reward()      # it may have connected while this was off
         self.refresh()
+        changed = getattr(self.ctx, 'request_mode_changed', None)
+        if callable(changed):
+            changed()
 
     def _toggle_refund(self, on):
         if self._loading:

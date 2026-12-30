@@ -262,6 +262,7 @@ TIMINGS = ('startup_seconds', 'last_inspection_seconds', 'last_bundle_collect_se
 # The core settings the bundle may carry, each with its type. Nothing else in settings.json is read.
 SETTINGS_BOOLS = ('requests_enabled', 'allow_explicit', 'native_queue_enabled', 'allow_focus_handoff',
                   'protect_foreground', 'background_delivery_alpha', 'live_only', 'channel_points_enabled',
+                  'channel_points_only',
                   'channel_points_reward_managed', 'channel_points_auto_refund', 'compaction_pending')
 SETTINGS_INTS = ('max_queue', 'max_per_viewer', 'cooldown_seconds', 'max_duration_minutes',
                  'subscriber_max_per_viewer', 'subscriber_cooldown_seconds', 'vip_max_per_viewer',

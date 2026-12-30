@@ -175,6 +175,34 @@ def backup_path(db: Path, version: int, stamp: str) -> Path:
     return candidate
 
 
+def _has_redemptions(conn) -> bool:
+    """Whether this database has the Channel Points table with the service of each redemption
+    (spindle.channel_points makes it)."""
+    return any(row[1] == 'provider' for row in conn.execute('PRAGMA table_info(reward_redemptions)'))
+
+
+def forget_redemption_words(conn, provider: str) -> int:
+    """Before the requests of ``provider`` are deleted: what redemptions taken with it keep about its
+    songs goes too (what the viewer typed, and why a request was refused, which can name the song), and
+    for a settled one also who the viewer was. One whose points are not settled keeps the name, so the
+    streamer can still settle it, and every row keeps its IDs, so a replay is never taken twice. Works on
+    a backup as well. Returns the rows changed; the caller commits."""
+    if not _has_redemptions(conn):
+        return 0
+    # A finished request paid with a reward Spindle does not manage: nothing is left to say about it.
+    conn.execute(
+        "UPDATE reward_redemptions SET points='left_to_streamer', version=version+1 WHERE provider=? "
+        "AND points='external' AND intake='admitted' AND request_id IN "
+        f"(SELECT id FROM song_requests WHERE provider=? AND status NOT IN {_ACTIVE})", (provider, provider))
+    settled = "points IN ('fulfilled','refunded','left_to_streamer')"
+    return conn.execute(
+        "UPDATE reward_redemptions SET user_input='', "
+        "reason=CASE WHEN intake='refused' THEN 'Spindle did not take the request.' ELSE reason END, "
+        f"user_name=CASE WHEN {settled} THEN '' ELSE user_name END, "
+        f"user_id=CASE WHEN {settled} THEN '' ELSE user_id END, version=version+1 "
+        "WHERE provider=?", (provider,)).rowcount or 0
+
+
 class QueueStore:
     def __init__(self, path: Path | str, *, disk_usage=shutil.disk_usage, timeout: float = 5.0,
                  providers=RELEASED_PROVIDERS):
@@ -361,9 +389,13 @@ class QueueStore:
         """Delete finished Spotify requests older than SPOTIFY_RETENTION_DAYS. Live ones stay."""
         cutoff = ((now or utcnow()) - timedelta(days=SPOTIFY_RETENTION_DAYS)).isoformat()
         with self.lock:
+            # What became of a paid request decides its points: it is kept until they are decided
+            # (ChannelPoints.prune does that first), or Spindle could only ask the streamer.
+            undecided = (" AND id NOT IN (SELECT request_id FROM reward_redemptions WHERE points='awaiting' "
+                         "AND request_id IS NOT NULL)" if _has_redemptions(self.conn) else '')
             cur = self.conn.execute(
                 f"DELETE FROM song_requests WHERE provider='spotify' AND status NOT IN {_ACTIVE} "
-                "AND COALESCE(NULLIF(updated_at,''), created_at) < ?", (cutoff,))
+                "AND COALESCE(NULLIF(updated_at,''), created_at) < ?" + undecided, (cutoff,))
             self.conn.commit()
             return cur.rowcount or 0
 
@@ -377,13 +409,23 @@ class QueueStore:
         outcome = self.compact(provider)
         return {'deleted': deleted, 'backups': outcome['backups'], 'backup_failures': outcome['backup_failures']}
 
-    def delete_provider(self, provider: str) -> int:
-        """Delete every request of one provider, live or finished (a quick indexed delete).
-        Raises sqlite3.Error with nothing deleted if it cannot."""
+    def delete_provider(self, provider: str, before=None) -> int:
+        """Delete every request of one provider, live or finished (a quick indexed delete), and what
+        Channel Points redemptions keep of its songs. ``before(conn)`` runs first in the same
+        transaction. Raises sqlite3.Error with nothing changed if it cannot."""
         with self.lock:
-            cur = self.conn.execute('DELETE FROM song_requests WHERE provider=?', (provider,))
-            deleted = cur.rowcount or 0
-            self.conn.commit()
+            if self.conn.in_transaction:
+                self.conn.rollback()
+            try:
+                if before is not None:
+                    before(self.conn)
+                forget_redemption_words(self.conn, provider)
+                cur = self.conn.execute('DELETE FROM song_requests WHERE provider=?', (provider,))
+                deleted = cur.rowcount or 0
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
             return deleted
 
     def compact(self, provider: str | None = None, *, checkpoint_attempts: int = 5,
@@ -423,7 +465,8 @@ class QueueStore:
                     columns = {row[1] for row in other.execute('PRAGMA table_info(song_requests)')}
                     if 'provider' not in columns:
                         continue
-                    if other.execute('DELETE FROM song_requests WHERE provider=?', (provider,)).rowcount:
+                    words = forget_redemption_words(other, provider)
+                    if other.execute('DELETE FROM song_requests WHERE provider=?', (provider,)).rowcount or words:
                         other.commit()
                         other.execute('VACUUM')
                         outcome['backups'] += 1

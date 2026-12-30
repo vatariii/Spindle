@@ -16,6 +16,7 @@ from .policy import Blocklist, BlocklistError, credited_names, id_key, normalize
 from .queue_store import QueueStore, QueueError
 from .settings import Settings
 from .native_queue import NativeQueueBridge, played_track_match
+from .request_mode import POINTS, request_mode, use_the_reward
 from .providers.session import ProviderSession, ensure_usable, looks_like_link
 from .uia2.matching import MAX_QUERY_CHARS
 
@@ -50,13 +51,16 @@ def request_words(text: str) -> str:
 class Reply(Said):
     """A chat reply that also says, without parsing its text, whether a request was saved
     (``request_id``) or turned away only because nobody knows whether the stream is live
-    (``live_unknown``). Behaves as the plain text everywhere else."""
+    (``live_unknown``). A saved request's reply also has its parts: the ``song`` ("Title — Artist") and
+    what happens ``after``. Behaves as the plain text everywhere else."""
     request_id = None
     live_unknown = False
+    song = ''
+    after = ''
 
-    def __new__(cls, text: str, request_id=None):
+    def __new__(cls, text: str, request_id=None, song: str = '', after: str = ''):
         reply = super().__new__(cls, text)
-        reply.request_id = request_id
+        reply.request_id, reply.song, reply.after = request_id, song, after
         return reply
 
 
@@ -109,6 +113,9 @@ class CommandEngine:
         # Whether Twitch says the stream is live: True, False, or None when not known.
         self.stream_live: bool | None = None
         self.live_given_up = False          # ... and not known because Twitch will not say on this connection
+        # Whether a redeemed request can be taken now (spindle.channel_points), for the answer viewers
+        # get in chat while only Channel Points are taken. None: not known, taken as open.
+        self.points_open = None
         self._names = {}                    # casefolded display name -> Twitch user ids seen with it
         self.broadcaster_ids = set()        # the channel's own Twitch user id, once known
         self.closed = False                 # Spindle is closing: see close()
@@ -156,18 +163,20 @@ class CommandEngine:
             return self._current
 
     def handle(self, user_id: str, user_name: str, message: str,
-               is_moderator=False, is_broadcaster=False, roles=()) -> str | None:
+               is_moderator=False, is_broadcaster=False, roles=(), *, redeemed=False) -> str | None:
         """``roles``: the viewer's Twitch roles from the badges Twitch sent ('subscriber', 'vip').
+        ``redeemed``: the request was paid with Channel Points, not typed in chat (spindle.channel_points).
         An answer that may name a song of Spotify's says so (``Said.spotify_since``)."""
         began, session = time.perf_counter(), self.session
-        reply = self._answer(user_id, user_name, message, is_moderator, is_broadcaster, roles)
+        reply = self._answer(user_id, user_name, message, is_moderator, is_broadcaster, roles, redeemed)
         # The service can change in the middle of a command: either may have been asked for the song.
         if reply and (session.is_spotify or self.session.is_spotify) and _names_songs(message, is_moderator):
             reply = reply if isinstance(reply, Reply) else Reply(reply)
             reply.spotify_since = began
         return reply
 
-    def _answer(self, user_id: str, user_name: str, message: str, is_moderator, is_broadcaster, roles) -> str | None:
+    def _answer(self, user_id: str, user_name: str, message: str, is_moderator, is_broadcaster, roles,
+                redeemed=False) -> str | None:
         message = message.strip()
         match = re.match(r'^(!\S+)(?:\s+(.*))?$', message, re.DOTALL)
         if not match or self.closed:
@@ -226,6 +235,8 @@ class CommandEngine:
                 blocked = self.policy.viewer_match(user_id, user_name)
                 if blocked:
                     return blocked.message
+            if not (redeemed or is_moderator or is_broadcaster) and request_mode(self.settings) == POINTS:
+                return use_the_reward(self.settings, self._points_open())
             if self.settings.live_only and not is_broadcaster and self.stream_live is not True:
                 if self.stream_live is False:
                     return 'Song requests open when the stream is live.'
@@ -306,33 +317,33 @@ class CommandEngine:
                         cooldown_seconds=cooldown,
                         is_broadcaster=is_broadcaster, sign_in_id=getattr(session, 'sign_in_id', lambda: '')())
                 self.on_change()
+                song = f'{track.title} — {track.artist}'
+
+                def saved(start, after):
+                    return Reply(f'{start}: {song}. {after}', request_id, song, after)
                 if self.settings.native_queue_enabled and self.deferred_native_delivery:
                     self.on_request_accepted(request_id)
                     if not apple:
                         # "Accepted" is kept for what the service itself says about an add.
-                        return Reply(f'♫ Request #{request_id} received: {track.title} — {track.artist}. '
-                                     f'Spindle will send it to {player} automatically.', request_id)
-                    return Reply(
-                        f'♫ Request #{request_id} accepted: {track.title} — {track.artist}. '
-                        f'Spindle will add it to {player} automatically.', request_id)
+                        return saved(f'♫ Request #{request_id} received',
+                                     f'Spindle will send it to {player} automatically.')
+                    return saved(f'♫ Request #{request_id} accepted',
+                                 f'Spindle will add it to {player} automatically.')
                 if not apple:
-                    return Reply(f'♫ Request saved in Spindle: {track.title} — {track.artist}. Not yet sent to '
-                                 f'{player}. Automatic delivery is off.', request_id)
+                    return saved('♫ Request saved in Spindle',
+                                 f'Not yet sent to {player}. Automatic delivery is off.')
                 if self.settings.native_queue_enabled and self.native_queue is not None:
                     delivery = self.native_queue.enqueue(track, first_request=not bool(self.store.queued()))
                     if delivery.verified:
                         self.store.mark_queued(request_id)
                         self.on_change()
                         self.on_status(f'Apple Music Up Next confirmed: {track.title} — {track.artist}')
-                        return Reply(f'♫ Added to Apple Music Up Next: {track.title} — {track.artist} '
-                                     f'(requested by @{user_name})', request_id)
+                        return Reply(f'♫ Added to Apple Music Up Next: {song} (requested by @{user_name})',
+                                     request_id, song, 'It is in Apple Music Up Next.')
                     self.on_status(f'Native queue could not be verified: {delivery.reason}')
-                    return Reply(f'♫ Request saved in Spindle: {track.title} — {track.artist}. Could not verify '
-                                 'Apple Music Up Next.', request_id)
-                return Reply(
-                    f'♫ Request saved in Spindle: {track.title} — {track.artist}. '
-                    'Not yet in Apple Music Up Next. '
-                    'Automatic queueing is disabled or unavailable.', request_id)
+                    return saved('♫ Request saved in Spindle', 'Could not verify Apple Music Up Next.')
+                return saved('♫ Request saved in Spindle',
+                             'Not yet in Apple Music Up Next. Automatic queueing is disabled or unavailable.')
             except (CatalogError, QueueError) as exc:
                 return str(exc)
 
@@ -374,6 +385,12 @@ class CommandEngine:
             return f'Removed request {position}: {target.title} — {target.artist}.'
 
         return None
+
+    def _points_open(self) -> bool:
+        try:
+            return self.points_open is None or bool(self.points_open())
+        except Exception:
+            return False
 
     def _link_id(self, query: str) -> str:
         """The song ID in a link of the active service, or '' (no lookup is made)."""

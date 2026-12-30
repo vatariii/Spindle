@@ -102,6 +102,9 @@ class Settings:
     # redeem; "managed" means Spindle's own Twitch app created it, so Spindle may complete or refund
     # its redemptions. Any other reward is read only: Spindle takes the request, never the points.
     channel_points_enabled: bool = False
+    # With Channel Points on: viewers can only request that way, not with !sr (spindle.request_mode).
+    # An earlier version ignores this and takes both.
+    channel_points_only: bool = False
     channel_points_reward_id: str = ''
     channel_points_reward_title: str = ''
     channel_points_reward_managed: bool = False

@@ -476,7 +476,8 @@ class MusicService(QObject):
         done = {}
 
         def delete():
-            done['deleted'] = window.store.delete_provider(SPOTIFY)   # first: if it fails, nothing changed
+            keeper = getattr(window, 'points', None) or window.store      # points of paid requests are decided too
+            done['deleted'] = keeper.delete_provider(SPOTIFY)     # first: if it fails, nothing changed
 
         def action():
             done['unlinked'] = self._end_sign_in(account, wait, before=delete)

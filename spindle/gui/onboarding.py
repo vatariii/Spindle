@@ -19,6 +19,7 @@ from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl, Si
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import QPushButton, QSizePolicy, QWidget
 
+from ..request_mode import BOTH, CHAT, POINTS, request_mode
 from . import fonts, icons, theme
 from .atmosphere import qcolor
 from .widgets import Badge, IconButton, Panel, button, discard, flow_row, hbox, plain_tip, text, tone_color, vbox
@@ -160,18 +161,21 @@ def prior_use(*, settings_saved: bool, prefs_saved: bool, client_id: str, has_re
     return bool(settings_saved or prefs_saved or (client_id or '').strip() or has_requests)
 
 
-SIMULATED_LINES = {
-    'Apple Music': ('A viewer types “!sr Paper Comets Juniper Vale” in chat.',
-                    'Spindle checks your rules and looks for that exact song in Apple Music.',
-                    'It joins Up next and goes in with Play Next when its turn comes.',
-                    'It shows as confirmed only once Spindle reads it back in Playing Next.'),
+ASKS = {
+    CHAT: 'A viewer types “!sr Paper Comets Juniper Vale” in chat.',
+    POINTS: 'A viewer redeems your Channel Points reward and types “Paper Comets Juniper Vale”.',
+    BOTH: 'A viewer types “!sr Paper Comets Juniper Vale” in chat, or redeems your reward and types the song.',
 }
 
 
-def simulated_lines(player: str) -> tuple:
-    if player in SIMULATED_LINES:
-        return SIMULATED_LINES[player]
-    return ('A viewer types “!sr Paper Comets Juniper Vale” in chat.',
+def simulated_lines(player: str, mode: str = CHAT) -> tuple:
+    """The path of one request, for the way viewers request songs now (spindle.request_mode)."""
+    if player == 'Apple Music':
+        return (ASKS[mode],
+                'Spindle checks your rules and looks for that exact song in Apple Music.',
+                'It joins Up next and goes in with Play Next when its turn comes.',
+                'It shows as confirmed only once Spindle reads it back in Playing Next.')
+    return (ASKS[mode],
             f'Spindle checks your rules and looks for that exact song in {player}.',
             f'It joins Up next and is added to the {player} queue when its turn comes.',
             f'{player} accepting it is not proof of where it lands, so it never shows as confirmed.')
@@ -413,7 +417,8 @@ class GuideCard(Panel):
         for step in steps:
             self.headers[step.key].set_step(step, step.key == self.opened)
         self.finished.setVisible(finished)
-        shown = (tuple(steps), self.opened, self.why_open, self.simulated_open, finished)
+        shown = (tuple(steps), self.opened, self.why_open, self.simulated_open, finished,
+                 getattr(self, 'request_mode', CHAT))
         if shown == self._shown:
             return
         self._shown = shown
@@ -517,7 +522,7 @@ class GuideCard(Panel):
         row.addStretch(1)
         col.addLayout(row)
         player = getattr(self, 'player', 'Apple Music')
-        for n, line in enumerate(simulated_lines(player), 1):
+        for n, line in enumerate(simulated_lines(player, getattr(self, 'request_mode', CHAT)), 1):
             col.addWidget(text(f'{n}. {line}', 'small', 'muted', wrap=True))
         col.addWidget(text('This is only a picture of the path: no request was made and nothing was sent.',
                            'small', 'muted', wrap=True))
@@ -672,7 +677,7 @@ class SetupGuide(QObject):
             self.prefs.setup_guide = 'finished'
             self.finished_now = True
             self.window.save_prefs()
-        self.card.player = sig.player
+        self.card.player, self.card.request_mode = sig.player, request_mode(self.window.settings)
         if self.shown:
             self.card.set_steps(steps, finished=self.prefs.setup_guide == 'finished')
         self.page.show_guide(self.shown)

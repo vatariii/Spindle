@@ -267,7 +267,7 @@ def test_empty_studio_says_why(qapp, window):
     assert page.empty.isVisible() and 'requests are paused' in page.empty.text()
     window.set_intake_open(True)
     pump(qapp)
-    assert 'Viewers can use !sr' in page.empty.text()
+    assert 'Viewers can type !sr' in page.empty.text()
 
 
 def test_controls_are_grouped_by_purpose_and_blocklist_opens_settings(qapp, window):

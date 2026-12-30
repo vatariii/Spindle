@@ -364,15 +364,12 @@ class PointsAttention(Panel):
         feed = self.feed
         settings = self.ctx.settings
         points = feed.points
-        provider_note = ''
-        if points.provider() != 'apple_music' and feed.total:
-            provider_note = ' Redemptions taken with Apple Music are kept and handled as before.'
         if not settings.channel_points_enabled:
             return ('Channel Points requests are off. These redemptions came in earlier and are kept until they are '
-                    'handled.') + provider_note
+                    'handled.')
         state = points.availability()
         if state.state not in ('ready', 'ready_external'):
-            return state.sentence + provider_note
+            return state.sentence
         if not self._connected():
             return ('Twitch is not connected with Channel Points: redemptions wait, and Spindle handles its own '
                     "reward's points when it reconnects.")
@@ -476,8 +473,8 @@ class PointsAttention(Panel):
             f'Spindle asks Twitch to mark the redemption of {who}{song} complete, so the {pts} stay spent. Twitch does '
             'not let a completed redemption be refunded later.',
             'Complete',
-            detail='This is your decision about the points only. It does not tell Spindle the song was placed in '
-                   'Apple Music or played.')
+            detail='This is your decision about the points only. It does not tell Spindle the song was placed or '
+                   'played.')
 
     def decide(self, row, decision: str) -> None:
         """A button for one case: confirm Refund and Complete, then save on a worker thread with the

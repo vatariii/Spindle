@@ -202,20 +202,17 @@ def test_a_reward_chosen_while_twitch_moves_the_session_is_followed_after_the_mo
     run_client(w, monkeypatch, [first, second], scenario)
 
 
-def test_coming_back_to_apple_music_while_connected_takes_redemptions(live, monkeypatch):
+def test_the_switch_between_apple_music_and_spotify_keeps_the_subscription(live, monkeypatch):
     w = live()
     apple, w.engine.session = w.engine.session, SPOTIFY
     socket = FakeSocket()
 
     async def scenario(task):
         socket.feed(welcome())
-        await until(lambda: w.points.identity().broadcaster_id == BROADCASTER)
-        await asyncio.sleep(0.05)
-        assert w.fake.asked() == []
-        w.engine.session = apple
-        assert not takes(w)
-        w.points.follow_reward()                                                # as the window does on the switch
         await until(lambda: takes(w))
+        w.engine.session = apple
+        w.points.follow_reward()                                                # as the window does on the switch
+        await asyncio.sleep(0.05)
         w.engine.session = SPOTIFY
         w.points.follow_reward()
         await asyncio.sleep(0.05)
@@ -809,12 +806,12 @@ def test_switching_channel_points_off_and_on_again_follows_the_reward(desk):
     w.prefs.channel_points_reward_id, w.prefs.channel_points_reward_managed = REWARD, True
     w.window.connect_twitch()
     assert wait_for(w.qapp, lambda: w.fake.on() == [REWARD])
-    w.section.enabled.setChecked(False)
+    w.section.mode.buttons['chat'].setChecked(True)
     w.sockets[0].inbox._loop.call_soon_threadsafe(w.sockets[0].feed, CLOSE)
     w.window.twitch._pause = lambda seconds: asyncio.sleep(0)
     assert wait_for(w.qapp, lambda: len(w.sockets) == 2 and w.window.twitch_state == 'connected')
     assert w.fake.on('session-2') == []
-    w.section.enabled.setChecked(True)
+    w.section.mode.buttons['points'].setChecked(True)
     assert wait_for(w.qapp, lambda: w.fake.on('session-2') == [REWARD])
     assert wait_for(w.qapp, lambda: w.section.state.text().startswith('Spindle takes song requests from'))
 

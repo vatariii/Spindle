@@ -22,7 +22,7 @@ GROUPS = (('music', 'Music service', 'play', 'Where requests go: Apple Music, or
           ('delivery', 'Delivery', 'shield', 'How requests reach your music service.'),
           ('rules', 'Request rules', 'rules', 'Who can request, how often and how long songs can be.'),
           ('blocklist', 'Blocklist', 'close', 'Artists, songs and viewers whose requests are not taken.'),
-          ('points', 'Channel Points', 'twitch', 'Song requests viewers redeem with channel points. Off by default.'),
+          ('points', 'Channel Points', 'twitch', 'Let viewers request songs in chat, with Channel Points, or both.'),
           ('appearance', 'Appearance', 'appearance', 'How Spindle looks, and how the current cover behaves.'),
           ('export', 'Local integrations', 'open', 'Files for OBS text sources and other apps on this PC. Off by default.'),
           ('diagnostics', 'Support', 'folder', 'A support bundle you can share, reports for troubleshooting, '

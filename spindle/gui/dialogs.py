@@ -154,7 +154,8 @@ ABOUT_ENDORSEMENT = ('Spindle is an independent app. It is not made, approved or
 ABOUT_LIMITS = ('What Spindle does not do: it never plays, pauses, skips or seeks music, and never changes the '
                 'device that plays it. Apple Music delivery uses Windows accessibility controls; it is not a '
                 'guarantee for every game or anti-cheat system. Only Apple Music placements are confirmed; Spotify '
-                'accepting an add is not proof of where it lands. Channel Points work with Apple Music only.')
+                'accepting an add is not proof of where it lands. Channel Points need a Twitch Affiliate '
+                'or Partner channel.')
 ABOUT_CONTACT = 'Made by Vatari. Questions and support: github.com/vatariii/Spindle'
 
 

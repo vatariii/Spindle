@@ -46,6 +46,14 @@ def _safely(check) -> bool:
         return False
 
 
+def _said(words) -> str:
+    """The words, or '' when they cannot be read now (the confirmation is still shown)."""
+    try:
+        return str(words() or '')
+    except Exception:
+        return ''
+
+
 class MusicSection(QWidget):
     """The 'Music service' group's contents: the choice, and the Spotify setup panel."""
 
@@ -275,13 +283,15 @@ class MusicSection(QWidget):
     def _disconnect(self):
         if self.ctx.music.waiting:
             return                             # it says what it waits for already
+        points = getattr(self.ctx, 'points', None)
+        paid = _said(lambda: points.delete_note('spotify')) if points is not None else ''
         if not self.ctx.confirm('Disconnect Spotify and delete its data?',
                                 'Spindle signs out of Spotify, deletes the saved sign-in and deletes every Spotify '
                                 'request on this PC, waiting or finished, from the request list and its backups. '
                                 'Requests go to Apple Music again.',
                                 'Disconnect and delete',
                                 detail='This cannot be undone. Songs already in your Spotify queue stay there. Your '
-                                       'Client ID is kept so you can sign in again.'):
+                                       'Client ID is kept so you can sign in again.' + paid):
             return
         # While a request is being sent it says so and tries again by itself. The file is cleaned on a
         # worker thread; the full report replaces the first sentence when it is.

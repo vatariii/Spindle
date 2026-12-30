@@ -63,8 +63,8 @@ def test_turning_it_on_saves_and_the_next_connection_takes_redemptions(qapp, win
     connect(window, monkeypatch)
     window.show_page('settings')
     section = window.settings_page.points_section
-    assert not section.enabled.isChecked()
-    section.enabled.setChecked(True)
+    assert section.mode.value() == 'chat'
+    section.mode.buttons['both'].setChecked(True)
     pump(qapp)
     assert window.settings.channel_points_enabled is True
     assert section.allow_button.isVisible()             # the permission is not known to be given
@@ -162,5 +162,5 @@ def test_the_switches_show_the_saved_state_after_a_reload(qapp, window):
     window.settings.channel_points_auto_refund = False
     section.refresh()
     pump(qapp, 0.4)
-    assert section.enabled.isChecked() and section.enabled._pos > 0.9
+    assert section.mode.value() == 'both'
     assert not section.auto_refund.isChecked() and section.auto_refund._pos < 0.1
