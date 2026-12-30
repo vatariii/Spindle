@@ -487,16 +487,18 @@ class Attribution:
     provider: str = ''          # its provider; local export takes an Apple Music credit only
 
 
-def attribution(track, active, recent) -> Attribution:
-    """Credit the current song to a request only when it is that request's song (is_request_for)."""
+def attribution(track, active, recent, points_ids=()) -> Attribution:
+    """Credit the current song to a request only when it is that request's song (is_request_for).
+    ``points_ids``: the requests that came from a Channel Points redemption."""
     if track is None or not getattr(track, 'title', ''):
         return Attribution('none')
     for request in list(active) + list(recent):
         if is_request_for(request, track):
             if request.viewer_id == LOCAL_VIEWER:
                 return Attribution('you', 'you', 'Added in Spindle', request.id, _provider_of(request))
+            where = 'with Channel Points' if request.id in points_ids else 'in Twitch chat'
             return Attribution('viewer', '@' + request.viewer_name,
-                               f'Requested in Twitch chat at {local_time(request.created_at)}', request.id,
+                               f'Requested {where} at {local_time(request.created_at)}', request.id,
                                _provider_of(request))
     return Attribution('none', '', 'Not a viewer request')
 

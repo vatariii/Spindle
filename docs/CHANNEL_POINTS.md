@@ -92,7 +92,9 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
 
 * Apple Music: queue acceptance is not placement, only `delivery_outcome='confirmed'` fulfils. Spotify
   never says more than that it accepted the add, so `accepted` fulfils there, and only there. A Spotify
-  add whose answer was lost is never sent again and goes to manual review. A placed song
+  add whose answer was lost is never sent again by Spindle and goes to manual review. If the streamer
+  sends it again (Retry anyway), `song_requests.add_unclear` remembers it: only an accepted later try
+  completes it, and a refused one still leaves the points to the streamer. A placed song
   that is later removed from Spindle's list is still fulfilled, never refunded.
 * `*_pending` is the outbox. Before a write the row is committed as `*_sending`. A timeout, a
   connection reset, a 5xx or an answer without a status leaves it there, and the next pass reads the
@@ -181,7 +183,8 @@ time, never on the interface's.
   Stage 3 needed no change: a dismissed redemption is `left_to_streamer` (a state every
   build with the table knows, never in the outbox) on a row with `managed=0`, and the reason says it
   was dismissed.
-  1.1.0 adds `provider TEXT NOT NULL DEFAULT ''` in the same way.
+  1.1.0 adds `provider TEXT NOT NULL DEFAULT ''` in the same way, and `add_unclear INTEGER NOT NULL
+  DEFAULT 0` to `song_requests` (no new schema number: earlier versions name the columns they use).
 * **Rollback.** Spindle 0.8.x/0.9.x open the file normally (same schema version) and ignore the
   extra table. If an older build removes or plays a request meanwhile, this build derives the points
   decision from the request's state when it returns, by the same rules. Spindle 0.7.0 is unaffected
@@ -190,13 +193,14 @@ time, never on the interface's.
   yet completed then stay open in the Twitch reward queue (nothing is refunded or completed twice,
   because nothing is known to do).
 * **Retention.** Finished rows (viewer name, song text) are deleted 30 days after they finished, or
-  5 days for Spotify. A finished Spotify request is kept past its 5 days only while the points of its
-  redemption are undecided.
+  5 days for Spotify. One for a reward Spindle did not create counts from when its request finished.
+  A redemption that waits for the streamer's decision stays; its Spotify request goes after 5 days
+  all the same (never before Spindle has moved the points on from `awaiting`).
 * **Disconnect and delete (Spotify).** In one transaction: the points of every Spotify request still
   waiting on one are decided (`settle_before_delete`: never sent, returned; accepted, completed; the
   rest, the streamer), the typed words and refusal reasons are emptied, the viewer's name and ID too for
   settled rows, and the requests are deleted. IDs stay, so a replayed event is never taken twice. The
-  backups are cleaned in the same way (`forget_redemption_words`), and the confirmation says how many
+  backups are cleaned in the same way, and there every viewer's name goes (`forget_redemption_words`), and the confirmation says how many
   points are returned or left to the streamer (`ChannelPoints.delete_note`).
 
 ## Hooks for the interface

@@ -27,7 +27,7 @@ Approved by the owner on 30 December 2026. Extends [CHANNEL_POINTS.md](../../CHA
 A redemption row holds what the viewer typed and why a request was refused, which can name a Spotify song. So for Spotify:
 
 - finished rows are deleted after 5 days, as Spotify requests are (30 days for Apple Music);
-- a finished Spotify request is not deleted while its points are still undecided;
+- a finished Spotify request is not deleted before Spindle has decided its points or left them to the streamer;
 - **Disconnect and delete** first decides the points of every Spotify request (never sent: returned; accepted: completed; unclear: the streamer decides), in the same transaction as the deletion, then removes the typed words, refusal reasons and, for finished rows, the viewer's name and ID. Undecided rows keep the viewer's name so the streamer can settle them. Backups are cleaned the same way;
 - log lines that name a song are marked so they go with the rest.
 

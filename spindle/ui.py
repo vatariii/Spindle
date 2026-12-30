@@ -27,13 +27,13 @@ from .apple_media import AppleMusicMonitor
 from .media_monitor import PlaybackMonitor
 from .auto_queue import AutoQueueService
 from .catalog import Catalog
-from .channel_points import _NOT_PLACED_OUTCOMES
+from .channel_points import external_note
 from .commands import CommandEngine
 from .models import Said
 from .native_queue import NativeQueueBridge
 from .providers.session import ProviderSession, ensure_usable
-from .request_mode import BOTH, CHAT, MODES, POINTS, request_mode
-from .queue_store import SPOTIFY_RETENTION_DAYS, QueueStore, StoreMigrationError
+from .request_mode import BOTH, CHAT, MODES, POINTS, how_viewers_request, request_mode
+from .queue_store import SPOTIFY_RETENTION_DAYS, QueueStore, StoreMigrationError, never_added
 from .settings import Settings, data_dir
 from . import support_bundle
 from .policy import Blocklist
@@ -230,6 +230,7 @@ class SpindleWindow(QMainWindow):
                                                        on_status=self.bus.status.emit)
         self.cleared_listeners.append(self.points.requests_changed)
         self.engine.points_open = getattr(self.points, 'open_to_viewers', None)
+        self.engine.points_paused = getattr(self.points, 'reward_paused', None)
         # Studio's attention list and the Inspector's points line read a snapshot of the ledger,
         # reloaded (coalesced) when the ledger changes; never while painting.
         from .gui.points_attention import PointsFeed
@@ -928,9 +929,13 @@ class SpindleWindow(QMainWindow):
             rows.append(('Blocked', ', '.join(f'{n} {k}{"s" if n != 1 else ""}' for k, n in counts.items() if n)))
         return rows
 
+    def paid_with_points(self, request_id) -> bool:
+        """Whether this request came from a Channel Points redemption (False when it cannot be read)."""
+        return bool(self.history.points_request_ids((request_id,)))
+
     def chat_message_for(self, v):
-        if not v.viewer:
-            return ''
+        if not v.viewer or self.paid_with_points(v.id):
+            return ''                       # a redemption's words are not a chat message
         for e in self.chat_log:
             if e['who'].lower() == v.viewer.lower() and e['message'].lower().startswith('!sr'):
                 return e['message']
@@ -1242,7 +1247,8 @@ class SpindleWindow(QMainWindow):
         old_views = list(self._views)
         self.track = track
         active = self._active_requests()
-        self.attribution_now = views.attribution(track, active, self.history.recent(limit=50)[:20])
+        self.attribution_now = views.attribution(track, active, self.history.recent(limit=50)[:20],
+                                                 self.history.points_request_ids() or ())
         changed = (track is None) != (previous is None) or (
             track is not None and previous is not None
             and (track.title, track.artist, track.album, track.provider, track.sign_in)
@@ -1364,6 +1370,9 @@ class SpindleWindow(QMainWindow):
             self.settings_page.points_section.refresh()     # what can be done now changed
         if 'twitch' in lower or 'channel points' in lower:
             self.points_feed.schedule()                     # Studio's Channel Points section follows
+            guide = self.__dict__.get('guide')
+            if guide is not None:
+                guide.refresh_soon()                        # Now says how viewers can request
         if request_id is not None or any(w in lower for w in DELIVERY_WORDS):
             if 'twitch' not in lower:
                 self.delivery_log.insert(0, (datetime.now().strftime('%H:%M:%S'), message, classify(message)))
@@ -1436,7 +1445,7 @@ class SpindleWindow(QMainWindow):
         if self.track is not None:
             # The credit looks no further back than the 20 latest (as update_track does): the same rows,
             # newest first, already read above.
-            credit = views.attribution(self.track, pending, recent[:20])
+            credit = views.attribution(self.track, pending, recent[:20], self.history.points_request_ids() or ())
             if credit != self.attribution_now:
                 self.attribution_now = credit
                 self._show_credit()
@@ -2092,6 +2101,13 @@ class SpindleWindow(QMainWindow):
         self.settings_page.sync_from_settings()
         self.refresh_queue()
 
+    def how_viewers_request(self) -> str:
+        """How viewers can request songs now, or why they cannot (for Now's and Studio's empty lists)."""
+        problem = ''
+        if request_mode(self.settings) != CHAT and not self.points.open_to_viewers():
+            problem = self.points.availability().sentence
+        return how_viewers_request(self.settings, problem)
+
     def request_mode_changed(self) -> None:
         """How viewers request songs was changed in Settings: say it, and show it where it is explained."""
         self.log(f'How viewers request songs: {dict(MODES)[request_mode(self.settings)]}.')
@@ -2141,11 +2157,8 @@ class SpindleWindow(QMainWindow):
             k = preview['review']
             points_note += (f' {k} paid with Channel Points {"is" if k == 1 else "are"} left to you to complete or refund: the '
                             'song may have been added by the earlier try.')
-        if preview.get('external'):
-            k = preview['external']
-            points_note += (f' {k} came from a reward Spindle did not create: refund {"it" if k == 1 else "them"} in '
-                            'your Twitch reward queue if you want to.')
-        again = sum(bool(r.attempts) and r.delivery_outcome not in _NOT_PLACED_OUTCOMES for r in waiting)
+        points_note += external_note(preview.get('external', 0))
+        again = sum(not never_added(r.provider, r.attempts, r.delivery_outcome, r.add_unclear) for r in waiting)
         if again:                           # sent again by the streamer after an uncertain add
             body = (f'{"These requests are" if n != 1 else "This request is"} waiting and will be removed from Spindle. '
                     f'{again if n != 1 else "It"} may already be in {player} from an earlier try.')

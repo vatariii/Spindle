@@ -39,6 +39,7 @@ def test_going_between_points_only_and_both_never_touches_the_connection(qapp, w
 def test_every_screen_says_how_viewers_request_now(qapp, window, monkeypatch):
     connect(window, monkeypatch)
     window.twitch_state = 'connected'
+    monkeypatch.setattr(window.points, 'open_to_viewers', lambda: True)     # Twitch confirmed the reward
     window.settings.channel_points_reward_id = 'r1'
     window.settings.channel_points_reward_title = 'Pick a song'
     window.show_page('settings')

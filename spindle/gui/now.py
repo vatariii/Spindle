@@ -962,7 +962,8 @@ class NowPage(QWidget):
             body = ('Requests are paused: new requests are turned away. Waiting requests still go out. You '
                     'can still add a song from the box above.')
         elif twitch == 'connected':
-            body = f'{how_viewers_request(settings)} {APPEAR_HERE}'
+            how = getattr(self.ctx, 'how_viewers_request', None)
+            body = f'{how() if callable(how) else how_viewers_request(settings)} {APPEAR_HERE}'
         elif twitch in ('connecting', 'reconnecting'):
             body = 'Connecting to Twitch chat. Requests appear here in the order they play.'
         else:

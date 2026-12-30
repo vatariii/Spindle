@@ -638,12 +638,25 @@ class Journey(QWidget):
         p.end()
 
 
-def journey_steps(v, background: bool):
+def came_with_points(ctx, v) -> bool:
+    """True when the request on this row came from a Channel Points redemption."""
+    paid = getattr(ctx, 'paid_with_points', None)
+    return bool(v is not None and callable(paid) and paid(v.id))
+
+
+def _received(v, paid: bool):
+    """A request's first step. ``paid``: it came from a Channel Points redemption."""
+    how = ('Requested in Spindle' if not v.who.startswith('@') else
+           'Redeemed with Channel Points' if paid else 'Received in Twitch chat')
+    return ('done', how, '', v.created)
+
+
+def journey_steps(v, background: bool, paid: bool = False):
     if v is None:
         return []
     if v.provider != 'apple_music':
-        return _append_journey(v)
-    received = ('done', 'Received in Twitch chat' if v.who.startswith('@') else 'Requested in Spindle', '', v.created)
+        return _append_journey(v, paid)
+    received = _received(v, paid)
     matched = ('done', "Matched in Apple's catalog", 'Exact title and artist', '')
     placed_title = 'Placed with Play Next and confirmed in Playing Next' if background else 'Added to Up Next and confirmed'
     if v.phase == 'owner_resolved':
@@ -672,10 +685,10 @@ def journey_steps(v, background: bool):
     return [received, matched, waiting.get(v.key, waiting['line']), ('todo', placed_title, '', ''), ('todo', 'Played', '', '')]
 
 
-def _append_journey(v):
+def _append_journey(v, paid: bool = False):
     """An append-only provider: an add can be accepted, never confirmed, and playing is never proven."""
     player = player_of(v)
-    received = ('done', 'Received in Twitch chat' if v.who.startswith('@') else 'Requested in Spindle', '', v.created)
+    received = _received(v, paid)
     matched = ('done', f'Matched in {player}', 'Exact song from its catalog', '')
     accepted = ('done', f'Accepted by {player}', 'Not proof it is in the queue or plays next', '')
     if v.phase == 'owner_resolved':
@@ -923,7 +936,7 @@ class Inspector(Panel):
         message = self.ctx.chat_message_for(v)
         self.chat.setText(f'Chat message: {message}' if message else '')
         self.chat.setVisible(bool(message))
-        self.journey.set_steps(journey_steps(v, self.ctx.background_line()))
+        self.journey.set_steps(journey_steps(v, self.ctx.background_line(), came_with_points(self.ctx, v)))
         self.repaint_thumb()
         self.note.setText(inspector_note(v))
         why = inspector_reason(v)
@@ -1506,7 +1519,8 @@ class StudioPage(QWidget):
                 self.current_tab, source=self.source_filter, status=status, query=self.search.text().strip(),
                 tab_has_rows=bool(sets[self.current_tab]), filtered_has_rows=bool(narrowed), player=player,
                 intake_open=getattr(settings, 'requests_enabled', True),
-                sending_on=getattr(settings, 'native_queue_enabled', True), how=how_viewers_request(settings))
+                sending_on=getattr(settings, 'native_queue_enabled', True), how=ctx.how_viewers_request() if hasattr(ctx, 'how_viewers_request')
+                else how_viewers_request(settings))
             if group != 'all' and self.current_tab in ('played', 'removed') and not sets[self.current_tab]:
                 empty = HISTORY_EMPTY[group][self.current_tab]
             self.empty.setText(empty)

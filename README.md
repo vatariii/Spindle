@@ -59,7 +59,7 @@ Studio has two separate switches. Neither stops the song that is playing.
 
 | In Studio | What it does |
 | :-- | :-- |
-| **Taking requests**, with **Pause requests** | New requests are turned away in chat. Requests already waiting still go out. The state reads **Requests paused** until you choose **Open requests** |
+| **Taking requests**, with **Pause requests** | New requests are turned away, in chat and with Channel Points. Requests already waiting still go out. The state reads **Requests paused** until you choose **Open requests** |
 | **Sending on**, with **Pause sending** | Waiting requests stay in Spindle's line. New ones are still taken. The state reads **Sending paused** until you choose **Resume sending** |
 
 ## Small players
@@ -116,7 +116,7 @@ As the broadcaster you skip the queue limits and the waiting time. The longest s
 
 - Settings, requests and history stay on your PC, in `%LOCALAPPDATA%\Spindle`. Twitch and Spotify logins are kept in Windows Credential Manager. There is no usage tracking.
 - Spindle talks to Twitch, to Apple for its public catalog search and cover pictures, to Spotify if you choose it, and to artwork.m8tec.top if you turn animated covers on. Its chat replies name songs in public. `!song` names whatever is playing, not only requests.
-- **Leaving Spotify.** **Disconnect and delete Spotify data** in Settings, Music service signs out and deletes the saved sign-in, every Spotify request, waiting or finished, from the request list and its backups, and the Spotify covers and titles Spindle was showing. It leaves the songs you or your moderators blocked while Spotify was in use (title, artist and Spotify track ID), your Client ID, messages already in Twitch chat, and songs already in your Spotify queue. Remove blocked songs in Settings, Blocklist. Remove the app's access on Spotify's own Apps page.
+- **Leaving Spotify.** **Disconnect and delete Spotify data** in Settings, Music service signs out and deletes the saved sign-in, every Spotify request, waiting or finished, from the request list and its backups, and the Spotify covers and titles Spindle was showing. It leaves the songs you or your moderators blocked while Spotify was in use (title, artist and Spotify track ID), your Client ID, messages already in Twitch chat, and songs already in your Spotify queue. Records of Channel Points redemptions stay, without the words viewers typed, until 5 days after their points are settled; while the points are open, they name the viewer. Remove blocked songs in Settings, Blocklist. Remove the app's access on Spotify's own Apps page.
 - **Update check.** On by default, but nothing is sent until its explanation in Settings, Support has been on screen, and even then the first check waits for the next start. After that, a packaged Spindle asks GitHub's releases address for the newest release at most once a day. It is one plain request. GitHub sees your IP address and Spindle's version. Nothing is downloaded or installed, and the switch beside the explanation turns it off. A copy run from source never checks.
 
 More: [local files, support bundle and update check](docs/PRIVACY_LOCAL_FILES.md), and [privacy and terms for Spotify](docs/SPOTIFY_PRIVACY_AND_TERMS.md).

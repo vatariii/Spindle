@@ -116,6 +116,7 @@ class CommandEngine:
         # Whether a redeemed request can be taken now (spindle.channel_points), for the answer viewers
         # get in chat while only Channel Points are taken. None: not known, taken as open.
         self.points_open = None
+        self.points_paused = None           # callable: the reward was paused in Twitch when last seen
         self._names = {}                    # casefolded display name -> Twitch user ids seen with it
         self.broadcaster_ids = set()        # the channel's own Twitch user id, once known
         self.closed = False                 # Spindle is closing: see close()
@@ -235,8 +236,6 @@ class CommandEngine:
                 blocked = self.policy.viewer_match(user_id, user_name)
                 if blocked:
                     return blocked.message
-            if not (redeemed or is_moderator or is_broadcaster) and request_mode(self.settings) == POINTS:
-                return use_the_reward(self.settings, self._points_open())
             if self.settings.live_only and not is_broadcaster and self.stream_live is not True:
                 if self.stream_live is False:
                     return 'Song requests open when the stream is live.'
@@ -244,6 +243,9 @@ class CommandEngine:
                               'Try again once it is live.')
                 reply.live_unknown = True
                 return reply
+            # After the live check: a viewer is never told to redeem while the redemption would be refused.
+            if not (redeemed or is_moderator or is_broadcaster) and request_mode(self.settings) == POINTS:
+                return use_the_reward(self.settings, self._points_open(), self._reward_paused())
             if not arg:
                 return f'Usage: !sr AMEN Beyoncé (or paste a direct {player} song link).'
             try:
@@ -389,6 +391,12 @@ class CommandEngine:
     def _points_open(self) -> bool:
         try:
             return self.points_open is None or bool(self.points_open())
+        except Exception:
+            return False
+
+    def _reward_paused(self) -> bool:
+        try:
+            return self.points_paused is not None and bool(self.points_paused())
         except Exception:
             return False
 

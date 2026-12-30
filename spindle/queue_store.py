@@ -104,6 +104,11 @@ _V1_COLUMNS = (
     ('checks', 'INTEGER NOT NULL DEFAULT 0'),            # automatic read-only checks of an uncertain add
     ('claim_owner', "TEXT NOT NULL DEFAULT ''"),         # the delivery worker that holds the claim
 )
+# Added by 1.1.0 without a new number: every version since 0.8.0 names the columns it writes, and
+# reads only the ones it knows, so they open the file as before.
+_LATER_COLUMNS = (
+    ('add_unclear', 'INTEGER NOT NULL DEFAULT 0'),       # an earlier add may have reached the player; never cleared
+)
 # A claim made by another delivery worker is left alone for this long: that worker may be about
 # to commit add_in_flight. Its token still guards the write if the lease runs out first.
 CLAIM_LEASE_SECONDS = 120.0
@@ -175,18 +180,34 @@ def backup_path(db: Path, version: int, stamp: str) -> Path:
     return candidate
 
 
+# What a music service answers when it is certain that nothing was added.
+NOT_PLACED_OUTCOMES = ('not_sent', 'rejected', 'unavailable')
+
+
+def never_added(provider: str, attempts, outcome: str, unclear) -> bool:
+    """Whether a request that waits in line (or did, until it was removed) is certain not to be in the
+    player's queue: nothing was ever sent, or every send was answered that nothing was added. For
+    Spotify a request only comes back to the line after such an answer, unless the streamer sent it
+    again after an unclear one (``add_unclear``); its last outcome may say something else by then
+    (another sign-in)."""
+    if unclear:
+        return False
+    return provider == 'spotify' or int(attempts or 0) == 0 or outcome in NOT_PLACED_OUTCOMES
+
+
 def _has_redemptions(conn) -> bool:
     """Whether this database has the Channel Points table with the service of each redemption
     (spindle.channel_points makes it)."""
     return any(row[1] == 'provider' for row in conn.execute('PRAGMA table_info(reward_redemptions)'))
 
 
-def forget_redemption_words(conn, provider: str) -> int:
+def forget_redemption_words(conn, provider: str, *, copy: bool = False) -> int:
     """Before the requests of ``provider`` are deleted: what redemptions taken with it keep about its
     songs goes too (what the viewer typed, and why a request was refused, which can name the song), and
     for a settled one also who the viewer was. One whose points are not settled keeps the name, so the
     streamer can still settle it, and every row keeps its IDs, so a replay is never taken twice. Works on
-    a backup as well. Returns the rows changed; the caller commits."""
+    a backup as well (``copy``), where nobody settles points: there every name goes. Returns the rows
+    changed; the caller commits."""
     if not _has_redemptions(conn):
         return 0
     # A finished request paid with a reward Spindle does not manage: nothing is left to say about it.
@@ -194,7 +215,7 @@ def forget_redemption_words(conn, provider: str) -> int:
         "UPDATE reward_redemptions SET points='left_to_streamer', version=version+1 WHERE provider=? "
         "AND points='external' AND intake='admitted' AND request_id IN "
         f"(SELECT id FROM song_requests WHERE provider=? AND status NOT IN {_ACTIVE})", (provider, provider))
-    settled = "points IN ('fulfilled','refunded','left_to_streamer')"
+    settled = '1' if copy else "points IN ('fulfilled','refunded','left_to_streamer')"
     return conn.execute(
         "UPDATE reward_redemptions SET user_input='', "
         "reason=CASE WHEN intake='refused' THEN 'Spindle did not take the request.' ELSE reason END, "
@@ -239,6 +260,7 @@ class QueueStore:
                 # Spindle is refused without even its journal mode being touched.
                 self._refuse_future()
                 self._migrate()
+                self._add_later_columns()
                 # Spindle 0.7.0 used the same two settings, so they change nothing for its databases.
                 self.conn.execute('PRAGMA journal_mode=WAL')
                 # FULL sync: the add_in_flight commit must survive a crash or
@@ -312,6 +334,16 @@ class QueueStore:
             raise self._locked_or_failed(exc) from None
         except sqlite3.Error as exc:
             raise self._failed(exc) from None
+
+    def _add_later_columns(self) -> None:
+        existing = {row[1] for row in self.conn.execute('PRAGMA table_info(song_requests)')}
+        for name, declaration in _LATER_COLUMNS:
+            if name not in existing:
+                try:
+                    self.conn.execute(f'ALTER TABLE song_requests ADD COLUMN {name} {declaration}')
+                except sqlite3.OperationalError as exc:
+                    if 'duplicate column' not in str(exc):      # another window added it a moment ago
+                        raise
 
     def _locked_or_failed(self, exc) -> StoreMigrationError:
         if 'locked' in str(exc) or 'busy' in str(exc):
@@ -465,7 +497,7 @@ class QueueStore:
                     columns = {row[1] for row in other.execute('PRAGMA table_info(song_requests)')}
                     if 'provider' not in columns:
                         continue
-                    words = forget_redemption_words(other, provider)
+                    words = forget_redemption_words(other, provider, copy=True)
                     if other.execute('DELETE FROM song_requests WHERE provider=?', (provider,)).rowcount or words:
                         other.commit()
                         other.execute('VACUUM')
@@ -865,7 +897,7 @@ class QueueStore:
 
         Only for those provider answers: an uncertain write is never released here. The
         request goes back to its place in line, or is set aside when retrying cannot help."""
-        if outcome not in ('not_sent', 'rejected', 'unavailable'):
+        if outcome not in NOT_PLACED_OUTCOMES:
             raise ValueError(f'{outcome} does not prove that nothing was added')
         with self.lock:
             cur = self.conn.execute(
@@ -885,7 +917,8 @@ class QueueStore:
         The earlier add may already be in the player's queue, so sending it again can play the
         song twice. Refused unless the caller passes ``acknowledge_duplicate_risk=True`` after
         warning the streamer, and only once Spindle has stopped checking it on its own
-        (quarantined): while an add is in flight or still being checked, nothing is retried."""
+        (quarantined): while an add is in flight or still being checked, nothing is retried.
+        ``add_unclear`` remembers it, whatever the next try is answered."""
         if not acknowledge_duplicate_risk:
             raise QueueError('The earlier add may already be in the queue. Retrying can add the song twice, so it '
                              'needs an explicit decision.')
@@ -893,7 +926,7 @@ class QueueStore:
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET status='pending', delivery_phase='', delivery_outcome='', attempt_token='', "
-                "checks=0, claim_owner='', last_reason='Sent again by the streamer after an uncertain add.', "
+                "add_unclear=1, checks=0, claim_owner='', last_reason='Sent again by the streamer after an uncertain add.', "
                 "updated_at=? WHERE id=? AND status='verifying' AND delivery_phase='quarantined'" + extra,
                 [utcnow().isoformat(), request_id, *params],
             )
@@ -924,7 +957,7 @@ class QueueStore:
             row = self.conn.execute(
                 'SELECT status, delivery_phase, attempt_token, before_snapshot, '
                 'delivery_backend, last_reason, provider, delivery_outcome, observation, attempts, '
-                'checks, claim_owner, updated_at '
+                'checks, claim_owner, updated_at, add_unclear '
                 'FROM song_requests WHERE id=?',
                 (request_id,),
             ).fetchone()

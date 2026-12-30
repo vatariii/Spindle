@@ -68,7 +68,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from .commands import Reply, request_words
-from .queue_store import SPOTIFY_RETENTION_DAYS, QueueError, QueueStore, forget_redemption_words
+from .queue_store import SPOTIFY_RETENTION_DAYS, QueueError, QueueStore, forget_redemption_words, never_added
 from .request_mode import CHAT_WORKS, about_chat
 
 _log = logging.getLogger(__name__)
@@ -135,7 +135,6 @@ _INDEXES = (
     'CREATE INDEX IF NOT EXISTS reward_redemptions_points ON reward_redemptions(points)',
 )
 # Outcomes of a request that prove nothing reached the music service (see QueueStore.release_refused).
-_NOT_PLACED_OUTCOMES = ('not_sent', 'rejected', 'unavailable')
 
 BATCH = 500                 # request ids per SELECT in for_requests (well under SQLite's limit)
 LIST_LENGTHS = (32, 128, BATCH)     # the only lengths its list of ids has in the SQL text
@@ -520,7 +519,7 @@ class RedemptionLedger:
         with self.store.lock:
             rows = self.store.conn.execute(
                 "SELECT r.broadcaster_id, r.reward_id, r.redemption_id, r.intake, r.request_id, "
-                "s.id AS sid, s.provider AS sent_to, s.status, s.delivery_phase, s.delivery_outcome, s.attempts "
+                "s.id AS sid, s.provider AS sent_to, s.status, s.delivery_phase, s.delivery_outcome, s.attempts, s.add_unclear "
                 "FROM reward_redemptions r LEFT JOIN song_requests s ON s.id = r.request_id "
                 "WHERE r.points='awaiting' AND r.intake IN ('admitted','refused')").fetchall()
             for row in rows:
@@ -556,7 +555,7 @@ class RedemptionLedger:
         if status in ('pending', 'verifying', 'queued'):
             return None, ''
         if (status == 'removed' and phase in ('', 'set_aside')
-                and (int(attempts or 0) == 0 or outcome in _NOT_PLACED_OUTCOMES)):
+                and never_added(row['sent_to'], attempts, outcome, row['add_unclear'])):
             # Removed (or cleared) while it was still waiting, and nothing was ever sent, or every
             # send was answered that nothing was added.
             return refund, f'Removed before Spindle sent it to {player}.'
@@ -569,20 +568,27 @@ class RedemptionLedger:
 
     @staticmethod
     def _awaiting_of(conn, provider: str) -> list:
-        """The paid requests of ``provider`` whose points are undecided, as they stand once deleted."""
+        """The paid requests of ``provider`` whose points are undecided, as they stand once deleted. One
+        claimed for Spotify was not sent: 'add_in_flight' is always saved before the write."""
         return conn.execute(
             "SELECT r.broadcaster_id, r.reward_id, r.redemption_id, r.intake, s.id AS sid, s.provider AS sent_to, "
             "CASE WHEN s.status IN ('pending','verifying','queued') THEN 'removed' ELSE s.status END AS status, "
-            "s.delivery_phase, s.delivery_outcome, s.attempts "
+            "CASE WHEN s.delivery_phase='claimed' AND s.provider='spotify' THEN '' ELSE s.delivery_phase END "
+            "AS delivery_phase, s.delivery_outcome, s.attempts, s.add_unclear "
             "FROM reward_redemptions r JOIN song_requests s ON s.id = r.request_id "
             "WHERE r.points='awaiting' AND r.intake='admitted' AND s.provider=?", (provider,)).fetchall()
 
     def preview_delete(self, provider: str, auto_refund: bool) -> dict:
-        """What ``settle_before_delete`` would decide, counted: 'refund' and 'yours'. Changes nothing."""
+        """What ``settle_before_delete`` would decide, counted: 'refund',
+        'yours' and 'external' (still open, for a reward Spindle did not create). Changes nothing."""
         with self.store.lock:
             rows = self._awaiting_of(self.store.conn, provider)
+            external = self.store.conn.execute(
+                "SELECT COUNT(*) FROM reward_redemptions r JOIN song_requests s ON s.id = r.request_id "
+                "WHERE r.points='external' AND r.intake='admitted' AND s.provider=? "
+                "AND s.status IN ('pending','verifying','queued')", (provider,)).fetchone()[0]
         targets = [self._decide(row, auto_refund)[0] for row in rows]
-        return {'refund': targets.count('refund_pending'),
+        return {'refund': targets.count('refund_pending'), 'external': external,
                 'yours': targets.count('refund_held') + targets.count('manual_review')}
 
     @classmethod
@@ -714,9 +720,14 @@ class RedemptionLedger:
         spotify_cutoff = _iso(now - timedelta(days=SPOTIFY_RETENTION_DAYS))
         done = ','.join(f"'{p}'" for p in POINTS_DONE)
         with self.store.lock:
+            # An external row is final as soon as it is admitted; its days count from when its request ended.
+            limit = "CASE WHEN provider='spotify' THEN ? ELSE ? END"
             cur = self.store.conn.execute(
                 f"DELETE FROM reward_redemptions WHERE points IN ({done}) AND intake<>'received' "
-                "AND updated_at < CASE WHEN provider='spotify' THEN ? ELSE ? END", (spotify_cutoff, cutoff))
+                f"AND updated_at < {limit} AND NOT (points='external' AND EXISTS (SELECT 1 FROM song_requests s "
+                "WHERE s.id = reward_redemptions.request_id AND (s.status IN ('pending','verifying','queued') "
+                f"OR COALESCE(NULLIF(s.updated_at,''), s.created_at) >= {limit.replace('provider', 's.provider')})))",
+                (spotify_cutoff, cutoff, spotify_cutoff, cutoff))
             self.store.conn.commit()
             gone = cur.rowcount or 0
         if gone:
@@ -730,6 +741,12 @@ class RedemptionLedger:
 # fetched by Spindle. Without the login, Twitch's creator dashboard.
 _REWARD_QUEUE_URL = 'https://www.twitch.tv/popout/{login}/reward-queue'
 _DASHBOARD_URL = 'https://dashboard.twitch.tv/'
+
+
+def external_note(k: int) -> str:
+    """For a confirmation that removes ``k`` requests paid with a reward Spindle did not create."""
+    return (f' {k} came from a reward Spindle did not create: refund {"it" if k == 1 else "them"} in your Twitch '
+            'reward queue if you want to.') if k else ''
 
 
 def reward_queue_url(login: str = '') -> str:
@@ -1080,6 +1097,7 @@ class ChannelPoints:
         self._follow_tries = 0
         self._held = {}             # recorded redemptions waiting to hear whether the stream is live, in order
         self._held_lock = threading.Lock()
+        self.paused_reward = ''      # the chosen reward, if it was paused in Twitch when last seen
         self._write_refused = False  # Twitch refused the manage permission since the last connection
         self._hold_until = None     # Twitch asked Spindle to slow down: no call about redemptions before this
 
@@ -1265,6 +1283,26 @@ class ChannelPoints:
                 self.settings, f'Twitch is busy, so Spindle cannot take requests from "{title}" yet; it tries again by '
                                f'itself {when}. {CHAT_WORKS}'))
 
+    def _reward_seen(self, reward: dict, *, paused: bool) -> None:
+        """What Twitch says about the chosen reward now: viewers are told its name in chat, so a new name
+        is kept, and whether it was paused when last seen (Twitch does not tell when that changes)."""
+        title = str(reward.get('title') or '')
+        with self._session_lock:
+            if reward.get('id') != self.settings.channel_points_reward_id:
+                return
+            self.paused_reward = str(reward['id']) if paused else ''
+            if not title or title == self.settings.channel_points_reward_title:
+                return
+            self.settings.channel_points_reward_title = title
+            try:
+                self.settings.save()
+            except OSError as exc:
+                _log.warning('The new name of the reward was not saved: %s', exc)
+
+    def reward_paused(self) -> bool:
+        with self._session_lock:
+            return bool(self.paused_reward) and self.paused_reward == self.settings.channel_points_reward_id
+
     def open_to_viewers(self) -> bool:
         """Whether a viewer who redeems the reward now has it taken: connected, and Twitch sends it."""
         with self._session_lock:
@@ -1306,6 +1344,7 @@ class ChannelPoints:
             return None
         if key[1] != self.settings.channel_points_reward_id:
             return None                     # another reward of the channel: not Spindle's business
+        self._reward_seen(reward, paused=False)     # it was redeemed just now
         existing = self.ledger.get(key)
         if existing is None:
             source = client if client is not None else self
@@ -1386,6 +1425,8 @@ class ChannelPoints:
             return False
         if answer.kind == 'ok':
             reward = next(r for r in answer.data if isinstance(r, dict) and r.get('id') == reward_id)
+            self._reward_seen(reward, paused=reward.get('is_enabled') is False)
+            title = str(reward.get('title') or title)
             if managed and reward.get('should_redemptions_skip_request_queue'):
                 self.on_status(f'"{title}" skips the Twitch request queue: Twitch completes its redemptions at once, '
                                'so Spindle cannot refund them.')
@@ -1514,10 +1555,11 @@ class ChannelPoints:
     def delete_note(self, provider: str) -> str:
         """For the confirmation before ``delete_provider``: what happens to points still undecided, or ''."""
         counts = self.ledger.preview_delete(provider, bool(self.settings.channel_points_auto_refund))
-        refund, yours = counts['refund'], counts['yours']
+        refund, yours, external = counts['refund'], counts['yours'], counts['external']
         return ((f' {refund} paid with Channel Points get{"s" if refund == 1 else ""} the points back.' if refund else '')
                 + (f' {yours} paid with Channel Points {"is" if yours == 1 else "are"} left to you to complete or refund.'
-                   if yours else ''))
+                   if yours else '')
+                + external_note(external))
 
     def requests_changed(self, request_ids=None) -> dict:
         """Call after requests were removed or cleared (Clear Pending, Remove, Mark played): decides,
@@ -1554,7 +1596,8 @@ class ChannelPoints:
             if row.points != 'awaiting':
                 continue
             request = self.ledger.store.delivery_state(request_id) or {}
-            if request.get('attempts') and request.get('delivery_outcome') not in _NOT_PLACED_OUTCOMES:
+            if request and not never_added(request['provider'], request['attempts'], request['delivery_outcome'],
+                                           request['add_unclear']):
                 out['review'] += 1      # sent again after an uncertain add: the first one may have been taken
             elif self.settings.channel_points_auto_refund:
                 out['refund'] += 1
