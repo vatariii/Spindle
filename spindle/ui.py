@@ -1799,15 +1799,20 @@ class SpindleWindow(QMainWindow):
                 window.refresh()                     # hidden ones too: Listen's next-up thumbnail
 
     def _prune_spotify(self):
-        try:
-            self.points.prune()             # first: a request is kept until its points are decided
-        except Exception as exc:
-            self.log(f'Channel Points could not be tidied up: {type(exc).__name__}')
+        self._tidy_points()                 # first: a request is kept until its points are decided
         pruned = self.music is not None and self.music.prune()
+        if pruned:
+            self._tidy_points()             # what was kept of a redemption goes with its request
         # The lines about requests finished that long ago are at least as old.
         self.forget_spotify_words(time.perf_counter() - SPOTIFY_RETENTION_DAYS * 86400)
         if pruned:
             self.refresh_queue(unseen_too=True)
+
+    def _tidy_points(self):
+        try:
+            self.points.prune()
+        except Exception as exc:
+            self.log(f'Channel Points could not be tidied up: {type(exc).__name__}')
 
     def switch_provider(self, target):
         """Switch intake, delivery and this window together (developer preview and tests). Raises
