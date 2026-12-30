@@ -934,7 +934,7 @@ class SpindleWindow(QMainWindow):
         return bool(self.history.points_request_ids((request_id,)))
 
     def chat_message_for(self, v):
-        if not v.viewer or views.way_forgotten(v.arrived) or self.paid_with_points(v.id):
+        if not v.viewer or self.paid_with_points(v.id):
             return ''                       # a redemption's words are not a chat message
         for e in self.chat_log:
             if e['who'].lower() == v.viewer.lower() and e['message'].lower().startswith('!sr'):

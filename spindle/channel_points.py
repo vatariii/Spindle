@@ -719,21 +719,28 @@ class RedemptionLedger:
         return done
 
     def prune(self, now: datetime | None = None) -> int:
+        """Finished rows past their time: what they say about the viewer goes (name, ID, the words typed,
+        the reason). While the request itself is kept, the rest stays, so it is still known to have been
+        paid with points; without it, the row is deleted. Returns how many rows changed or went."""
         now = now or _now()
         cutoff = _iso(now - timedelta(days=RETENTION_DAYS))
         spotify_cutoff = _iso(now - timedelta(days=SPOTIFY_RETENTION_DAYS))
         done = ','.join(f"'{p}'" for p in POINTS_DONE)
+        # An external row is final as soon as it is admitted; its days count from when its request ended.
+        limit = "CASE WHEN provider='spotify' THEN ? ELSE ? END"
+        request = 'EXISTS (SELECT 1 FROM song_requests s WHERE s.id = reward_redemptions.request_id{})'
+        live = request.format(" AND (s.status IN ('pending','verifying','queued') OR COALESCE(NULLIF(s.updated_at,''), "
+                              f"s.created_at) >= {limit.replace('provider', 's.provider')})")
+        due = (f"points IN ({done}) AND intake<>'received' AND updated_at < {limit} "
+               f"AND NOT (points='external' AND {live})")
+        times = (spotify_cutoff, cutoff, spotify_cutoff, cutoff)
         with self.store.lock:
-            # An external row is final as soon as it is admitted; its days count from when its request ended.
-            limit = "CASE WHEN provider='spotify' THEN ? ELSE ? END"
-            cur = self.store.conn.execute(
-                f"DELETE FROM reward_redemptions WHERE points IN ({done}) AND intake<>'received' "
-                f"AND updated_at < {limit} AND NOT (points='external' AND EXISTS (SELECT 1 FROM song_requests s "
-                "WHERE s.id = reward_redemptions.request_id AND (s.status IN ('pending','verifying','queued') "
-                f"OR COALESCE(NULLIF(s.updated_at,''), s.created_at) >= {limit.replace('provider', 's.provider')})))",
-                (spotify_cutoff, cutoff, spotify_cutoff, cutoff))
-            self.store.conn.commit()
-            gone = cur.rowcount or 0
+            conn = self.store.conn
+            gone = conn.execute(f"DELETE FROM reward_redemptions WHERE {due} AND NOT {request.format('')}", times).rowcount
+            gone += conn.execute(
+                f"UPDATE reward_redemptions SET user_name='', user_id='', user_input='', reason='', version=version+1 "
+                f"WHERE {due} AND (user_name<>'' OR user_id<>'' OR user_input<>'' OR reason<>'')", times).rowcount
+            conn.commit()
         if gone:
             self.changed()
         return gone
@@ -1190,10 +1197,10 @@ class ChannelPoints:
             self.settings.channel_points_reward_id = str(reward.get('id') or '')
             self.settings.channel_points_reward_title = str(reward.get('title') or '')
             self.settings.channel_points_reward_managed = bool(reward.get('managed'))
+            if self.closed_reward[0] != self.settings.channel_points_reward_id:     # else it may be older news
+                self.rewards_listed([reward])
             if not self._write_refused:     # a permission that was taken back is not about the reward
                 self.problem = ''           # an earlier refusal was about the other reward
-            self.closed_reward = (str(reward.get('id') or ''), closed_in_twitch(
-                {'is_enabled': reward.get('enabled'), 'is_paused': reward.get('paused')}))
         self.ledger.changed()
         self.follow_reward()
 
@@ -1313,6 +1320,14 @@ class ChannelPoints:
                 self.settings.save()
             except OSError as exc:
                 _log.warning('The new name of the reward was not saved: %s', exc)
+
+    def rewards_listed(self, rewards) -> None:
+        """Twitch just listed these rewards (``list_rewards``): whether the chosen one is closed is known anew."""
+        with self._session_lock:
+            for reward in rewards:
+                if reward.get('id') and reward['id'] == self.settings.channel_points_reward_id:
+                    self.closed_reward = (str(reward['id']), closed_in_twitch(
+                        {'is_enabled': reward.get('enabled'), 'is_paused': reward.get('paused')}))
 
     def reward_closed(self) -> str:
         """'paused' or 'turned off' when viewers could not redeem the chosen reward in Twitch the last time

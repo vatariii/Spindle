@@ -189,8 +189,11 @@ def test_finished_spotify_rows_go_after_five_days_and_apple_musics_after_thirty(
     now = cp._now()
     assert w.points.ledger.prune(now + timedelta(days=4)) == 0
     assert w.points.ledger.prune(now + timedelta(days=6)) == 1
-    assert row(w, 'spot') is None and row(w, 'apple').points == 'refunded'
-    assert w.points.ledger.prune(now + timedelta(days=31)) == 1
+    assert (row(w, 'spot').user_name, row(w, 'spot').user_id, row(w, 'spot').user_input) == ('', '', '')
+    assert row(w, 'apple').user_name == 'fan' and row(w, 'apple').points == 'refunded'
+    assert w.store.prune_spotify(now + timedelta(days=6)) == 1
+    assert w.points.ledger.prune(now + timedelta(days=6)) == 1 and row(w, 'spot') is None    # with its request
+    assert w.points.ledger.prune(now + timedelta(days=31)) == 1 and row(w, 'apple').user_name == ''
 
 
 def test_a_finished_request_stays_until_its_points_are_decided(world):  # noqa: F811

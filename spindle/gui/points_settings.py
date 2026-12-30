@@ -390,6 +390,9 @@ class ChannelPointsSection:
             self.list.clear()
             self._listed_for = asked_as or self._account()
             self._rewards = {str(r.get('id') or ''): r for r in result if isinstance(r, dict)}
+            listed = getattr(self._points(), 'rewards_listed', None)
+            if callable(listed):
+                listed(self._rewards.values())
             for reward in result:
                 item = QListWidgetItem(reward_line(reward))
                 item.setToolTip(plain_tip(reward_line(reward)))
@@ -397,6 +400,7 @@ class ChannelPointsSection:
                 self.list.addItem(item)
             self.list.setVisible(bool(result))
             self.refresh()
+            self._show_how()
             if not result:
                 self.state.setText('Your channel has no custom rewards yet. Create one here, or in Twitch.')
             return
@@ -422,6 +426,10 @@ class ChannelPointsSection:
             s.channel_points_reward_managed = bool(reward.get('managed'))
         self._save()
         self.refresh()
+        self._show_how()
+
+    def _show_how(self):
+        """Now and Studio say how viewers can request: as it is now."""
         changed = getattr(self.ctx, 'show_how_viewers_request', None)
         if callable(changed):
             changed()

@@ -194,8 +194,9 @@ time, never on the interface's.
 * **Restore.** Restoring a backup made before the table existed removes the ledger; redemptions not
   yet completed then stay open in the Twitch reward queue (nothing is refunded or completed twice,
   because nothing is known to do).
-* **Retention.** Finished rows (viewer name, song text) are deleted 30 days after they finished, or
-  5 days for Spotify. One for a reward Spindle did not create counts from when its request finished.
+* **Retention.** What finished rows say about the viewer (name, ID, song text, reason) is deleted 30 days
+  after they finished, or 5 days for Spotify. While the request itself is still in the history the rest
+  of the row stays, so the request is not taken for a chat request; without it the row is deleted. One for a reward Spindle did not create counts from when its request finished.
   A redemption that waits for the streamer's decision stays; its Spotify request goes after 5 days
   all the same (never before Spindle has moved the points on from `awaiting`).
 * **Disconnect and delete (Spotify).** In one transaction: the points of every Spotify request still

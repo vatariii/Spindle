@@ -180,6 +180,8 @@ def backup_path(db: Path, version: int, stamp: str) -> Path:
     return candidate
 
 
+SENT_AGAIN = 'Sent again by the streamer after an uncertain add.'
+_UNCLEAR_COUNTED = 'attempts=MAX(attempts, adds_refused+1)'     # one add more than was refused: see never_added
 # What a music service answers when it is certain that nothing was added.
 NOT_PLACED_OUTCOMES = ('not_sent', 'rejected', 'unavailable')
 
@@ -266,6 +268,7 @@ class QueueStore:
                 # power loss that happens during the Apple Music Add call.
                 self.conn.execute('PRAGMA synchronous=FULL')
                 self.conn.execute(_DOWNGRADE_GUARD)
+                self._count_unclear_adds()
                 self.conn.commit()
                 self._prune_metadata()
         except sqlite3.OperationalError as exc:
@@ -343,6 +346,12 @@ class QueueStore:
                 except sqlite3.OperationalError as exc:
                     if 'duplicate column' not in str(exc):      # another window added it a moment ago
                         raise
+
+    def _count_unclear_adds(self) -> None:
+        """0.8.0 and 0.9.0 sent a request again without counting the add before it."""
+        which = "WHERE status='pending' AND attempts=0 AND last_reason=?"
+        if self.conn.execute(f'SELECT 1 FROM song_requests {which} LIMIT 1', (SENT_AGAIN,)).fetchone():
+            self.conn.execute(f'UPDATE song_requests SET {_UNCLEAR_COUNTED} {which}', (SENT_AGAIN,))
 
     def _locked_or_failed(self, exc) -> StoreMigrationError:
         if 'locked' in str(exc) or 'busy' in str(exc):
@@ -918,8 +927,9 @@ class QueueStore:
         song twice. Refused unless the caller passes ``acknowledge_duplicate_risk=True`` after
         warning the streamer, and only once Spindle has stopped checking it on its own
         (quarantined): while an add is in flight or still being checked, nothing is retried.
-        The earlier add stays counted in ``attempts`` and never in ``adds_refused``, so it is still
-        known to be unclear whatever the next try is answered (see ``never_added``)."""
+        The earlier add stays counted in ``attempts`` (0.7.0 to 0.9.0 did not always count it) and never
+        in ``adds_refused``, so it is still known to be unclear whatever the next try is answered (see
+        ``never_added``)."""
         if not acknowledge_duplicate_risk:
             raise QueueError('The earlier add may already be in the queue. Retrying can add the song twice, so it '
                              'needs an explicit decision.')
@@ -927,7 +937,7 @@ class QueueStore:
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET status='pending', delivery_phase='', delivery_outcome='', attempt_token='', "
-                "checks=0, claim_owner='', last_reason='Sent again by the streamer after an uncertain add.', "
+                f"checks=0, claim_owner='', {_UNCLEAR_COUNTED}, last_reason='{SENT_AGAIN}', "
                 "updated_at=? WHERE id=? AND status='verifying' AND delivery_phase='quarantined'" + extra,
                 [utcnow().isoformat(), request_id, *params],
             )

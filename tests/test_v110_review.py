@@ -11,6 +11,7 @@ from spindle import channel_points as cp
 from spindle.gui import data as views
 from spindle.gui.points_settings import reward_line
 from spindle.gui.studio import journey_steps
+from spindle.models import Track
 from spindle.queue_store import QueueStore, never_added
 from tests.test_stage1_rewards import BROADCASTER, REWARD, admit, redemption, row, settings, world  # noqa: F401
 from tests.test_v091_privacy import spotify_window  # noqa: F401
@@ -276,16 +277,54 @@ def test_now_says_the_reward_was_paused_and_follows_a_new_choice(desk, monkeypat
     assert refreshed and '"Play my tune"' in refreshed[-1] and 'paused' not in refreshed[-1]
 
 
-def test_an_old_request_is_not_said_to_come_from_chat(desk):  # noqa: F811
+@pytest.mark.parametrize('provider,days', [('spotify', 7), ('apple_music', 31)])
+def test_an_old_paid_request_is_still_known_as_one_without_its_words(desk, provider, days):  # noqa: F811
     w = desk
     request_id = redeem(w, 'r1', 'slow orbit', 'bea').request_id
-    old = (cp._now() - timedelta(days=31)).isoformat()
-    w.store.conn.execute("UPDATE song_requests SET created_at=?, provider='apple_music' WHERE id=?", (old, request_id))
-    w.store.conn.execute('DELETE FROM reward_redemptions')
+    w.store.conn.execute("UPDATE song_requests SET provider=?, status='queued' WHERE id=?", (provider, request_id))
+    w.store.conn.execute("UPDATE reward_redemptions SET provider=?, points='fulfilled'", (provider,))
     w.store.conn.commit()
-    request = next(r for r in w.store.active() if r.id == request_id)
-    view = replace(views.past_view(request), who='@bea')
-    w.chat_log.insert(0, {'who': 'bea', 'message': '!sr glass harbour', 'time': '12:00'})
-    assert not w.paid_with_points(request_id) and w.chat_message_for(view) == ''
-    assert journey_steps(view, True, False)[0][1] == 'Requested on Twitch'
-    assert not views.way_forgotten('') and not views.way_forgotten(cp._now().isoformat())
+    later = cp._now() + timedelta(days=days)
+    assert w.points.ledger.prune(later - timedelta(days=3)) == 0
+    assert w.points.ledger.prune(later) == 1 and w.points.ledger.prune(later) == 0
+    kept = w.store.conn.execute('SELECT user_name, user_id, user_input, reason FROM reward_redemptions').fetchall()
+    assert [tuple(r) for r in kept] == [('', '', '', '')]
+    assert w.paid_with_points(request_id)
+    w.store.conn.execute('DELETE FROM song_requests')
+    w.store.conn.commit()
+    assert w.points.ledger.prune(later) == 1 and not w.paid_with_points(request_id)
+
+
+def test_the_list_of_rewards_tells_whether_the_chosen_one_is_open(desk, monkeypatch):  # noqa: F811
+    w = desk
+    monkeypatch.setattr(w.points, 'open_to_viewers', lambda: True)
+    section, mine = w.settings_page.points_section, {'id': REWARD, 'title': 'Request a song', 'managed': True}
+    section._finished('list', [{**mine, 'enabled': True, 'paused': True}])
+    assert w.how_viewers_request().endswith('paused in Twitch when Spindle last checked.')
+    old = section._rewards[REWARD]
+    w.points._reward_seen({'id': REWARD, 'title': 'Request a song'})        # a redemption arrives
+    section._use(old)                                                       # and the old row is clicked
+    assert w.points.reward_closed() == ''
+    section._finished('list', [{**mine, 'enabled': False}])
+    assert w.points.reward_closed() == 'turned off'
+
+
+@pytest.mark.parametrize('retried_by', ['0.9.0', '1.1.0'])
+def test_an_uncounted_add_of_090_is_unclear_once_it_is_sent_again(tmp_path, retried_by):
+    path = tmp_path / 'queue.db'
+    store = QueueStore(path)
+    request_id, _ = store.add(Track('Slow Orbit', 'Ivory Lanes', track_id='a1'), 'v1', 'fan', cooldown_seconds=0)
+    store.conn.execute("UPDATE song_requests SET status='verifying', delivery_phase='quarantined', "
+                       "delivery_outcome='uncertain' WHERE id=?", (request_id,))
+    if retried_by == '0.9.0':
+        store.conn.execute("UPDATE song_requests SET status='pending', delivery_phase='', delivery_outcome='', "
+                           "last_reason='Sent again by the streamer after an uncertain add.' WHERE id=?", (request_id,))
+        store.conn.commit()
+        store.close()
+        store = QueueStore(path)
+    else:
+        store.conn.commit()
+        assert store.retry_uncertain(request_id, acknowledge_duplicate_risk=True)
+    state = store.delivery_state(request_id)
+    assert not never_added(state['attempts'], state['delivery_outcome'], state['adds_refused'])
+    store.close()
