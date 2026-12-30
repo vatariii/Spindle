@@ -886,12 +886,12 @@ def test_a_redemption_can_only_ever_request_a_song(world, tmp_path, typed, who):
     said = []
     real = w.engine.handle
 
-    def handle(user_id, name, message, is_moderator=False, is_broadcaster=False, roles=()):
-        said.append((message.split(None, 1)[0], is_moderator))
-        return real(user_id, name, message, is_moderator, is_broadcaster, roles)
+    def handle(user_id, name, message, is_moderator=False, is_broadcaster=False, roles=(), *, redeemed=False):
+        said.append((message.split(None, 1)[0], is_moderator, redeemed))
+        return real(user_id, name, message, is_moderator, is_broadcaster, roles, redeemed=redeemed)
     w.engine.handle = handle
     admit(w, text=typed, user_id=who)
-    assert said == [('!sr', False)]
+    assert said == [('!sr', False, True)]
     assert w.prefs.requests_enabled is True and w.engine.policy.rules('artist') == []
     assert 'Waiting' in [r.title for r in w.store.active()]
 
