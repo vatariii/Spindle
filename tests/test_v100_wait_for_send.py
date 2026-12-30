@@ -284,7 +284,7 @@ def test_closing_spindle_while_it_waits_changes_nothing(desk):
 def test_a_deletion_that_fails_after_the_wait_changes_nothing_and_says_so(desk, monkeypatch):
     d = desk
 
-    def broken(provider):
+    def broken(provider, before=None):
         raise sqlite3.OperationalError('invented')
     d.sending()
     d.section._disconnect()

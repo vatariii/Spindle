@@ -2,7 +2,7 @@ name: Tests and Windows preview
 
 on:
   push:
-    branches: [main, feature/spotify-foundation, feature/v0.9.0-spotify, feature/v1.0.0-stage1, feature/v1.0.0-stage2, feature/v1.0.0-stage3]
+    branches: [main, feature/spotify-foundation, feature/v0.9.0-spotify, feature/v1.0.0-stage1, feature/v1.0.0-stage2, feature/v1.0.0-stage3, feature/v1.1.0-channel-points]
   pull_request:
   workflow_dispatch:
 
@@ -54,9 +54,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   validate-candidate:
-    # The Stage 3 branch: package the commit as a release would be, and try the installer on this
+    # The release branches: package the commit as a release would be, and try the installer on this
     # throwaway machine when the runner image has Inno Setup (it is never installed here).
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/feature/v1.0.0-stage3'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/feature/v1.0.0-stage3' || github.ref == 'refs/heads/feature/v1.1.0-channel-points')
     needs: tests
     runs-on: windows-latest
     steps:

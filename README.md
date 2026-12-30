@@ -96,7 +96,7 @@ With **background delivery** on, which is the default, requests go in through Ap
 
 | Command | What it does |
 | :-- | :-- |
-| `!sr song artist` | Request a song. A song link for the service in use works too. Add `(clean)` for the clean version. `!request` does the same. |
+| `!sr song artist` | Request a song (unless you take requests with Channel Points only). A song link for the service in use works too. Add `(clean)` for the clean version. `!request` does the same. |
 | `!song` or `!np` | Show what is playing, also when you chose the song yourself. |
 | `!queue` | Show the next requests and how many are confirmed in Apple Music or sent to Spotify. |
 | `!unrequest` | Cancel your latest request that has not been sent yet. |
@@ -108,7 +108,7 @@ As the broadcaster you skip the queue limits and the waiting time. The longest s
 
 ## Optional extras
 
-- **Channel Points.** Off by default, and Apple Music only. Your channel must be a Twitch Affiliate or Partner. Spindle can return or complete points only for a reward it created. For any other reward it takes the request and leaves the points to you. The [release notes](https://github.com/vatariii/Spindle/releases/tag/v1.0.0) say whether it was tried on a live channel. See [Channel Points](docs/CHANNEL_POINTS.md).
+- **Channel Points.** Off by default. In Settings, Channel Points, choose how viewers request songs: chat only, Channel Points only, or both. It works with Apple Music and Spotify. Your channel must be a Twitch Affiliate or Partner. Spindle can return or complete points only for a reward it created. For any other reward it takes the request and leaves the points to you. The [release notes](https://github.com/vatariii/Spindle/releases/tag/v1.0.0) say whether it was tried on a live channel. See [Channel Points](docs/CHANNEL_POINTS.md).
 - **Song details in OBS.** Off by default, and Apple Music only. Settings, Local integrations writes small text files that OBS can read. **Write sample** fills them with invented songs so you can arrange your scene. Real songs are written only after you confirm that you may show them on your stream. Viewers' names have a switch of their own, also off by default. See [local export](docs/LOCAL_EXPORT.md).
 - **Animated covers.** Apple Music only. Spindle asks the first time. If you turn them on, the artist and album of the playing song are sent to artwork.m8tec.top, an independent service, and to Apple's iTunes catalog if that service has no matching cover or a soundtrack needs checking. You can change this in Settings, Appearance, **Animated artwork**.
 

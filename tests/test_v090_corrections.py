@@ -266,7 +266,7 @@ def test_disconnect_and_delete_is_one_step_with_intake_and_delivery(window):
     seen = {}
     purge = w.store.delete_provider
 
-    def watched(provider):
+    def watched(provider, before=None):
         def probe():
             seen['intake_free'] = w.engine.intake_lock.acquire(timeout=0.2)
             if seen['intake_free']:
@@ -277,7 +277,7 @@ def test_disconnect_and_delete_is_one_step_with_intake_and_delivery(window):
         t = threading.Thread(target=probe)
         t.start()
         t.join()
-        return purge(provider)
+        return purge(provider, before=before)
     w.store.delete_provider = watched
     result = w.music.disconnect_and_delete()
     assert seen == {'intake_free': False, 'delivery_free': False}       # nothing taken or sent meanwhile
@@ -293,7 +293,7 @@ def test_disconnect_and_delete_changes_nothing_when_the_requests_cannot_be_delet
     _spotify_on(w, made)
     rid = request_id(w.engine.handle('ada', 'ada', '!sr slow orbit'))
 
-    def broken(provider):
+    def broken(provider, before=None):
         raise sqlite3.OperationalError('disk I/O error')
     w.store.delete_provider = broken
     result = w.music.disconnect_and_delete()

@@ -1,9 +1,10 @@
-# Channel Points song requests (Stage 1 B5, Stage 2 B4, Stage 3 D-06 and D-13)
+# Channel Points song requests (Stage 1 B5, Stage 2 B4, Stage 3 D-06 and D-13; 1.1.0)
 
 Code: `spindle/channel_points.py`; hooks in `spindle/twitch.py`, `spindle/queue_store.py`
 (`admission_hook`) and `spindle/settings.py`. Tests: `tests/test_stage1_rewards.py`,
 `tests/test_stage2_points.py`, `tests/test_v100_twitch_lifecycle.py`,
-`tests/test_v100_points_subscription.py` (all mocked).
+`tests/test_v100_points_subscription.py`, `tests/test_v110_request_mode.py`,
+`tests/test_v110_spotify_points.py`, `tests/test_v110_mode_screens.py` (all mocked).
 
 ## What Twitch documents (read 2026-12-16)
 
@@ -22,6 +23,13 @@ The pages do not document a 429 for these endpoints; Spindle treats 429 like any
 
 ## Decisions
 
+* **How viewers request songs (1.1.0).** `spindle/request_mode.py`: chat only (`channel_points_enabled`
+  off, the default), Channel Points only (`channel_points_only` on as well) or both. With Channel
+  Points only, `CommandEngine` answers a viewer's `!sr` with the reward to redeem, or says that
+  requests cannot be taken now (`engine.points_open`); it never falls back to free requests. The
+  broadcaster and moderators can still use `!sr`, a redemption is passed in with `redeemed=True`, and
+  `requests_enabled` off closes both ways. 1.0.0 ignores `channel_points_only` and reads "Channel Points
+  only" as "both"; if it saves the settings, the choice is lost.
 * **Opt-in.** `channel_points_enabled` is off by default. `twitch.SCOPES` (chat) is unchanged, and
   a stored login is never asked to sign in again unless the streamer clicks to allow Channel Points
   (`TwitchClient(..., extra_scopes=..., ask_extra_scopes=True)`). Until then the feature shows
@@ -37,11 +45,10 @@ The pages do not document a 429 for these endpoints; Spindle treats 429 like any
   subscription or a revocation of the redemption subscription each turn Channel Points off with a
   sentence (`ChannelPoints.availability()`); the chat connection is never stopped for them. Off lasts
   until the next connection, or until another reward is chosen when the refusal was about the reward.
-* **Apple Music only.** With Spotify active nothing new is subscribed, and a redemption that still
-  arrives (the subscription made with Apple Music is left as it is) is refused before any search (and
-  refunded if the reward is Spindle's). The ledger's admission hook also refuses to tie a non-Apple
-  request to a redemption. Back on Apple Music while connected, the subscription is made if it is
-  missing.
+* **Apple Music and Spotify (1.1.0).** The same reward works with whichever service takes requests now.
+  The ledger's `provider` column records the service a redemption was admitted with; '' means a row made
+  before 1.1.0, which was Apple Music. A redemption for any other service is refused before any search
+  (and refunded if the reward is Spindle's).
 * **Pasted commands.** One whole `!sr`, `!request` or `!songrequest` in front of what the viewer typed
   (any case, any whitespace after it) is left out of the search (`commands.request_words`).
   `!srlive`, a command further on, links and "(clean)" stay as typed, and the ledger keeps the text as
@@ -75,7 +82,7 @@ requests are always answered at once.
 ## Points state (kept apart from delivery status)
 
 ```
-awaiting --(delivery_outcome 'confirmed': Apple Music Playing Next)--> fulfil_pending -> fulfil_sending -> fulfilled
+awaiting --(Apple Music: 'confirmed' in Playing Next; Spotify: 'accepted')--> fulfil_pending -> fulfil_sending -> fulfilled
    |--(refused, or removed while pending with nothing sent / every send answered "not added")--> refund_pending -> refund_sending -> refunded
    |        (automatic refunds off: refund_held, the streamer decides)
    '--(marked played without confirmation, uncertain add resolved, request gone)--> manual_review
@@ -83,7 +90,9 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
                               (or, for a refused external redemption, dismissed it here).
 ```
 
-* Queue acceptance is not placement: only `delivery_outcome='confirmed'` fulfils. A confirmed song
+* Apple Music: queue acceptance is not placement, only `delivery_outcome='confirmed'` fulfils. Spotify
+  never says more than that it accepted the add, so `accepted` fulfils there, and only there. A Spotify
+  add whose answer was lost is never sent again and goes to manual review. A placed song
   that is later removed from Spindle's list is still fulfilled, never refunded.
 * `*_pending` is the outbox. Before a write the row is committed as `*_sending`. A timeout, a
   connection reset, a 5xx or an answer without a status leaves it there, and the next pass reads the
@@ -172,6 +181,7 @@ time, never on the interface's.
   Stage 3 needed no change: a dismissed redemption is `left_to_streamer` (a state every
   build with the table knows, never in the outbox) on a row with `managed=0`, and the reason says it
   was dismissed.
+  1.1.0 adds `provider TEXT NOT NULL DEFAULT ''` in the same way.
 * **Rollback.** Spindle 0.8.x/0.9.x open the file normally (same schema version) and ignore the
   extra table. If an older build removes or plays a request meanwhile, this build derives the points
   decision from the request's state when it returns, by the same rules. Spindle 0.7.0 is unaffected
@@ -179,7 +189,15 @@ time, never on the interface's.
 * **Restore.** Restoring a backup made before the table existed removes the ledger; redemptions not
   yet completed then stay open in the Twitch reward queue (nothing is refunded or completed twice,
   because nothing is known to do).
-* **Retention.** Finished rows (viewer name, song text) are deleted 30 days after they finished.
+* **Retention.** Finished rows (viewer name, song text) are deleted 30 days after they finished, or
+  5 days for Spotify. A finished Spotify request is kept past its 5 days only while the points of its
+  redemption are undecided.
+* **Disconnect and delete (Spotify).** In one transaction: the points of every Spotify request still
+  waiting on one are decided (`settle_before_delete`: never sent, returned; accepted, completed; the
+  rest, the streamer), the typed words and refusal reasons are emptied, the viewer's name and ID too for
+  settled rows, and the requests are deleted. IDs stay, so a replayed event is never taken twice. The
+  backups are cleaned in the same way (`forget_redemption_words`), and the confirmation says how many
+  points are returned or left to the streamer (`ChannelPoints.delete_note`).
 
 ## Hooks for the interface
 
@@ -212,7 +230,7 @@ time, never on the interface's.
   Show). Shown, the list takes the Inspector's place (selecting a request brings the Inspector
   back), so the 1100x700 window keeps whole lines. It is hidden while Channel Points are off and
   nothing needs attention; on, it says what is going on (needs permission, choose a reward, Twitch
-  not connected, nothing needs you, Spotify active with Apple redemptions kept).
+  not connected, nothing needs you).
 * Inspector: one line, "Channel Points: needs a look · 500 points", with the full sentence as its
   tooltip and accessible description. `request_label(ctx, id)` gives the short label for a table
   row (not wired into the table: Studio's table is reworked separately).
@@ -257,9 +275,10 @@ says so.
 * `sync_once` skips (leaves untouched in the outbox) a redemption taken on another Twitch account
   than the connected one; it is sent when that account connects again. Another Client ID still goes
   to manual review (Stage 1).
-* Switching to Spotify changes no ledger row: Apple redemptions stay in the list, keep reconciling
-  from their requests, and the outbox keeps sending them under their own identity while Twitch is
-  connected with Channel Points on. New redemptions are refused (Apple Music only).
+* Switching the music service changes no ledger row: earlier redemptions stay in the list, keep
+  reconciling from their requests by the rules of their own service, and the outbox keeps sending them
+  under their own identity while Twitch is connected with Channel Points on. New redemptions go to the
+  service in use.
 * A 401 on a write marks the manage permission refused until the next connection, so the list shows
   "permission unavailable" instead of choices.
 
@@ -276,6 +295,6 @@ says so.
 
 ## Not verified
 
-No call was made to Twitch. Behaviour against the live API (exact error bodies, 429 headers on these
+No call was made to Twitch or Spotify, and no Affiliate or Partner channel was used. Behaviour against the live API (exact error bodies, 429 headers on these
 endpoints, a 409 for a subscription that exists, EventSub revocation reasons, `scope` in refresh
 responses) is per the documentation only.
