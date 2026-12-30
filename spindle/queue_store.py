@@ -107,7 +107,7 @@ _V1_COLUMNS = (
 # Added by 1.1.0 without a new number: every version since 0.8.0 names the columns it writes, and
 # reads only the ones it knows, so they open the file as before.
 _LATER_COLUMNS = (
-    ('add_unclear', 'INTEGER NOT NULL DEFAULT 0'),       # an earlier add may have reached the player; never cleared
+    ('adds_refused', 'INTEGER NOT NULL DEFAULT 0'),      # of ``attempts``: answered that nothing was added
 )
 # A claim made by another delivery worker is left alone for this long: that worker may be about
 # to commit add_in_flight. Its token still guards the write if the lease runs out first.
@@ -184,15 +184,14 @@ def backup_path(db: Path, version: int, stamp: str) -> Path:
 NOT_PLACED_OUTCOMES = ('not_sent', 'rejected', 'unavailable')
 
 
-def never_added(provider: str, attempts, outcome: str, unclear) -> bool:
+def never_added(attempts, outcome: str, refused) -> bool:
     """Whether a request that waits in line (or did, until it was removed) is certain not to be in the
-    player's queue: nothing was ever sent, or every send was answered that nothing was added. For
-    Spotify a request only comes back to the line after such an answer, unless the streamer sent it
-    again after an unclear one (``add_unclear``); its last outcome may say something else by then
-    (another sign-in)."""
-    if unclear:
-        return False
-    return provider == 'spotify' or int(attempts or 0) == 0 or outcome in NOT_PLACED_OUTCOMES
+    player's queue: nothing was ever sent (``attempts``), or every send was answered that nothing was
+    added (``refused``: ``adds_refused``). An add without an answer is in the first count only, and stays
+    there when the streamer sends the request again. Versions before 1.1.0 do not count refusals, so
+    what they sent is unclear, except a single add whose own answer is still the outcome."""
+    attempts = int(attempts or 0)
+    return attempts <= int(refused or 0) or (attempts == 1 and outcome in NOT_PLACED_OUTCOMES)
 
 
 def _has_redemptions(conn) -> bool:
@@ -902,6 +901,7 @@ class QueueStore:
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET status='pending', delivery_phase=?, delivery_outcome=?, attempt_token='', "
+                "adds_refused=adds_refused+(delivery_phase='add_in_flight'), "
                 "last_reason=?, updated_at=? "
                 "WHERE id=? AND status='verifying' AND delivery_phase IN ('claimed','add_in_flight') "
                 "AND attempt_token=? AND delivery_outcome<>'uncertain'",
@@ -918,7 +918,8 @@ class QueueStore:
         song twice. Refused unless the caller passes ``acknowledge_duplicate_risk=True`` after
         warning the streamer, and only once Spindle has stopped checking it on its own
         (quarantined): while an add is in flight or still being checked, nothing is retried.
-        ``add_unclear`` remembers it, whatever the next try is answered."""
+        The earlier add stays counted in ``attempts`` and never in ``adds_refused``, so it is still
+        known to be unclear whatever the next try is answered (see ``never_added``)."""
         if not acknowledge_duplicate_risk:
             raise QueueError('The earlier add may already be in the queue. Retrying can add the song twice, so it '
                              'needs an explicit decision.')
@@ -926,7 +927,7 @@ class QueueStore:
         with self.lock:
             cur = self.conn.execute(
                 "UPDATE song_requests SET status='pending', delivery_phase='', delivery_outcome='', attempt_token='', "
-                "add_unclear=1, checks=0, claim_owner='', last_reason='Sent again by the streamer after an uncertain add.', "
+                "checks=0, claim_owner='', last_reason='Sent again by the streamer after an uncertain add.', "
                 "updated_at=? WHERE id=? AND status='verifying' AND delivery_phase='quarantined'" + extra,
                 [utcnow().isoformat(), request_id, *params],
             )
@@ -957,7 +958,7 @@ class QueueStore:
             row = self.conn.execute(
                 'SELECT status, delivery_phase, attempt_token, before_snapshot, '
                 'delivery_backend, last_reason, provider, delivery_outcome, observation, attempts, '
-                'checks, claim_owner, updated_at, add_unclear '
+                'checks, claim_owner, updated_at, adds_refused '
                 'FROM song_requests WHERE id=?',
                 (request_id,),
             ).fetchone()

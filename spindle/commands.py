@@ -116,7 +116,7 @@ class CommandEngine:
         # Whether a redeemed request can be taken now (spindle.channel_points), for the answer viewers
         # get in chat while only Channel Points are taken. None: not known, taken as open.
         self.points_open = None
-        self.points_paused = None           # callable: the reward was paused in Twitch when last seen
+        self.points_closed = None           # callable: how the reward was closed in Twitch when last seen, or ''
         self._names = {}                    # casefolded display name -> Twitch user ids seen with it
         self.broadcaster_ids = set()        # the channel's own Twitch user id, once known
         self.closed = False                 # Spindle is closing: see close()
@@ -245,7 +245,7 @@ class CommandEngine:
                 return reply
             # After the live check: a viewer is never told to redeem while the redemption would be refused.
             if not (redeemed or is_moderator or is_broadcaster) and request_mode(self.settings) == POINTS:
-                return use_the_reward(self.settings, self._points_open(), self._reward_paused())
+                return use_the_reward(self.settings, self._points_open(), self._reward_closed())
             if not arg:
                 return f'Usage: !sr AMEN Beyoncé (or paste a direct {player} song link).'
             try:
@@ -394,11 +394,11 @@ class CommandEngine:
         except Exception:
             return False
 
-    def _reward_paused(self) -> bool:
+    def _reward_closed(self) -> str:
         try:
-            return self.points_paused is not None and bool(self.points_paused())
+            return str(self.points_closed() or '') if self.points_closed is not None else ''
         except Exception:
-            return False
+            return ''
 
     def _link_id(self, query: str) -> str:
         """The song ID in a link of the active service, or '' (no lookup is made)."""

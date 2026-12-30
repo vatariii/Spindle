@@ -44,6 +44,7 @@ class RequestView:
     expect: tuple = ()       # (status, delivery_phase) as shown: the owner's actions compare and set against it
     art_key: str = ''        # cover key: the Apple catalog ID, or 'provider:id' (never looked up at Apple)
     settled: str = ''        # local HH:MM it left the live list (past requests only), as Spindle recorded it
+    arrived: str = ''        # when the request arrived, as stored (see way_forgotten)
 
 
 APPLE = 'apple_music'
@@ -267,7 +268,8 @@ def past_view(request) -> RequestView:
                        request.track_id, actions, request.duration_ms or 0, request.viewer_name,
                        request.status, request.delivery_phase, 0, provider,
                        _artwork_id(request), (request.status, request.delivery_phase or ''),
-                       art_key(provider, request.track_id), local_time(getattr(request, 'updated_at', '')))
+                       art_key(provider, request.track_id), local_time(getattr(request, 'updated_at', '')),
+                       arrived=request.created_at)
 
 
 def duration_text(ms: int) -> str:
@@ -357,7 +359,7 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
                                      local_time(r.created_at), r.url, r.track_id, actions,
                                      r.duration_ms or 0, r.viewer_name, r.status, r.delivery_phase, position,
                                      provider, _artwork_id(r), (r.status, r.delivery_phase or ''),
-                                     art_key(provider, r.track_id)))
+                                     art_key(provider, r.track_id), arrived=r.created_at))
             continue
         if r.status == 'queued':
             key = 'next'
@@ -411,7 +413,7 @@ def view_requests(active, *, native_enabled: bool, background_line: bool, protec
                                  local_time(r.created_at), r.url, r.track_id, actions,
                                  r.duration_ms or 0, r.viewer_name, r.status, r.delivery_phase, position,
                                  provider, _artwork_id(r), (r.status, r.delivery_phase or ''),
-                                 art_key(provider, r.track_id)))
+                                 art_key(provider, r.track_id), arrived=r.created_at))
     return views
 
 
@@ -487,6 +489,19 @@ class Attribution:
     provider: str = ''          # its provider; local export takes an Apple Music credit only
 
 
+def way_forgotten(created_at: str) -> bool:
+    """Whether a request that names no redemption may have had one: redemptions are deleted
+    ``RETENTION_DAYS`` after they are settled, and an Apple Music request is kept longer than that."""
+    from ..channel_points import RETENTION_DAYS
+    try:
+        arrived = datetime.fromisoformat(str(created_at or ''))
+    except ValueError:
+        return False
+    if arrived.tzinfo is None:
+        arrived = arrived.replace(tzinfo=timezone.utc)
+    return arrived < datetime.now(timezone.utc) - timedelta(days=RETENTION_DAYS)
+
+
 def attribution(track, active, recent, points_ids=()) -> Attribution:
     """Credit the current song to a request only when it is that request's song (is_request_for).
     ``points_ids``: the requests that came from a Channel Points redemption."""
@@ -496,7 +511,8 @@ def attribution(track, active, recent, points_ids=()) -> Attribution:
         if is_request_for(request, track):
             if request.viewer_id == LOCAL_VIEWER:
                 return Attribution('you', 'you', 'Added in Spindle', request.id, _provider_of(request))
-            where = 'with Channel Points' if request.id in points_ids else 'in Twitch chat'
+            where = ('with Channel Points' if request.id in points_ids else
+                     'on Twitch' if way_forgotten(request.created_at) else 'in Twitch chat')
             return Attribution('viewer', '@' + request.viewer_name,
                                f'Requested {where} at {local_time(request.created_at)}', request.id,
                                _provider_of(request))

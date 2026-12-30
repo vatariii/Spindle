@@ -42,6 +42,8 @@ def reward_line(reward: dict) -> str:
     who = 'Spindle can complete and refund it' if reward.get('managed') else 'read only: created elsewhere'
     flags = []
     if not reward.get('enabled', True):
+        flags.append('turned off in Twitch')
+    elif reward.get('paused'):
         flags.append('paused in Twitch')
     if not reward.get('input_required'):
         flags.append('viewers are not asked to type a song')
@@ -420,3 +422,6 @@ class ChannelPointsSection:
             s.channel_points_reward_managed = bool(reward.get('managed'))
         self._save()
         self.refresh()
+        changed = getattr(self.ctx, 'show_how_viewers_request', None)
+        if callable(changed):
+            changed()

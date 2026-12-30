@@ -230,7 +230,7 @@ class SpindleWindow(QMainWindow):
                                                        on_status=self.bus.status.emit)
         self.cleared_listeners.append(self.points.requests_changed)
         self.engine.points_open = getattr(self.points, 'open_to_viewers', None)
-        self.engine.points_paused = getattr(self.points, 'reward_paused', None)
+        self.engine.points_closed = getattr(self.points, 'reward_closed', None)
         # Studio's attention list and the Inspector's points line read a snapshot of the ledger,
         # reloaded (coalesced) when the ledger changes; never while painting.
         from .gui.points_attention import PointsFeed
@@ -934,7 +934,7 @@ class SpindleWindow(QMainWindow):
         return bool(self.history.points_request_ids((request_id,)))
 
     def chat_message_for(self, v):
-        if not v.viewer or self.paid_with_points(v.id):
+        if not v.viewer or views.way_forgotten(v.arrived) or self.paid_with_points(v.id):
             return ''                       # a redemption's words are not a chat message
         for e in self.chat_log:
             if e['who'].lower() == v.viewer.lower() and e['message'].lower().startswith('!sr'):
@@ -2103,16 +2103,23 @@ class SpindleWindow(QMainWindow):
 
     def how_viewers_request(self) -> str:
         """How viewers can request songs now, or why they cannot (for Now's and Studio's empty lists)."""
-        problem = ''
-        if request_mode(self.settings) != CHAT and not self.points.open_to_viewers():
-            problem = self.points.availability().sentence
-        return how_viewers_request(self.settings, problem)
+        problem = closed = ''
+        if request_mode(self.settings) != CHAT:
+            if self.points.open_to_viewers():
+                closed = self.points.reward_closed()
+            else:
+                problem = self.points.availability().sentence
+        return how_viewers_request(self.settings, problem, closed)
+
+    def show_how_viewers_request(self) -> None:
+        """The mode or the reward changed in Settings: Now and Studio explain it as it is now."""
+        self.guide.refresh()
+        self.refresh_queue()
 
     def request_mode_changed(self) -> None:
         """How viewers request songs was changed in Settings: say it, and show it where it is explained."""
         self.log(f'How viewers request songs: {dict(MODES)[request_mode(self.settings)]}.')
-        self.guide.refresh()
-        self.refresh_queue()
+        self.show_how_viewers_request()
 
     def set_sending(self, on: bool) -> None:
         """Sending on or paused: whether waiting requests go to the music service. Intake is unchanged.
@@ -2158,7 +2165,7 @@ class SpindleWindow(QMainWindow):
             points_note += (f' {k} paid with Channel Points {"is" if k == 1 else "are"} left to you to complete or refund: the '
                             'song may have been added by the earlier try.')
         points_note += external_note(preview.get('external', 0))
-        again = sum(not never_added(r.provider, r.attempts, r.delivery_outcome, r.add_unclear) for r in waiting)
+        again = sum(not never_added(r.attempts, r.delivery_outcome, r.adds_refused) for r in waiting)
         if again:                           # sent again by the streamer after an uncertain add
             body = (f'{"These requests are" if n != 1 else "This request is"} waiting and will be removed from Spindle. '
                     f'{again if n != 1 else "It"} may already be in {player} from an earlier try.')

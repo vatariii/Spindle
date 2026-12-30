@@ -13,7 +13,7 @@ from ..request_mode import how_viewers_request
 from . import data as requests_data, fonts, icons, theme
 from .atmosphere import qcolor
 from .covers import CoverView, placeholder, rounded
-from .data import action_text, duration_text, player_of
+from .data import action_text, duration_text, player_of, way_forgotten
 from .points_attention import PointsAttention, RequestPointsLine
 from .theme import TEXT
 from .thread import ACTION_LABELS, VIEW_ROLE, RequestModel, request_menu, spoken, status_tone
@@ -647,7 +647,8 @@ def came_with_points(ctx, v) -> bool:
 def _received(v, paid: bool):
     """A request's first step. ``paid``: it came from a Channel Points redemption."""
     how = ('Requested in Spindle' if not v.who.startswith('@') else
-           'Redeemed with Channel Points' if paid else 'Received in Twitch chat')
+           'Redeemed with Channel Points' if paid else
+           'Requested on Twitch' if way_forgotten(v.arrived) else 'Received in Twitch chat')
     return ('done', how, '', v.created)
 
 

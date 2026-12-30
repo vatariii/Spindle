@@ -43,25 +43,28 @@ def reward_name(settings) -> str:
     return f'"{title}"' if title else ''
 
 
-def how_viewers_request(settings, problem: str = '') -> str:
-    """For the guide and the empty lists. ``problem``: why Channel Points requests are not taken now."""
+def how_viewers_request(settings, problem: str = '', closed: str = '') -> str:
+    """For the guide and the empty lists. ``problem``: why Channel Points requests are not taken now.
+    ``closed``: how the reward was closed in Twitch ('paused', 'turned off') when Spindle last saw it."""
     mode, reward = request_mode(settings), reward_name(settings) or 'your reward'
     if mode == BOTH and problem:
         return 'Viewers can type !sr and a song in chat. Channel Points requests are not being taken right now.'
     if mode == POINTS and problem:
         return problem
+    seen = f' It was {closed} in Twitch when Spindle last checked.' if closed else ''
     if mode == POINTS:
-        return f'Viewers redeem {reward} with Channel Points and type a song.'
+        return f'Viewers redeem {reward} with Channel Points and type a song.{seen}'
     if mode == BOTH:
-        return f'Viewers can type !sr and a song in chat, or redeem {reward} with Channel Points.'
+        return (f'Viewers can type !sr and a song in chat, or redeem {reward} with Channel Points.'
+                + seen.replace(' It was', ' The reward was'))
     return 'Viewers can type !sr followed by a song and artist in chat.'
 
 
-def use_the_reward(settings, open_now: bool, paused: bool = False) -> str:
-    """The answer to a viewer's chat request while only Channel Points are taken. ``paused``: the reward
-    was paused in Twitch when Spindle last saw it, and may be open again by now."""
+def use_the_reward(settings, open_now: bool, closed: str = '') -> str:
+    """The answer to a viewer's chat request while only Channel Points are taken. ``closed``: the reward
+    was paused or turned off in Twitch when Spindle last saw it, and may be open again by now."""
     if not open_now:
         return 'Song requests use Channel Points here, and they cannot be taken right now.'
     reward = reward_name(settings)
     where = f'Redeem {reward}' if reward else 'Redeem the song request reward'
-    return f'Song requests use Channel Points here. {where}{" when it is available" if paused else ""} and type your song.'
+    return f'Song requests use Channel Points here. {where}{" when it is available" if closed else ""} and type your song.'

@@ -134,7 +134,6 @@ _INDEXES = (
     'WHERE request_id IS NOT NULL',
     'CREATE INDEX IF NOT EXISTS reward_redemptions_points ON reward_redemptions(points)',
 )
-# Outcomes of a request that prove nothing reached the music service (see QueueStore.release_refused).
 
 BATCH = 500                 # request ids per SELECT in for_requests (well under SQLite's limit)
 LIST_LENGTHS = (32, 128, BATCH)     # the only lengths its list of ids has in the SQL text
@@ -519,7 +518,7 @@ class RedemptionLedger:
         with self.store.lock:
             rows = self.store.conn.execute(
                 "SELECT r.broadcaster_id, r.reward_id, r.redemption_id, r.intake, r.request_id, "
-                "s.id AS sid, s.provider AS sent_to, s.status, s.delivery_phase, s.delivery_outcome, s.attempts, s.add_unclear "
+                "s.id AS sid, s.provider AS sent_to, s.status, s.delivery_phase, s.delivery_outcome, s.attempts, s.adds_refused "
                 "FROM reward_redemptions r LEFT JOIN song_requests s ON s.id = r.request_id "
                 "WHERE r.points='awaiting' AND r.intake IN ('admitted','refused')").fetchall()
             for row in rows:
@@ -555,7 +554,7 @@ class RedemptionLedger:
         if status in ('pending', 'verifying', 'queued'):
             return None, ''
         if (status == 'removed' and phase in ('', 'set_aside')
-                and never_added(row['sent_to'], attempts, outcome, row['add_unclear'])):
+                and never_added(attempts, outcome, row['adds_refused'])):
             # Removed (or cleared) while it was still waiting, and nothing was ever sent, or every
             # send was answered that nothing was added.
             return refund, f'Removed before Spindle sent it to {player}.'
@@ -574,7 +573,7 @@ class RedemptionLedger:
             "SELECT r.broadcaster_id, r.reward_id, r.redemption_id, r.intake, s.id AS sid, s.provider AS sent_to, "
             "CASE WHEN s.status IN ('pending','verifying','queued') THEN 'removed' ELSE s.status END AS status, "
             "CASE WHEN s.delivery_phase='claimed' AND s.provider='spotify' THEN '' ELSE s.delivery_phase END "
-            "AS delivery_phase, s.delivery_outcome, s.attempts, s.add_unclear "
+            "AS delivery_phase, s.delivery_outcome, s.attempts, s.adds_refused "
             "FROM reward_redemptions r JOIN song_requests s ON s.id = r.request_id "
             "WHERE r.points='awaiting' AND r.intake='admitted' AND s.provider=?", (provider,)).fetchall()
 
@@ -596,7 +595,12 @@ class RedemptionLedger:
         """For QueueStore.delete_provider, inside its transaction: every request of ``provider`` is about
         to be deleted, and what became of it with it, so the points still waiting on one are decided
         now. A request that was never sent counts as removed; one that may have been is the streamer's.
-        Nothing is sent to Twitch here (the outbox does that)."""
+        One paid with a reward Spindle does not manage is the streamer's anyway, and stays listed for
+        as long as if it had ended now (``prune``). Nothing is sent to Twitch here (the outbox does that)."""
+        conn.execute(
+            "UPDATE reward_redemptions SET updated_at=?, version=version+1 WHERE points='external' "
+            "AND intake='admitted' AND request_id IN (SELECT id FROM song_requests WHERE provider=? "
+            "AND status IN ('pending','verifying','queued'))", (_iso(_now()), provider))
         for row in cls._awaiting_of(conn, provider):
             target, reason = cls._decide(row, auto_refund)
             conn.execute(
@@ -1011,6 +1015,14 @@ def _status_of(answer: HelixAnswer) -> str:
 
 # ------------------------------------------------------------------------------------- setup (owner actions)
 
+def closed_in_twitch(reward: dict) -> str:
+    """Why viewers cannot redeem this reward (as the Twitch API describes it): 'turned off' (hidden from
+    them) or 'paused' (shown, not redeemable), else ''."""
+    if reward.get('is_enabled') is False:
+        return 'turned off'
+    return 'paused' if reward.get('is_paused') is True else ''
+
+
 def list_rewards(client, broadcaster_id: str) -> list[dict]:
     """The channel's custom rewards, each marked ``managed`` when Spindle's Twitch app created it
     (only those can be completed or refunded by Spindle). Reads only."""
@@ -1024,7 +1036,7 @@ def list_rewards(client, broadcaster_id: str) -> list[dict]:
         rewards.append({
             'id': reward.get('id', ''), 'title': reward.get('title', ''), 'cost': reward.get('cost', 0),
             'managed': reward.get('id') in managed,
-            'enabled': bool(reward.get('is_enabled', True)),
+            'enabled': bool(reward.get('is_enabled', True)), 'paused': bool(reward.get('is_paused', False)),
             'input_required': bool(reward.get('is_user_input_required', False)),
             'skips_queue': bool(reward.get('should_redemptions_skip_request_queue', False)),
         })
@@ -1045,7 +1057,7 @@ def create_reward(client, broadcaster_id: str, *, title: str = 'Request a song',
         raise RewardsError('Twitch did not confirm the new reward. Check your rewards in Twitch before trying again.')
     reward = answer.data[0]
     return {'id': reward.get('id', ''), 'title': reward.get('title', title), 'cost': reward.get('cost', cost),
-            'managed': True, 'enabled': True, 'input_required': True, 'skips_queue': False}
+            'managed': True, 'enabled': True, 'paused': False, 'input_required': True, 'skips_queue': False}
 
 
 def _raise_for(answer: HelixAnswer) -> None:
@@ -1097,7 +1109,7 @@ class ChannelPoints:
         self._follow_tries = 0
         self._held = {}             # recorded redemptions waiting to hear whether the stream is live, in order
         self._held_lock = threading.Lock()
-        self.paused_reward = ''      # the chosen reward, if it was paused in Twitch when last seen
+        self.closed_reward = ('', '')  # the chosen reward and how it was closed in Twitch when last seen
         self._write_refused = False  # Twitch refused the manage permission since the last connection
         self._hold_until = None     # Twitch asked Spindle to slow down: no call about redemptions before this
 
@@ -1180,6 +1192,8 @@ class ChannelPoints:
             self.settings.channel_points_reward_managed = bool(reward.get('managed'))
             if not self._write_refused:     # a permission that was taken back is not about the reward
                 self.problem = ''           # an earlier refusal was about the other reward
+            self.closed_reward = (str(reward.get('id') or ''), closed_in_twitch(
+                {'is_enabled': reward.get('enabled'), 'is_paused': reward.get('paused')}))
         self.ledger.changed()
         self.follow_reward()
 
@@ -1283,14 +1297,15 @@ class ChannelPoints:
                 self.settings, f'Twitch is busy, so Spindle cannot take requests from "{title}" yet; it tries again by '
                                f'itself {when}. {CHAT_WORKS}'))
 
-    def _reward_seen(self, reward: dict, *, paused: bool) -> None:
+    def _reward_seen(self, reward: dict, closed: str = '') -> None:
         """What Twitch says about the chosen reward now: viewers are told its name in chat, so a new name
-        is kept, and whether it was paused when last seen (Twitch does not tell when that changes)."""
+        is kept, and whether it was paused or turned off when last seen (``closed_in_twitch``; Spindle does
+        not hear when that changes)."""
         title = str(reward.get('title') or '')
         with self._session_lock:
             if reward.get('id') != self.settings.channel_points_reward_id:
                 return
-            self.paused_reward = str(reward['id']) if paused else ''
+            self.closed_reward = (str(reward['id']), closed)
             if not title or title == self.settings.channel_points_reward_title:
                 return
             self.settings.channel_points_reward_title = title
@@ -1299,9 +1314,12 @@ class ChannelPoints:
             except OSError as exc:
                 _log.warning('The new name of the reward was not saved: %s', exc)
 
-    def reward_paused(self) -> bool:
+    def reward_closed(self) -> str:
+        """'paused' or 'turned off' when viewers could not redeem the chosen reward in Twitch the last time
+        Spindle saw it, else ''. It may be open again by now."""
         with self._session_lock:
-            return bool(self.paused_reward) and self.paused_reward == self.settings.channel_points_reward_id
+            reward_id, closed = self.closed_reward
+            return closed if reward_id and reward_id == self.settings.channel_points_reward_id else ''
 
     def open_to_viewers(self) -> bool:
         """Whether a viewer who redeems the reward now has it taken: connected, and Twitch sends it."""
@@ -1344,7 +1362,7 @@ class ChannelPoints:
             return None
         if key[1] != self.settings.channel_points_reward_id:
             return None                     # another reward of the channel: not Spindle's business
-        self._reward_seen(reward, paused=False)     # it was redeemed just now
+        self._reward_seen(reward)           # it was redeemed just now, so it is open
         existing = self.ledger.get(key)
         if existing is None:
             source = client if client is not None else self
@@ -1425,13 +1443,14 @@ class ChannelPoints:
             return False
         if answer.kind == 'ok':
             reward = next(r for r in answer.data if isinstance(r, dict) and r.get('id') == reward_id)
-            self._reward_seen(reward, paused=reward.get('is_enabled') is False)
+            closed = closed_in_twitch(reward)
+            self._reward_seen(reward, closed)
             title = str(reward.get('title') or title)
             if managed and reward.get('should_redemptions_skip_request_queue'):
                 self.on_status(f'"{title}" skips the Twitch request queue: Twitch completes its redemptions at once, '
                                'so Spindle cannot refund them.')
-            if reward.get('is_enabled') is False:
-                self.on_status(f'"{title}" is paused in Twitch, so viewers cannot redeem it right now.')
+            if closed:
+                self.on_status(f'"{title}" is {closed} in Twitch, so viewers cannot redeem it right now.')
         return True
 
     def _admit(self, item: Redemption) -> str | None:
@@ -1596,8 +1615,7 @@ class ChannelPoints:
             if row.points != 'awaiting':
                 continue
             request = self.ledger.store.delivery_state(request_id) or {}
-            if request and not never_added(request['provider'], request['attempts'], request['delivery_outcome'],
-                                           request['add_unclear']):
+            if request and not never_added(request['attempts'], request['delivery_outcome'], request['adds_refused']):
                 out['review'] += 1      # sent again after an uncertain add: the first one may have been taken
             elif self.settings.channel_points_auto_refund:
                 out['refund'] += 1

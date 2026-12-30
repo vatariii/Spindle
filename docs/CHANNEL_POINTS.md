@@ -93,8 +93,10 @@ external: never written to.   left_to_streamer: the streamer chose to handle it 
 * Apple Music: queue acceptance is not placement, only `delivery_outcome='confirmed'` fulfils. Spotify
   never says more than that it accepted the add, so `accepted` fulfils there, and only there. A Spotify
   add whose answer was lost is never sent again by Spindle and goes to manual review. If the streamer
-  sends it again (Retry anyway), `song_requests.add_unclear` remembers it: only an accepted later try
-  completes it, and a refused one still leaves the points to the streamer. A placed song
+  sends it again (Retry anyway), only an accepted later try completes it, and a refused one still leaves
+  the points to the streamer: `song_requests.adds_refused` counts the adds answered "not added", and
+  points go back only when it accounts for all `attempts`. Earlier versions do not count refusals, so
+  more than one add sent by them is left to the streamer too. A placed song
   that is later removed from Spindle's list is still fulfilled, never refunded.
 * `*_pending` is the outbox. Before a write the row is committed as `*_sending`. A timeout, a
   connection reset, a 5xx or an answer without a status leaves it there, and the next pass reads the
@@ -183,7 +185,7 @@ time, never on the interface's.
   Stage 3 needed no change: a dismissed redemption is `left_to_streamer` (a state every
   build with the table knows, never in the outbox) on a row with `managed=0`, and the reason says it
   was dismissed.
-  1.1.0 adds `provider TEXT NOT NULL DEFAULT ''` in the same way, and `add_unclear INTEGER NOT NULL
+  1.1.0 adds `provider TEXT NOT NULL DEFAULT ''` in the same way, and `adds_refused INTEGER NOT NULL
   DEFAULT 0` to `song_requests` (no new schema number: earlier versions name the columns they use).
 * **Rollback.** Spindle 0.8.x/0.9.x open the file normally (same schema version) and ignore the
   extra table. If an older build removes or plays a request meanwhile, this build derives the points
