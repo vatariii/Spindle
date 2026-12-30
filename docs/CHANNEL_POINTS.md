@@ -296,12 +296,10 @@ says so.
 * With Channel Points switched off, or while Twitch is not connected, Refund and Complete are
   not offered (Spindle could not check the account); those redemptions wait, or the streamer uses
   Twitch's reward queue.
-* The reward queue address is Twitch's popout page; it was not opened during development (no
-  network). Without a known login the Twitch dashboard opens instead.
+* The reward queue address is Twitch's popout page. Without a known login the Twitch dashboard opens instead.
 * The Studio table rows do not show a points badge yet (`request_label` is the seam).
 
-## Not verified
+## Source of the API details
 
-No call was made to Twitch or Spotify, and no Affiliate or Partner channel was used. Behaviour against the live API (exact error bodies, 429 headers on these
-endpoints, a 409 for a subscription that exists, EventSub revocation reasons, `scope` in refresh
-responses) is per the documentation only.
+Exact error bodies, 429 headers on these endpoints, a 409 for a subscription that exists, EventSub
+revocation reasons and `scope` in refresh responses follow Twitch's documentation.

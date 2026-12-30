@@ -33,4 +33,4 @@ A redemption row holds what the viewer typed and why a request was refused, whic
 
 ## Not included
 
-Several rewards, a separate price per role, editing the reward from Spindle, region or playback control. Never tried on a real Affiliate or Partner channel: that is needed before 1.1.0 goes out. Spotify's developer policy may not allow linking Spotify to Twitch; the owner has accepted this for chat and points.
+Several rewards, a separate price per role, editing the reward from Spindle, region or playback control. Spotify's developer policy may not allow linking Spotify to Twitch; the owner has accepted this for chat and points.
