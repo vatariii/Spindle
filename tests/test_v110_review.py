@@ -282,13 +282,16 @@ def test_an_old_paid_request_is_still_known_as_one_without_its_words(desk, provi
     w = desk
     request_id = redeem(w, 'r1', 'slow orbit', 'bea').request_id
     w.store.conn.execute("UPDATE song_requests SET provider=?, status='queued' WHERE id=?", (provider, request_id))
-    w.store.conn.execute("UPDATE reward_redemptions SET provider=?, points='fulfilled'", (provider,))
+    w.store.conn.execute("UPDATE reward_redemptions SET provider=?, points='external', twitch_status='FULFILLED', "
+                         "reason='Twitch completed this redemption at once.', managed=0", (provider,))
+    w.store.conn.execute("UPDATE song_requests SET status='played'")
     w.store.conn.commit()
     later = cp._now() + timedelta(days=days)
     assert w.points.ledger.prune(later - timedelta(days=3)) == 0
     assert w.points.ledger.prune(later) == 1 and w.points.ledger.prune(later) == 0
-    kept = w.store.conn.execute('SELECT user_name, user_id, user_input, reason FROM reward_redemptions').fetchall()
-    assert [tuple(r) for r in kept] == [('', '', '', '')]
+    kept = w.store.conn.execute('SELECT user_name, user_id, user_input FROM reward_redemptions').fetchall()
+    assert [tuple(r) for r in kept] == [('', '', '')]
+    assert 'Twitch completed it at once' in w.points.status_of(w.points.ledger.for_requests([request_id])[request_id]).sentence
     assert w.paid_with_points(request_id)
     w.store.conn.execute('DELETE FROM song_requests')
     w.store.conn.commit()

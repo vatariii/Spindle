@@ -719,9 +719,9 @@ class RedemptionLedger:
         return done
 
     def prune(self, now: datetime | None = None) -> int:
-        """Finished rows past their time: what they say about the viewer goes (name, ID, the words typed,
-        the reason). While the request itself is kept, the rest stays, so it is still known to have been
-        paid with points; without it, the row is deleted. Returns how many rows changed or went."""
+        """Finished rows past their time: what they say about the viewer goes (name, ID, the words typed;
+        a refusal can name the song). While the request itself is kept, the rest stays, so it is still known
+        to have been paid with points; without it, the row is deleted. Returns how many rows changed or went."""
         now = now or _now()
         cutoff = _iso(now - timedelta(days=RETENTION_DAYS))
         spotify_cutoff = _iso(now - timedelta(days=SPOTIFY_RETENTION_DAYS))
@@ -738,8 +738,9 @@ class RedemptionLedger:
             conn = self.store.conn
             gone = conn.execute(f"DELETE FROM reward_redemptions WHERE {due} AND NOT {request.format('')}", times).rowcount
             gone += conn.execute(
-                f"UPDATE reward_redemptions SET user_name='', user_id='', user_input='', reason='', version=version+1 "
-                f"WHERE {due} AND (user_name<>'' OR user_id<>'' OR user_input<>'' OR reason<>'')", times).rowcount
+                f"UPDATE reward_redemptions SET user_name='', user_id='', user_input='', "
+                "reason=CASE WHEN intake='refused' THEN '' ELSE reason END, version=version+1 "
+                f"WHERE {due} AND (user_name<>'' OR user_id<>'' OR user_input<>'')", times).rowcount
             conn.commit()
         if gone:
             self.changed()
