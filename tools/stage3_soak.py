@@ -1082,13 +1082,13 @@ def run(args, out: Path, data: Path, record: Record) -> int:
 
     delete_rows = store.delete_provider
 
-    def delete_provider(provider):
+    def delete_provider(provider, before=None):
         """Disconnect and delete may wait for a send first, so the baseline moves where the rows go: inside
         Spindle's exclusive step, where nothing is being sent and no add can land."""
         with counting:
             if plan['deleting']:            # it waited, and more was sent since start_delete() looked
                 check_no_double_add()
-            n = delete_rows(provider)
+            n = delete_rows(provider, before=before)
             with api.lock:
                 baseline.clear()
                 baseline.update(api.landed)

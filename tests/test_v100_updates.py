@@ -20,6 +20,7 @@ from tests.test_gui_shell import pump, window  # noqa: F401  (the shared window 
 REAL_CONNECT = updates._connect          # collected before conftest's guard; only ever used with a fake socket module
 DAY = 24 * 3600
 NOW = 1_800_000_000.0
+NEWER = '9.0.1'         # for a whole window, which compares with the version that is really installed
 
 
 def release(tag='v1.0.1', **more):
@@ -562,7 +563,7 @@ def test_a_choice_the_disk_refused_is_said_and_saved_when_closing(window, monkey
 
 
 def test_a_newer_release_appears_quietly_and_its_button_opens_only_our_address(qapp, window, monkeypatch, packaged):
-    transport = FakeTransport(release(html_url='https://evil.example/'))
+    transport = FakeTransport(release('v' + NEWER, html_url='https://evil.example/'))
     section = build(window, transport, monkeypatch)
     window.settings.update_notice_seen = True
     log_before, page_before = list(window.entries), window.stack.currentWidget()
@@ -571,13 +572,13 @@ def test_a_newer_release_appears_quietly_and_its_button_opens_only_our_address(q
     window.show_page('settings')
     pump(qapp)
     assert not section.found_row.isHidden()
-    assert section.found_row.title_label.text() == 'Spindle 1.0.1 is available'
+    assert section.found_row.title_label.text() == f'Spindle {NEWER} is available'
     assert updates.__version__ in section.found_row.description_label.text()
     assert window.entries == log_before and page_before is window.now_page      # nowhere else, no interruption
     opened = []
     section.open_url = opened.append
     section.open_button.click()
-    assert opened == ['https://github.com/vatariii/Spindle/releases/tag/v1.0.1']
+    assert opened == [f'https://github.com/vatariii/Spindle/releases/tag/v{NEWER}']
     window.settings_page.search.setText('blocklist')
     assert section.found_row.isHidden()
     window.settings_page.search.setText('')
@@ -588,7 +589,7 @@ def test_a_newer_release_appears_quietly_and_its_button_opens_only_our_address(q
 
 def test_turning_it_off_mid_flight_keeps_the_answer_out_even_when_turned_on_again(qapp, window, monkeypatch, packaged):
     hold = threading.Event()
-    transport = FakeTransport(hold=hold)
+    transport = FakeTransport(release('v' + NEWER), hold=hold)
     section = build(window, transport, monkeypatch)
     window.settings.update_notice_seen = True
     assert section.start() and transport.entered.wait(10)
@@ -601,7 +602,7 @@ def test_turning_it_off_mid_flight_keeps_the_answer_out_even_when_turned_on_agai
 
 
 def test_an_answer_already_on_its_way_to_the_window_is_ignored_once_off(qapp, window, monkeypatch, packaged):
-    section = build(window, FakeTransport(), monkeypatch)
+    section = build(window, FakeTransport(release('v' + NEWER)), monkeypatch)
     window.settings.update_notice_seen = True
     assert section.start()
     section.checker.thread.join(10)              # delivered to the event loop, not handled yet
@@ -613,7 +614,7 @@ def test_an_answer_already_on_its_way_to_the_window_is_ignored_once_off(qapp, wi
 
 def test_closing_does_not_wait_for_a_check_and_a_late_answer_touches_nothing(qapp, window, monkeypatch, packaged):
     hold = threading.Event()
-    transport = FakeTransport(hold=hold)
+    transport = FakeTransport(release('v' + NEWER), hold=hold)
     section = build(window, transport, monkeypatch)
     window.settings.update_notice_seen = True
     arrived = []
